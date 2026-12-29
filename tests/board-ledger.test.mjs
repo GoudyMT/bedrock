@@ -59,6 +59,8 @@ test('U4 kit.config.json consolidates O4b const-list enforcers ledger caps and m
 		postCloseoutGraceMs: 1800000,
 		lanAllowed: false,
 		cleanRunStreakTarget: 10,
+		stream: 'on',
+		memoryTab: 'on',
 	});
 
 	const dir = path.join(SRC, 'docs', 'ledger');

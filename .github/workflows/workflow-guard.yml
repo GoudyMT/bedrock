@@ -58,7 +58,82 @@ jobs:
           runner="$(printf '%s\n' "$files" | grep -xE 'scripts/test-run\.mjs|scripts/ci-map-resolve\.mjs|scripts/ci-install-check\.mjs|project/\.claude/kit-temp\.cjs|project/\.claude/guard-outward-check\.cjs|project/\.claude/guard-delete-check\.cjs' || true)"
           # #214 Part 1: git hooks and kit/Claude hook scripts enforce guardrails, so a PR cannot edit them unlabeled.
           hooks="$(printf '%s\n' "$files" | grep -E '^(\.githooks/|user/kit-hooks/[^/]+\.cjs$|project/\.claude/[^/]+\.cjs$|user/kit-tools/agent-markers\.json$)' || true)"
-          hit="$(printf '%s\n%s\n%s\n%s\n' "$hit" "$approvals" "$runner" "$hooks" | sed '/^$/d')"
+          # #232-D (R7 -- Trust Rails): immutable CRITICAL fast-seal + git tree 120000 symlink check + trusted main state-gate.mjs --ci-classify (0 PR code execution).
+          crit_fast="$(printf '%s\n' "$files" | LC_ALL=C grep -iE '(^|/)\.(githooks|github|claude|kit|gitignore|gitattributes)(/|$)|[. ]/|//|[\\:]|(^|/)(AGENTS\.md|CLAUDE[^/]*\.md|approve\.mjs|memory-base\.jsonl|kit\.config\.json|package(-lock)?\.json|vendor-index\.json|scrub\.local\.json|VERSION|rule-enforcers\.json|untagged-allowlist\.json|model-floors\.json|holds\.json|settings(\.local)?\.json|agent-markers\.json)$|^(rules|standards|project/standards|user/kit-hooks|user/kit-tools/audits)/|^docs/(builds|ledger|migrations|plans)/|^project/_(Start Here|Session Log|State|Working Memory|List|Master Roadmap|Active Plan|Loop Learnings|Decisions)' || true)"
+          hit="$(printf '%s\n%s\n%s\n%s\n%s\n' "$hit" "$approvals" "$runner" "$hooks" "$crit_fast" | sed '/^$/d')"
+          if [ -z "$hit" ]; then
+            tree_out="$(gh api "repos/$REPO/git/trees/$HEAD?recursive=1" --jq 'if .truncated == true or (.tree | type) != "array" then "BAD" else ("OK", (.tree[] | select(.mode == "120000") | if (.path | (test("[\u0001-\u001f\u007f]") or contains("\u0000"))) then "BAD" else ("S " + .path) end)) end' 2>/dev/null | tr -d '\r' || echo "BAD")"
+            first_tree_line="${tree_out%%$'\n'*}"
+            if [ "$first_tree_line" != "OK" ] || grep -qx 'BAD' <<< "$tree_out"; then
+              hit="$files"
+            fi
+          fi
+          if [ -z "$hit" ]; then
+            sym_paths="$(printf '%s\n' "$tree_out" | sed -n 's/^S //p')"
+            js_cands="$(printf '%s\n' "$files" | LC_ALL=C grep -E '\.(mjs|cjs|js)$' || true)"
+            sg_base_tmp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+            command -v cygpath >/dev/null 2>&1 && sg_base_tmp="$(cygpath -u "$sg_base_tmp")"
+            sg_tmp="$(mktemp -d "$sg_base_tmp/sg-ci-XXXXXX")"
+            trap 'rm -rf "$sg_tmp" 2>/dev/null || true' EXIT
+            mkdir -p "$sg_tmp/main" "$sg_tmp/blobs"
+            base_ref="${BASE_SHA:-${GITHUB_SHA:-main}}"
+            if ! gh api "repos/$REPO/tarball/$base_ref" > "$sg_tmp/main.tgz" 2>/dev/null || ! tar -xzf "$sg_tmp/main.tgz" -C "$sg_tmp/main" --strip-components=1 2>/dev/null || [ ! -f "$sg_tmp/main/user/kit-tools/state-gate.mjs" ]; then
+              hit="$files"
+            else
+              printf '%s\n' "$files" > "$sg_tmp/changed.txt"
+              : > "$sg_tmp/manifest.tsv"
+              if [ -n "$sym_paths" ]; then
+                while IFS= read -r cf; do
+                  [ -n "$cf" ] || continue
+                  while IFS= read -r sp; do
+                    [ -n "$sp" ] || continue
+                    if [ "$cf" = "$sp" ] || [[ "$cf" == "$sp/"* ]]; then
+                      printf '%s\tsymlink\t\n' "$cf" >> "$sg_tmp/manifest.tsv"
+                      break
+                    fi
+                  done <<< "$sym_paths"
+                done <<< "$files"
+              fi
+              idx=0
+              sg_fetch_err=0
+              if [ -n "$js_cands" ]; then
+                while IFS= read -r jf; do
+                  [ -n "$jf" ] || continue
+                  if [ -n "$sym_paths" ] && awk -F '\t' -v p="$jf" '$1 == p && $2 == "symlink" { found=1 } END { exit(found ? 0 : 1) }' "$sg_tmp/manifest.tsv"; then
+                    continue
+                  fi
+                  idx=$((idx + 1))
+                  meta="$(gh api "repos/$REPO/contents/$jf?ref=$HEAD" --jq 'if .type == "file" and .encoding == "base64" then ("FILE\t" + ((.content // "") | gsub("[\r\n]"; ""))) elif .message == "Not Found" then "REMOVED\t" else "BAD\t" end' 2>/dev/null || printf 'BAD\t')"
+                  kind="${meta%%$'\t'*}"
+                  b64="${meta#*$'\t'}"
+                  if [ "$kind" = "FILE" ]; then
+                    printf '%s\t%s\t%s\n' "$jf" "present" "$idx.b64" >> "$sg_tmp/manifest.tsv"
+                    printf '%s' "$b64" > "$sg_tmp/blobs/$idx.b64"
+                  elif [ "$kind" = "REMOVED" ]; then
+                    printf '%s\t%s\t\n' "$jf" "removed" >> "$sg_tmp/manifest.tsv"
+                  else
+                    sg_fetch_err=1
+                    break
+                  fi
+                done <<< "$js_cands"
+              fi
+              if [ "$sg_fetch_err" -ne 0 ]; then
+                hit="$files"
+              else
+                sg_main_arg="$sg_tmp/main"
+                sg_dir_arg="$sg_tmp"
+                if command -v cygpath >/dev/null 2>&1; then
+                  sg_main_arg="$(cygpath -m "$sg_main_arg")"
+                  sg_dir_arg="$(cygpath -m "$sg_dir_arg")"
+                fi
+                if ! tier0_ci="$(cd "$sg_main_arg" && node user/kit-tools/state-gate.mjs --ci-classify . "$sg_dir_arg" 2>/dev/null)"; then
+                  hit="$files"
+                elif [ -n "$tier0_ci" ]; then
+                  hit="$tier0_ci"
+                fi
+              fi
+            fi
+          fi
           if [ -z "$hit" ]; then echo "no workflow, holds file or test runner file changed"; exit 0; fi
           # With a protected path changed, only the event that applies owner-approved passes, and only when the label was
           # applied by the repository owner or a listed approver and the PR's head is still the commit the event was sent for. A label from

@@ -3,6 +3,7 @@
 // Every export is a pure function of its arguments and nothing here reads the time, so two runs on one plan agree.
 // plan-check.mjs --preflight turns the faults into refusals.
 
+import path from 'node:path';
 import { scrubText } from './safe-read.mjs';
 
 export const UNIT_CAP = 15;
@@ -376,4 +377,101 @@ export function formatUntrustedVerifyDetail(stdout, stderr) {
 	if (!picked) return '';
 	const clean = scrubText(picked);
 	return `${UNTRUSTED_VERIFY_PREFIX}${clean.slice(0, UNTRUSTED_VERIFY_MAX - UNTRUSTED_VERIFY_PREFIX.length)}`;
+}
+
+// Track D (#231-D): planned GATE_FILE detection at plan & preflight time (mirrors ci-digest.mjs:398 GATE_FILE).
+export const PLAN_GATE_FILE_RE = /^(\.github\/workflows\/[^/]+\.yml|tests\/harness\.mjs|scripts\/test-run\.mjs|scripts\/test-check\.mjs|\.claude\/bounds\.json|(?:.*\/)?model-floors\.json)$/;
+const GATE_APPROVALS_LINE_RE = /^\s*(?:[-*+]\s+)?Gate approvals\s*:\s*(.*)$/i;
+
+export function canonicalPlannedGatePath(rawFile) {
+	if (typeof rawFile !== 'string') return '';
+	const trimmed = rawFile.trim();
+	if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return '';
+	const slashed = trimmed.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+	const norm = path.posix.normalize(slashed).replace(/^(?:\.\/)+/, '');
+	if (!norm || norm === '.' || /(?:^|\/)\.\.(?:\/|$)/.test(norm)) return '';
+	if (PLAN_GATE_FILE_RE.test(norm)) return norm;
+	const lc = norm.toLowerCase();
+	if (PLAN_GATE_FILE_RE.test(lc)) return lc;
+	if (/^(?:[A-Za-z]:)?\//.test(norm)) {
+		const parts = norm.split('/').filter(Boolean);
+		for (let i = 1; i < parts.length; i++) {
+			const tail = parts.slice(i).join('/');
+			if (PLAN_GATE_FILE_RE.test(tail)) return tail;
+			const tailLc = tail.toLowerCase();
+			if (PLAN_GATE_FILE_RE.test(tailLc)) return tailLc;
+		}
+	}
+	return '';
+}
+
+export function isPlannedGateFile(rawFile) {
+	return canonicalPlannedGatePath(rawFile) !== '';
+}
+
+export function plannedGateFileUnits(unitRows) {
+	if (!Array.isArray(unitRows)) return [];
+	const byId = new Map();
+	const order = [];
+	for (const row of unitRows) {
+		if (!row || typeof row !== 'object') continue;
+		const id = String(row.id || '').replace(/[*_`]/g, '').trim();
+		if (!id) continue;
+		const files = Array.isArray(row.files) ? row.files : [];
+		for (const f of files) {
+			const hit = canonicalPlannedGatePath(f);
+			if (!hit) continue;
+			if (!byId.has(id)) {
+				byId.set(id, new Set());
+				order.push(id);
+			}
+			byId.get(id).add(hit);
+		}
+	}
+	return order.map((id) => ({ id, files: [...byId.get(id)] }));
+}
+
+export function gateApprovalPlanFaults(text, unitRows) {
+	const hits = plannedGateFileUnits(unitRows);
+	const clean = stripCommentsAndFences(text);
+	const declared = [];
+	for (const rawLine of clean.split('\n')) {
+		const stripped = rawLine.replace(/[*_`]/g, '').trim();
+		const m = GATE_APPROVALS_LINE_RE.exec(stripped);
+		if (m) declared.push(m[1].trim());
+	}
+	if (hits.length === 0) {
+		const nonNone = declared.filter((d) => d !== '' && !/^(?:none|no|n\/a)\b/i.test(d));
+		if (nonNone.length > 0) {
+			return {
+				hits: [],
+				faults: ['the plan declares Gate approvals for units, but no unit touches a GATE_FILE: set "Gate approvals: none" or remove the line'],
+				notes: [],
+			};
+		}
+		return { hits: [], faults: [], notes: [] };
+	}
+	const summary = hits.map((h) => `${h.id} (${h.files.join(', ')})`).join(', ');
+	const faults = [];
+	if (declared.length === 0) {
+		faults.push(`planned GATE_FILE edit in ${summary} has no "Gate approvals:" line: add "Gate approvals: required for ${summary} via ci-fix gate-yes" to surface gate-yes approvals before build/push`);
+	} else if (declared.some((d) => /^(?:none|no|n\/a)\b/i.test(d))) {
+		faults.push(`"Gate approvals: none" disagrees with the units: ${summary} touches a GATE_FILE and requires ci-fix gate-yes`);
+	} else {
+		const joined = declared.join(' ');
+		if (!/\bgate-yes\b/i.test(joined)) {
+			faults.push(`"Gate approvals:" must name "ci-fix gate-yes" for ${summary}`);
+		}
+		const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		for (const h of hits) {
+			const idRe = new RegExp(`(?:^|[^A-Za-z0-9_.-])${esc(h.id)}(?:$|[^A-Za-z0-9_.-])`, 'i');
+			if (!idRe.test(joined)) faults.push(`"Gate approvals:" omits unit ${h.id} (${h.files.join(', ')})`);
+			for (const gf of h.files) {
+				const gfRe = new RegExp(`(?:^|[^A-Za-z0-9_./-])${esc(gf)}(?:$|[^A-Za-z0-9_./-])`, 'i');
+				if (!gfRe.test(joined)) faults.push(`"Gate approvals:" omits GATE_FILE ${gf} (unit ${h.id})`);
+			}
+		}
+	}
+	const notes = hits.map((h) => `gate-yes preflight: unit ${h.id} touches GATE_FILE ${h.files.join(', ')}; any added, removed or loosened cap/floor line requires Owner ci-fix gate-yes (kit-grant/3 or ES256 owner-act) before closeout/push`);
+	return { hits, faults, notes };
 }

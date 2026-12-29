@@ -18,6 +18,9 @@ export const MAX_PER_RUN = 64;
 export const MAX_USD_RUN = 35;
 const LOCK = 'kit-events.lock';
 const EVENTS = 'kit-events.jsonl';
+const EVENTS_ROT = 'kit-events.1.jsonl';
+const TAIL_MAX_BYTES = 512 * 1024;
+const OPEN_RDONLY_NOFOLLOW = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
 const LEASES = 'kit-leases.json';
 const SPEND = 'kit-spend-state.json';
 export const TRAJECTORY_LOG = 'kit-trajectory.jsonl';
@@ -279,33 +282,55 @@ export function appendEventBestEffort(common, row, opts = {}) {
 	}
 }
 
-/**
- * The rows after a byte offset of kit-events.jsonl, and the offset after the last whole line read. A half-written last line
- * waits for the next read.
- *
- * Args:
- *     common: the git common folder
- *     offset: where the last read ended (0 for the start)
- *
- * Returns:
- *     { rows, offset }
- */
-export function tailEvents(common, offset = 0) {
-	const file = path.join(common, EVENTS);
-	let size;
+function faultErr(msg, code) {
+	return Object.assign(new Error(msg), { code, hookFault: true, exitCode: 2 });
+}
+
+function matchesTailFilter(row, filter) {
+	if (!filter) return true;
+	if (typeof filter === 'function') return Boolean(filter(row));
+	if (typeof filter === 'object') {
+		if (filter.kind !== undefined && row.kind !== filter.kind) return false;
+		if (filter.stream !== undefined && row.stream !== filter.stream) return false;
+		if (filter.buildKey !== undefined && row.buildKey !== filter.buildKey) return false;
+		return true;
+	}
+	return true;
+}
+
+function readSafeTailChunk(file, stopAt, offset, maxBytes) {
+	if (hasSymlinkAncestor(file, stopAt)) throw faultErr(`symlink rejected: ${file}`, 'SYMLINK_REJECTED');
+	let lst;
 	try {
-		size = fs.statSync(file).size;
+		lst = fs.lstatSync(file, { bigint: true });
 	} catch (e) {
-		if (e.code === 'ENOENT') return { rows: [], offset: 0 };
+		if (e && e.code === 'ENOENT') return { rows: [], offset: 0, missing: true };
 		throw e;
 	}
-	const from = offset > size ? 0 : offset;
-	if (from === size) return { rows: [], offset: size };
-	const fd = fs.openSync(file, 'r');
+	if (lst.isSymbolicLink() || !lst.isFile() || lst.nlink !== 1n) {
+		throw faultErr(`unsafe event log: ${file}`, 'UNSAFE_FILE');
+	}
+	const size = Number(lst.size);
+	const from = offset > size ? 0 : Math.max(0, offset);
+	if (from === size) return { rows: [], offset: size, missing: false };
+	let fd;
+	try {
+		fd = fs.openSync(file, OPEN_RDONLY_NOFOLLOW);
+	} catch (e) {
+		if (e && e.code === 'ENOENT') return { rows: [], offset: 0, missing: true };
+		if (e && e.code === 'ELOOP') throw faultErr(`symlink rejected: ${file}`, 'SYMLINK_REJECTED');
+		throw e;
+	}
 	let buf;
 	try {
-		buf = Buffer.alloc(size - from);
-		fs.readSync(fd, buf, 0, buf.length, from);
+		const fst = fs.fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n || fst.dev !== lst.dev || fst.ino !== lst.ino) {
+			throw faultErr(`event log changed during open: ${file}`, 'FILE_CHANGED');
+		}
+		const toRead = Math.min(size - from, maxBytes);
+		buf = Buffer.alloc(toRead);
+		const n = fs.readSync(fd, buf, 0, toRead, from);
+		buf = buf.subarray(0, n);
 	} finally {
 		fs.closeSync(fd);
 	}
@@ -315,7 +340,79 @@ export function tailEvents(common, offset = 0) {
 		if (!line.trim()) continue;
 		try { rows.push(JSON.parse(line)); } catch { /* a damaged line is skipped */ }
 	}
-	return { rows, offset: from + end };
+	return { rows, offset: from + end, missing: false };
+}
+
+/**
+ * Rotates <common>/kit-events.jsonl to kit-events.1.jsonl under withEventsLock when its size exceeds maxBytes.
+ * Fails closed (exitCode 2, hookFault true) on symlink ancestors, symlinks, non-regular files, or hardlinks.
+ */
+export function rotateEventsIfNeeded(common, maxBytes = 256 * 1024) {
+	const cap = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0 ? Math.floor(Number(maxBytes)) : 256 * 1024;
+	return withEventsLock(common, () => {
+		const active = path.join(common, EVENTS);
+		const rot = path.join(common, EVENTS_ROT);
+		if (hasSymlinkAncestor(active, common)) throw faultErr(`symlink rejected: ${active}`, 'SYMLINK_REJECTED');
+		if (hasSymlinkAncestor(rot, common)) throw faultErr(`symlink rejected: ${rot}`, 'SYMLINK_REJECTED');
+		let st;
+		try {
+			st = fs.lstatSync(active, { bigint: true });
+		} catch (e) {
+			if (e && e.code === 'ENOENT') return { rotated: false };
+			throw e;
+		}
+		if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1n) {
+			throw faultErr(`unsafe event log: ${active}`, 'UNSAFE_FILE');
+		}
+		if (Number(st.size) <= cap) return { rotated: false };
+		const prevRot = fs.lstatSync(rot, { throwIfNoEntry: false });
+		if (prevRot && (prevRot.isSymbolicLink() || !prevRot.isFile() || prevRot.nlink !== 1)) {
+			throw faultErr(`unsafe rotated event log: ${rot}`, 'UNSAFE_FILE');
+		}
+		for (let i = 0; ; i++) {
+			try {
+				if (fs.existsSync(rot)) fs.rmSync(rot, { force: true });
+				fs.renameSync(active, rot);
+				break;
+			} catch (e) {
+				if (!e || !RETRY_CODES.has(e.code) || i >= 6) throw e;
+				sleep(10 * (i + 1));
+			}
+		}
+		const rotSt = fs.lstatSync(rot, { bigint: true });
+		const swappedOk = !rotSt.isSymbolicLink() && rotSt.isFile() && rotSt.nlink === 1n && rotSt.dev === st.dev && rotSt.ino === st.ino;
+		return { rotated: true, bytes: Number(st.size), swappedOk };
+	});
+}
+
+/**
+ * The rows after a byte offset of kit-events.jsonl, and the offset after the last whole line read. A half-written last line
+ * waits for the next read. Lock-free read using O_RDONLY|O_NOFOLLOW, lstat/fstat dev/ino + nlink===1 verification,
+ * hasSymlinkAncestor check (fail-closed exitCode=2), 512 KiB per-read cap, optional .1.jsonl drainRotated, and filter.
+ *
+ * Args:
+ *     common: the git common folder
+ *     offsetOrOpts: byte offset (default 0) or options object { offset, maxBytes, drainRotated, filter }
+ *     opts: optional { maxBytes, drainRotated, filter } when offsetOrOpts is a number
+ *
+ * Returns:
+ *     { rows, offset }
+ */
+export function tailEvents(common, offsetOrOpts = 0, opts = {}) {
+	const cfg = (offsetOrOpts && typeof offsetOrOpts === 'object') ? offsetOrOpts : (opts && typeof opts === 'object' ? opts : {});
+	const rawOffset = typeof offsetOrOpts === 'number' ? offsetOrOpts : Number(cfg.offset);
+	const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+	const reqMax = Number(cfg.maxBytes);
+	const maxBytes = Number.isFinite(reqMax) && reqMax > 0 ? Math.min(TAIL_MAX_BYTES, Math.floor(reqMax)) : TAIL_MAX_BYTES;
+	const filter = cfg.filter || null;
+	const outRows = [];
+	if (cfg.drainRotated === true && offset === 0) {
+		const rotRes = readSafeTailChunk(path.join(common, EVENTS_ROT), common, 0, maxBytes);
+		for (const r of rotRes.rows) if (matchesTailFilter(r, filter)) outRows.push(r);
+	}
+	const activeRes = readSafeTailChunk(path.join(common, EVENTS), common, offset, maxBytes);
+	for (const r of activeRes.rows) if (matchesTailFilter(r, filter)) outRows.push(r);
+	return { rows: outRows, offset: activeRes.offset };
 }
 
 // An id kept short and newline-free, so a lease row never passes 512 bytes.

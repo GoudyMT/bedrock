@@ -1,0 +1,487 @@
+{
+  "version": "2.6.2",
+  "date": "2026-12-28",
+  "level": "patch",
+  "buildTitle": "Trust Rails",
+  "brand": "Bedrock",
+  "area": "4-tier trust rails, gate hygiene and revocation tombstones, AGY NG #93 closeout and Merkle base verification, pipeline stage scorecard, memory seam and provenance, and unified drift and runs ledgers",
+  "title": "feat: trust rails, gate hygiene, scorecard and ledgers (v2.6.2)",
+  "headline": "Front-loads 4-tier trust rails, rename-safe gate hygiene, sticky revocation, Merkle base verification, pipeline stage scorecards, memory value attribution, and unified drift and runs ledgers into one critical release.",
+  "alignment": "Delivers all 12 locked v2.6.2 Trust Rails and Critical Plumbing units across six waves with zero new dependencies, null rollback latches, zero board.mjs or scripts/kit.mjs edits, and $0 K198 recall cost.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "trust-rails-gate-hygiene-and-preflight",
+    "scorecard-memory-seam-and-provenance",
+    "unified-ledger-drift-and-runs-kpis"
+  ],
+  "noMetricItems": [
+    "scorecard-memory-seam-and-provenance",
+    "unified-ledger-drift-and-runs-kpis"
+  ],
+  "card": {
+    "brief": "Bedrock v2.6.2 adds 4-tier trust rails, rename-safe gate hygiene, sticky revocation, and Merkle base checks. It also adds pipeline stage scorecards, memory value attribution, and unified drift and runs ledgers.",
+    "areas": [
+      {
+        "title": "4-Tier Trust Rails, Gate Hygiene, and Verified Base",
+        "what": "Adds 4-tier trust rails across guard, pre-push, and CI, rename-safe gate pairing with 1-for-1 claims and tombstones, proof fallthrough, gate-file preflight, and Merkle base checks.",
+        "why": "Flat guards blocked safe edits, test renames caused false holds, revoked grants lacked tombstones, and base unpack skipped tree checks.",
+        "before": "Checks treated tiers uniformly, test renames tripped holds, transcripts lacked safe fallthrough and sticky revocation, and unpackBase skipped Merkle checks.",
+        "after": "LOW and MEDIUM run autonomously while CRITICAL stays owner-locked across three layers; renames pair cleanly; preflight and Merkle checks fail closed.",
+        "impact": "Speeds safe autonomous work while locking critical surfaces from laptop to cloud.",
+        "itemIds": [
+          "trust-rails-gate-hygiene-and-preflight"
+        ]
+      },
+      {
+        "title": "Pipeline Stage Scorecard, Memory Seam, and Provenance",
+        "what": "Adds deterministic Build/Sweep/CI/Release grading in stage-scorecard.mjs, schemaVersion=1 and 8 MEMORY_EVENT_VERBS, non-blocking recordMemHit, L3 provenance, and safe tailEvents with cooldown.",
+        "why": "Wrap-up splits were unmeasured, memory hooks needed canonical session keys for cross-session reuse proof, and tailing needed rotation safety.",
+        "before": "No rubric tracked build-versus-wrap splits, curated cards lacked reuse attribution, and event tailing lacked rotation draining and cooldowns.",
+        "after": "stage-scorecard.mjs grades stages at zero token cost, canonical keys link cards to cross-session reuse, and tailEvents enforces symlink caps and cooldowns.",
+        "impact": "Measures velocity and memory value objectively while hardening event-tailing and memory seams.",
+        "itemIds": [
+          "scorecard-memory-seam-and-provenance"
+        ]
+      },
+      {
+        "title": "Unified Drift Schema, Live Emitters, and Runs KPIs",
+        "what": "Unifies RECORD_PATHS and AFTER_SWEEP across merge-gate and closeout, adds closed-loop drift closure in ledger.mjs, live drift-emit with passkey-safe locks, and recordBuildRun KPIs.",
+        "why": "Recurring findings lacked closure status, ledger appends risked codeTreeSha drift, and runs.jsonl lacked scoped KPI rollups.",
+        "before": "Findings were not grouped into root IDs, hardlinked ledgers risked burning passkeys, and runs.jsonl lacked automated KPI rollups.",
+        "after": "Four ledgers share post-sweep allow-lists, drift-emit and closeout sync close root IDs safely, and closeout record writes 512 B KPI rows.",
+        "impact": "Closes recurring faults to verified fixes and records accurate build KPIs without breaking merge-gate integrity.",
+        "itemIds": [
+          "unified-ledger-drift-and-runs-kpis"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Enforced file trust tiers from autonomous to owner-only",
+        "before": 1,
+        "after": 4,
+        "unit": "tiers",
+        "basis": "measured",
+        "source": "user/kit-tools/state-gate.mjs",
+        "itemIds": [
+          "trust-rails-gate-hygiene-and-preflight"
+        ]
+      }
+    ],
+    "supportingMetrics": [
+      {
+        "name": "New automated tests verified across all 12 units",
+        "before": 4698,
+        "after": 4790,
+        "unit": "tests",
+        "basis": "measured",
+        "source": "scripts/build-record.mjs",
+        "itemIds": [
+          "trust-rails-gate-hygiene-and-preflight",
+          "scorecard-memory-seam-and-provenance",
+          "unified-ledger-drift-and-runs-kpis"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Four Trust Tiers and Three Locks From Laptop to Cloud showing Low, Medium, High, and Critical tiers, three enforcement layers, and gate hygiene upgrades",
+        "src": "https://github.com/GoudyMT/bedrock/raw/2abb8ba6cb12c33b4cd27ee1434d6fae3033b281/docs/visuals/v2.6.2-trust-rails-overview.svg",
+        "look": "How Bedrock splits files into four trust tiers from routine edits up to permanently owner-locked rules, enforces them from laptop to cloud, and prevents false blocks on renames or revoked access."
+      },
+      {
+        "alt": "Chart: Measure Every Stage, Prove Memory Value, Close Drift showing pipeline stage grading, zero-cost memory value attribution, and unified drift and runs ledgers",
+        "src": "https://github.com/GoudyMT/bedrock/raw/2abb8ba6cb12c33b4cd27ee1434d6fae3033b281/docs/visuals/v2.6.2-ledger-and-plumbing-flow.svg",
+        "look": "How every build is graded across its stages, how saved memory proves its reuse without slowing work down, and how recurring issues are tracked until verified fixed."
+      }
+    ]
+  },
+  "decisions": [
+    {
+      "decision": "Front-load all CRITICAL trust rails into v2.6.2 without scripts/kit.mjs or board.mjs",
+      "why": "Keeps recall cost at $0 and lets v2.6.3, v2.6.4, and v2.7.0 touch zero CRITICAL files."
+    },
+    {
+      "decision": "Use R10 Option C and Fix #1 in state-gate.mjs without a temp-dir JS scope parser",
+      "why": "Keeps board.mjs and plan-drift.mjs in HIGH while sealing direct locked docs, CRITICAL imports, loop.mjs, and hook refs."
+    },
+    {
+      "decision": "Move s6-hmac.key to kit-guard and prefer installed state-gate.mjs in pre-push hooks",
+      "why": "Closes both code-level sweep highs so neither the branch nor working tree can self-judge or self-forge receipts."
+    }
+  ],
+  "verification": [
+    "retest: e561c93d, retest: da2adfd4, retest: 19cf0750, retest: bc068b42, retest: 0d57fb3f,\n  retest: cf73b87a, retest: 42691920, retest: 1cbe4ad5, retest: 2e2bd6e0, retest: eaf5e9da.",
+    "retest: 17f80101, retest: 09ac1efb, retest: c0a2a2cf, retest: 3fa4f4bd, retest: 1966cc8f.",
+    "Pre-PR Sweep 41af7b2d04e1c4dd: 23 blind review roles completed across security, novel-lens, and test-value; all 16 high findings fixed in 0fd55ac7, e561c93d, and 05161734; sweep report audit clean."
+  ],
+  "items": [
+    {
+      "id": "trust-rails-gate-hygiene-and-preflight",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds 4-tier trust rails across local guard, pre-push, and trusted-main CI, rename-safe gate pairing with 1-for-1 claims and tombstones, safe proof fallthrough, gate-file preflight, and Merkle base checks.",
+      "evidence": "user/kit-tools/state-gate.mjs, user/kit-hooks/state-gate.cjs, project/.claude/guard.cjs, user/kit-hooks/holds.json, .github/workflows/workflow-guard.yml, .githooks/pre-push, project/.githooks/pre-push, user/kit-hooks/ci-fix.cjs, user/kit-tools/grant.mjs, user/kit-tools/owner-grant.cjs, user/kit-tools/owner-yes.cjs, project/.claude/owner-yes.cjs, user/kit-tools/closeout.mjs, user/kit-tools/plan-preflight-core.mjs, user/kit-tools/plan-check.mjs, scripts/verify.mjs",
+      "where": "4-tier trust rails, gate hygiene, revocation, gate-file preflight, and Merkle base unpack",
+      "before": "Protected checks lacked 4-tier upstream and test inheritance, test renames tripped gate holds, AGY transcripts lacked NG #93 fallthrough and sticky revocations, and unpackBase skipped pre-write Merkle verification",
+      "after": "Four trust tiers enforce autonomous LOW/MEDIUM and owner-locked CRITICAL rails across three layers, pure renames pair cleanly with 1-for-1 claims and tombstones, and preflight plus Merkle unpack fail closed",
+      "tests": [
+        "tests/ci-fix-hook.test.mjs::#232-A/B: pure in-place test renames and top-of-file test insertions pass while multi-loss edits report all gate changes in one batch",
+        "tests/ci-fix-hook.test.mjs::#232-A: scopedKey and pairRenamedTestLines block move, dual-rename move/swap/reorder, dup-title move, and rename+raise attacks",
+        "tests/ci-parity-real-tree.test.mjs::R6-1 verify.mjs unpackBase verifies full Merkle git SHA-1 on commit, trees, and blobs pre-write and fails closed (exit 2) on tampered .git/objects/",
+        "tests/closeout.test.mjs::#225-C4: a bound kit-grant/3 on a ci-fix gate-yes act is good for 4h, refuses caller-shaped bind, and every unbound, unmatched or tampered grant fails closed",
+        "tests/closeout.test.mjs::#225-C4: kit-grant/3 refuses bare-line acts at mint and verify while unbound kit-grant/2 bare-line keeps 60m",
+        "tests/closeout.test.mjs::#232-A/B: closeout batch-reports all lost timeout lines, allows pure renames, and enforces 1-for-1 claimedRowByIdx grant claim",
+        "tests/closeout.test.mjs::#232-A: closeout blocks cross-test move, dual-rename move/swap/reorder, duplicate-title move, and rename+raise attacks",
+        "tests/closeout.test.mjs::#232-C: grant.mjs revoke and transcript No tombstones persist across sessions in closeout",
+        "tests/closeout.test.mjs::#231-C: closeout enforces NG #93 on brain transcripts (rejects source===\"MODEL\" and missing YES_RECORD) while falling through cleanly to valid kit-grant/3",
+        "tests/closeout.test.mjs::#231-C: closeout gate-row auto-discovers live bound kit-grant/3, YES_RECORD pop-ups, and ES256 m7 receipts while blocking passkey downgrades",
+        "tests/closeout.test.mjs::#231-C: newer Cancel, empty/dismissed answer, or refused permissionDecision (even with answer Yes) revokes a valid bound kit-grant/3 as popup_revoked",
+        "tests/owner-grant.test.mjs::#225-C4 a bound grant signs branch, baseSha, hunkSha and bindFile in a kit-grant/3 hash, and an unbound grant keeps the kit-grant/2 hash",
+        "tests/owner-grant.test.mjs::#225-C4 writeGrant refuses caller-supplied bind fields, non-ci-fix acts, half-bound or non-canonical paths, and detached HEAD, and lowercases the shas",
+        "tests/owner-grant.test.mjs::#225-C4 a bound ci-fix gate-yes grant lifts for 60m only, git push stays kit-grant/2 60m only, and v3 push grants are refused",
+        "tests/owner-grant.test.mjs::#225-C4 grant.mjs --prompt prints the card and writes nothing, a bound gate-yes grant says 4h, and caller-bind or bound non-gate acts are refused",
+        "tests/owner-grant.test.mjs::#232-C 1-line edit, branch switch, detached HEAD, and base rebase void bound kit-grant/3 in lift() even inside 30m",
+        "tests/owner-grant.test.mjs::#232-C grant.mjs revoke writes id, hash, and card tombstones blocking lift() and both owner-yes.cjs copies",
+        "tests/plan-check.test.mjs::#231-D: plan-check and --preflight refuse undeclared GATE_FILE edits and record plannedGateFiles + baseline gate-line count when declared",
+        "tests/plan-preflight-core.test.mjs::#231-D: gateApprovalPlanFaults matches ci-digest GATE_FILE exactly, catches path evasions and fenced spoofs, and passes explicit gate-yes declarations",
+        "tests/state-gate.test.mjs::classifyTier and isTier0Protected enforce 4-tier Trust Rails, Locked Plans CRITICAL, Upstream-Only Critical Seal, Subject-Test Inheritance, and dynamic evasion fail-closed",
+        "tests/state-gate.test.mjs::downstream MEDIUM tool importing contracts.mjs (trajectory-eval-core.mjs) stays MEDIUM and auto-passes S1..S7, pre-push, and --ci-classify Day-1",
+        "tests/state-gate.test.mjs::HIGH_BUCKETS (memory & factory-runners) are Owner-gated Day-1, flip to autonomous via 1-line PROMOTED_HIGH_BUCKETS toggle without hook/CI edits, and CRITICAL is NEVER promotable",
+        "tests/state-gate.test.mjs::scoping honors AGENTS.md #6: normal non-armed AI feature-branch push and gh pr create succeed, while armed runs fail closed",
+        "tests/state-gate.test.mjs::isOutwardGateCommand and state-gate.cjs detect xargs, eval, $(), and backticks wrapping outward or ref/alias commands when armed",
+        "tests/state-gate.test.mjs::7-stage gate resolves live ls-remote origin/main, defeats git update-ref refs/remotes/origin/main HEAD, and fails closed if deleted while env-armed",
+        "tests/state-gate.test.mjs::.githooks/pre-push and project/.githooks/pre-push block push wrappers when armed, honor verified $owned / KIT_PUSH_APPROVED and $grant_ids, and allow valid 7-stage pushes",
+        "tests/state-gate.test.mjs::validatePatchBundle accepts clean Tier-0 batch with single-quoted cmd and rejects x&calc.patch, binary, 120000, C-quote, -p1",
+        "tests/state-gate.test.mjs::R7 audit closures: workflow/githook exec-root seal (pr-scope, word-check, script-helpers), approve.mjs manifest pin, >512 KB CRITICAL fail-closed, 120000 docs symlink parity, and tightened .constructor / aliased createRequire/require lexical checks",
+        "tests/state-gate.test.mjs::R10 Option C & Fix #1: board.mjs/plan-drift.mjs stay HIGH (loop.mjs CRITICAL), non-critical tests referencing locked-docs strings stay MEDIUM/HIGH, while direct locked-docs paths, CRITICAL imports, and protected hook/rule/gate refs stay CRITICAL"
+      ]
+    },
+    {
+      "id": "scorecard-memory-seam-and-provenance",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds stage-scorecard.mjs grading with emitters, event schemaVersion=1 and 8 MEMORY_EVENT_VERBS, non-blocking recordMemHit with adapter forwarding, L3 provenance in memory-contrib.mjs, and safe tailEvents with watch cooldown.",
+      "evidence": "user/kit-tools/stage-scorecard.mjs, project/.claude/loop.mjs, user/kit-tools/contracts.mjs, kit.config.json, user/kit-tools/memory-hook-core.mjs, user/kit-tools/memory-adapters/claude.mjs, user/kit-tools/memory-contrib.mjs, user/kit-tools/memory-core.mjs, user/kit-tools/memory-curator.mjs, user/kit-tools/unit-lock.mjs, scripts/ci-install-check.mjs, user/kit-tools/event-log.mjs, user/kit-tools/watch.mjs",
+      "where": "Pipeline stage scorecard, contracts, memory hit writer, L3 provenance, event-log tailing, and watch cooldown",
+      "before": "Stage splits were unmeasured, curated L3 cards lacked cross-session reuse attribution, and event-log tailing and watch alerts lacked rotation draining and cooldowns",
+      "after": "Deterministic stage scorecards grade every build stage, canonical session keys link curated cards to verified cross-session mem:use hits, and safe tailEvents plus watch.mjs enforce symlink, hardlink, cap, and cooldown guards",
+      "tests": [
+        "tests/contracts.test.mjs::#228 contracts.mjs exports 21st stage-grade kind, STAGE_GRADE_KEYS 16-key allowlist, and fail-closed validateStageGradeEvent",
+        "tests/contracts.test.mjs::U5 contracts.mjs enforces EVENT_SCHEMA_VERSION, stream slug, 12 MEMORY_OUTCOME_KINDS, additive MemoryOutcomeRow fields, canonical session keys, and kit.config board flags",
+        "tests/event-log.test.mjs::U9 tailEvents supports options/filter/drainRotated, caps reads at 512 KiB, and rotateEventsIfNeeded rotates under withEventsLock",
+        "tests/event-log.test.mjs::U9 tailEvents and rotateEventsIfNeeded fail closed with exitCode 2 and hookFault on symlink, junction, hardlink, and directory",
+        "tests/memory-contrib.test.mjs::curateCandidate, validateCardRow, and writeCuratedCard enforce caller provenance and reject prototype keys",
+        "tests/memory-contrib.test.mjs::cross-module canonical session key matches card.psid to mem:use sk across Claude, Antigravity (agy/antigravity), Codex, and t3/generic adapters",
+        "tests/memory-contrib.test.mjs::summarizeContributions works end-to-end with live loadShelf() L1/L2/L3 cards without weakening HMAC checks",
+        "tests/memory-contrib.test.mjs::summarizeContributions refuses L3 cards squatting live L1/L2 seed IDs via loadShelf() and ignores non-L3 mem:use events",
+        "tests/memory-contrib.test.mjs::writeCuratedCard rejects duplicate card.id and summarizeContributions enforces first-writer-wins with all-author self-cite blocking",
+        "tests/memory-contrib.test.mjs::summarizeContributions attributes cross-session mem:use and blocks self-cite, raw non-16-hex sk, dedup spam, and non-use rows",
+        "tests/memory-contrib.test.mjs::summarizeContributions rejects tampered card prole in curated-cards.jsonl, NULL_KEY, forged HMAC, proto-keys, and un-reused spam",
+        "tests/memory-hook-core.test.mjs::U7 recordMemHit enforces canonical sk parity, ALLOWED_ADAPTERS, ^k\\d+$ kid, and shelf cardId pin",
+        "tests/memory-hook-core.test.mjs::U7 recordMemHit checks kill switch first and fails closed exitCode=2 on delete-while-killed or KILL_UNSIGNED",
+        "tests/memory-hook-core.test.mjs::U7 recordMemHit enforces secret/host-path scrubbing, N1 IO_FAULT, N2 <=200ms lock/reclaim, and N3 rotation dev/ino swap",
+        "tests/memory-hook-core.test.mjs::U7 handleMemoryHook wires mem:abstain and mem:use and claude.mjs forwards turnId, role, and tool_name within <=150 LOC",
+        "tests/stage-scorecard.test.mjs::gradeStage and computeTimeSplit calibrate against v2.6.0 wrapup timelapse (including Release 62m/3p -> 64 D+) and healthy v2.6.1 target",
+        "tests/stage-scorecard.test.mjs::validateStageGradeEvent fails closed on secrets/free-text/buildPct and is forward-compatible with v2.6.1 U2 schemaVersion + stream",
+        "tests/stage-scorecard.test.mjs::emitStageGrade, readStageScorecard, and resolveSplitTarget refuse symlinks fail-closed with exitCode 2",
+        "tests/stage-scorecard.test.mjs::real loop.mjs bounds.json steps and hook rows derive Build, Sweep, CI, Release spans, active state, and complete flag accurately",
+        "tests/stage-scorecard.test.mjs::P2-A: loop.mjs start and done emit one unified buildKey and scorecard links branch-slug + bare item buckets",
+        "tests/stage-scorecard.test.mjs::P2-B: fix commits and dashboard open during Sweep or CI stay in wrap-up and never inflate Build duration",
+        "tests/stage-scorecard.test.mjs::P2-C: sync does not freeze stage values; subsequent CI retry updates live read and delta re-sync without double counting",
+        "tests/stage-scorecard.test.mjs::retries accumulate durations/pushes, timestamps sort numerically across offsets, partial builds report met:null, and active state works",
+        "tests/stage-scorecard.test.mjs::emitStageGrade + readStageScorecard serve both Tab 6 Scorecard and 4th Top-Bar Health Pill with history and malformed-line tolerance",
+        "tests/stage-scorecard.test.mjs::CLI emit/read/sync honor --repo-root kit.config.json splitTarget (85/15 and 90/10) and bestEffort skips in CI",
+        "tests/stage-scorecard.test.mjs::P1-B: early draft PR push during Build stays in Build until build loop done, keeping Build time, 80/20 split, and active pill accurate",
+        "tests/stage-scorecard.test.mjs::P2-D: approve.mjs sweep+pass keeps Sweep active during the sweep run and closes only on sweep-outcome+pass (or sweep loop done)",
+        "tests/stage-scorecard.test.mjs::P2-E: real loop.mjs omitting --build-key executes branchBuildKey() and links hook rows; mismatched custom --build-key links via S0 branch tag",
+        "tests/stage-scorecard.test.mjs::P2-F: failed pre-push rows (detail fail:<stage>) never count as pushes or add CI/Release/Build push penalties",
+        "tests/stage-scorecard.test.mjs::P2-G: loop run wrap-up latch holds until build closes (mid-build sweep -> Build 105m, Sweep 15m; pre-loop-start push reopens Build)",
+        "tests/stage-scorecard.test.mjs::P2-H: non-build keys (main, master, build) are excluded from default selection, history[], and default sync, but explicit --build main works",
+        "tests/stage-scorecard.test.mjs::P1-C live emitters: pre-push fallbacks and refs/tags/* tag buildKey emit cleanly without scripts/kit.mjs",
+        "tests/stage-scorecard.test.mjs::P1-C fallback: real git merge/tag fallback completes Release, kit-push.log dedupes against live pre-push rows, and symlinked kit-push.log fails closed",
+        "tests/stage-scorecard.test.mjs::Real-log replay (v2.6.0 + v2.6.1): both sanitized real timelines reach complete:true across all 4 stages with calibrated CI/Sweep metrics",
+        "tests/stage-scorecard.test.mjs::FORBIDDEN_BUILD_KEYS and traversal buildKeys are rejected fail-closed and CLI grade returns deterministic output",
+        "tests/v262-seam-adversarial.test.mjs::U4+U5 seam: stage-grade coexists with schemaVersion:1, stream slug, 8 MEMORY_EVENT_VERBS, canonical sk helpers, and board config flags",
+        "tests/v262-seam-adversarial.test.mjs::U5+U7 seam: canonical sk, kill-first tamper, N2 lock bound/reclaim, scrubbing, N3 dev/ino ring swap, hardlink refusal, and claude.mjs",
+        "tests/v262-seam-adversarial.test.mjs::U4+U5+U9 seam: event-log safe tail/rotate/512 KiB cap/symlink+hardlink fail-closed and watch.mjs cooldown/linkedPath",
+        "tests/watch.test.mjs::U9 escalate supports opt-in cooldownMs and groupKey, skips on watch-off/KIT_NO_DASHBOARD/CI/test, and keeps permanent-once and linkedPath intact"
+      ]
+    },
+    {
+      "id": "unified-ledger-drift-and-runs-kpis",
+      "kind": "added",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Unifies RECORD_PATHS and AFTER_SWEEP across merge-gate.mjs and closeout.mjs, adds closed-loop drift closure in ledger.mjs, live drift-emit.mjs with passkey-safe locks, and recordBuildRun KPIs in build-totals.mjs.",
+      "evidence": "user/kit-tools/merge-gate.mjs, user/kit-tools/closeout.mjs, user/kit-tools/ledger.mjs, user/kit-tools/drift-emit.mjs, user/kit-tools/ci-fix.mjs, user/kit-tools/lanes.mjs, user/kit-tools/build-totals.mjs",
+      "where": "Unified ledger allow-lists, closed-loop drift schema and emitter, passkey-safe ci-fix lock, and runs KPI recording",
+      "before": "Findings and asks lacked root-ID closure evaluation, hardlinked ledgers could burn passkeys before refusal, and runs.jsonl lacked scoped KPI rollups",
+      "after": "All four ledgers share post-sweep allow-lists, drift-emit.mjs and closeout sync track faults to verified or regressed status safely, and closeout record writes bounded KPI rows",
+      "tests": [
+        "tests/drift-emit.test.mjs::drift-emit computeRootId matches paraphrased faults, separates HTTP 403 and 500, preserves relative paths, and flags ELOOP",
+        "tests/drift-emit.test.mjs::drift-emit closeout sync maps fixed findings, keeps build date, skips secret rows cleanly, and passes ledger check",
+        "tests/drift-emit.test.mjs::lanes.mjs --emit-ledger defaults build from VERSION, matches closeout sync rootId on paraphrased text, and fails cleanly",
+        "tests/drift-emit.test.mjs::ci-fix.mjs diagnose and gate-yes emit ledger rows, block symlinks before cifix write, and warn on corrupt ledger",
+        "tests/drift-emit.test.mjs::ci-fix.mjs passkey lock refuses hardlinked ledgers without burning kit-approve-spent.jsonl in gate-yes and diagnose",
+        "tests/drift-emit.test.mjs::merge-gate bindKey and sweepBindFaults allow post-sweep ledger appends and rollup archives while still catching post-sweep code edits",
+        "tests/drift-emit.test.mjs::drift-emit blocks secrets, strips host paths, respects 512B cap, and fails closed on symlinks and hardlinks",
+        "tests/drift-emit.test.mjs::drift-emit sync rejects non-semver traversal in --build and fails closed on symlinked docs/builds inputs",
+        "tests/drift-emit.test.mjs::drift-emit enforces caps.ledgerMaxBytes by rolling up via rollupLedger and refusing impossible cap overflows",
+        "tests/drift-schema.test.mjs::DRIFT-SCHEMA accepts optional closed-loop fields, canonical trackedIn refs, and append-only fixed rows",
+        "tests/drift-schema.test.mjs::DRIFT-SCHEMA rejects private paths, host paths, traversal, static status, verifiedInBuild bypasses, and non-semver verify refs",
+        "tests/drift-schema.test.mjs::evaluateDriftClosure orders by semver, catches plain fixed regressions, counts verify recurrences, normalizes build prefixes, and handles mixed timezones",
+        "tests/drift-schema.test.mjs::runs ledger bounds accept valid elapsedMs/firstPassPct/cost fields and reject negative or >100 values",
+        "tests/drift-schema.test.mjs::closeout.mjs askProblems enforces DRIFT-SCHEMA on docs/ledger/asks.jsonl",
+        "tests/drift-schema.test.mjs::Target 2 unified RECORD_PATHS and AFTER_SWEEP keep merge-gate and closeout in lockstep while faulting code edits",
+        "tests/runs-ledger.test.mjs::C1 computeElapsedMs excludes build-stage rows and computeFirstPassPct stays honest when unmeasured",
+        "tests/runs-ledger.test.mjs::C1 deriveStageMetrics and normalizeBuildKey handle stage-only live builds and paired build-name/branch keys",
+        "tests/runs-ledger.test.mjs::C1 computeKpis and KPI_EQUATIONS evaluate Accuracy, Time, Cost, and Drift deterministically",
+        "tests/runs-ledger.test.mjs::C1 computeTotals trims non-KPI telemetry to stay within 512 B while keeping all KPI_EQUATIONS fields",
+        "tests/runs-ledger.test.mjs::C1 ledger.mjs validates elapsedMs, firstPassPct, apiUsd, and subEqUsd bounds while preserving legacy runs rows",
+        "tests/runs-ledger.test.mjs::C1 recordBuildRun and closeout.mjs record scope via --since, prior ts, and --build-key with live build-stage shapes",
+        "tests/runs-ledger.test.mjs::C1 Cost KPI uses scoped events only and never misattributes unscoped kit-spend-state.json",
+        "tests/runs-ledger.test.mjs::C1 recordBuildRun and closeout.mjs record fail closed (exit 2) on empty scope, cold start, bad --base, and invalid --since",
+        "tests/runs-ledger.test.mjs::C1 post-sweep closeout.mjs record in closeout commit passes real closeout.mjs check (with sweep block) and merge-gate parity",
+        "tests/runs-ledger.test.mjs::C1 closeout.mjs record is idempotent per ver+evRef while closeout.mjs check stays read-only",
+        "tests/runs-ledger.test.mjs::C1 recordBuildRun fails closed on symlinked ledger, shadow events, corrupt runs.jsonl, and exact ledgerMaxBytes cap",
+        "tests/runs-ledger.test.mjs::C1 build-key bounds untagged rows to [startMs, lastMatchMs], unions stage+non-stage elapsedMs, and always ANDs stage cleanRun",
+        "tests/runs-ledger.test.mjs::C1 --base dereferences annotated git tags and warm-ledger bare record refuses multi-build-key scopes (exit 2)",
+        "tests/runs-ledger.test.mjs::C1 deriveStageMetrics scopes sweep forgiveness by timestamp, orders lastByStage by max at, and --since filters before buildKeyWindow",
+        "tests/runs-ledger.test.mjs::C1 recordBuildRun refuses hardlinked runs.jsonl and holds 30% slip (70 clean, 10 dup, 10 bad/secret, 10 shadow)"
+      ]
+    }
+  ],
+  "upgrading": "Run install user from the v2.6.2 tag first, then install project in each repo to pick up state-gate, stage-scorecard, memory-contrib, drift-emit, and hardened hooks.",
+  "limits": "Drift schema, memory-contrib, and runs-ledger run in shadow soak with rollbackLatchPath null. Live board UI, stream readers, and scripts/kit.mjs emit defer to v2.6.3..v2.7.1.",
+  "tests": {
+    "before": 4698,
+    "after": 4790,
+    "flips": "Added 92 new tests across all 12 Trust Rails and Critical Plumbing units (state-gate, gate hygiene, NG #93 closeout, scorecard, memory seam, and unified ledgers)"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.6.2 adds 4-tier trust rails, rename-safe gate hygiene, pipeline scorecards, memory attribution, and unified ledgers.",
+    "items": [
+      "Adds 4-tier trust rails across local guard, pre-push, and trusted-main CI plus Merkle base verification.",
+      "Adds title-safe gate hygiene, sticky approval revocation, and deterministic pipeline stage scorecards."
+    ],
+    "supportingItems": [
+      "Unifies closed-loop drift tracking, passkey-safe locks, and per-build KPI rollups across four committed ledgers.",
+      "Maintains zero new dependencies, null rollback latches, zero board.mjs edits, and zero recall cost."
+    ],
+    "safety": "Zero new dependencies, fail-closed checks, and null latches.",
+    "visualCaption": "Two plain-English Trust Rails and Ledger Plumbing diagrams."
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive)",
+    "commit": "2abb8ba6cb12c33b4cd27ee1434d6fae3033b281",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Pure ASCII across all locked files and both bespoke visuals; recordMemHit, drift-emit, and build-totals scrub secrets and host paths; secret-shapes exited 0."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new runtime dependencies; verify.mjs unpackBase enforces pre-write git SHA-1 Merkle checks; event-log, drift-emit, stage-scorecard, and build-totals enforce O_NOFOLLOW and nlink=1."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across all files and both bespoke SVGs; Apache-2.0 preserved; docs/rule-map.json refreshed cleanly."
+      },
+      {
+        "name": "Code security",
+        "result": "Eleven security and novel-lens roles audited all 12 units and 7 chains; pre-push installed state-gate resolution (05161734) and s6-hmac.key relocation plus security mediums (0fd55ac7) landed."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Twelve test-value review roles audited all suites; all 14 test-value highs were tightened with negative, tamper, symlink, and e2e assertions in e561c93d."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 16,
+      "medium": 0,
+      "low": 0
+    },
+    "deferred": [
+      "59 medium and 65 low polish/test items tracked in docs/builds/2.6.2.next.jsonl (13 security mediums fixed in 0fd55ac7; 72 raw medium; sweep.findings counts the 16 closeout tickets)."
+    ],
+    "accepted": [
+      "Carry 59 non-blocking medium items in docs/builds/2.6.2.next.jsonl to next build (13 security mediums fixed in 0fd55ac7); owner approval required before merge."
+    ],
+    "fixes": [
+      {
+        "id": "fix-R1-F1",
+        "finding": "R1-F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Prefer installed kit-tools/state-gate.mjs over working tree and fail closed on uncommitted state-gate.mjs edits in .githooks/pre-push and project/.githooks/pre-push",
+        "commit": "05161734",
+        "test": "tests/state-gate.test.mjs::.githooks/pre-push and project/.githooks/pre-push block push wrappers when armed, honor verified $owned / KIT_PUSH_APPROVED and $grant_ids, and allow valid 7-stage pushes"
+      },
+      {
+        "id": "fix-R11-F1",
+        "finding": "R11-F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Relocate s6-hmac.key to claudeHome/kit-guard and forbid s6-hmac.key inside .git/kit-state-gate in user/kit-tools/state-gate.mjs",
+        "commit": "0fd55ac7",
+        "test": "tests/state-gate.test.mjs::7-stage gate resolves live ls-remote origin/main, defeats git update-ref refs/remotes/origin/main HEAD, and fails closed if deleted while env-armed"
+      },
+      {
+        "id": "fix-R13-F1",
+        "finding": "R13-F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Pass required repo, base, and file flags in caller-flag refusal loop in tests/closeout.test.mjs",
+        "commit": "e561c93d",
+        "test": "tests/closeout.test.mjs::#225-C4: gate-hunk, grant.mjs --prompt, grant.mjs, gate-row and check agree end to end through the shipped commands"
+      },
+      {
+        "id": "fix-R13-F2",
+        "finding": "R13-F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Feed the same grant through two gate rows to prove 1-for-1 claimedRowByIdx enforcement in tests/closeout.test.mjs",
+        "commit": "e561c93d",
+        "test": "tests/closeout.test.mjs::#232-A/B: closeout batch-reports all lost timeout lines, allows pure renames, and enforces 1-for-1 claimedRowByIdx grant claim"
+      },
+      {
+        "id": "fix-R14-F1",
+        "finding": "R14-F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Add tampered row, wrong-key, and unknown-kid negative assertions for verifyMemoryOutcomeRow in tests/contracts.test.mjs",
+        "commit": "e561c93d",
+        "test": "tests/contracts.test.mjs::U5 contracts.mjs enforces EVENT_SCHEMA_VERSION, stream slug, 12 MEMORY_OUTCOME_KINDS, additive MemoryOutcomeRow fields, canonical session keys, and kit.config board flags"
+      },
+      {
+        "id": "fix-R15-F1",
+        "finding": "R15-F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Assert non-ledger files under docs/ledger and docs/builds still move codeTreeSha in tests/drift-emit.test.mjs",
+        "commit": "e561c93d",
+        "test": "tests/drift-emit.test.mjs::merge-gate bindKey and sweepBindFaults allow post-sweep ledger appends and rollup archives while still catching post-sweep code edits"
+      },
+      {
+        "id": "fix-R15-F2",
+        "finding": "R15-F2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Enforce non-vacuous symlink, junction, and hardlink security assertions in tests/drift-emit.test.mjs",
+        "commit": "e561c93d",
+        "test": "tests/drift-emit.test.mjs::drift-emit blocks secrets, strips host paths, respects 512B cap, and fails closed on symlinks and hardlinks"
+      },
+      {
+        "id": "fix-R16-F1",
+        "finding": "R16-F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Assert exact rejection reason strings in bad-row validation loop in tests/drift-schema.test.mjs",
+        "commit": "e561c93d",
+        "test": "tests/drift-schema.test.mjs::DRIFT-SCHEMA rejects private paths, host paths, traversal, static status, verifiedInBuild bypasses, and non-semver verify refs"
+      },
+      {
+        "id": "fix-R16-F2",
+        "finding": "R16-F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Test non-ledger files under docs/ledger and docs/builds against RECORD_PATHS and AFTER_SWEEP in tests/drift-schema.test.mjs",
+        "commit": "e561c93d",
+        "test": "tests/drift-schema.test.mjs::Target 2 unified RECORD_PATHS and AFTER_SWEEP keep merge-gate and closeout in lockstep while faulting code edits"
+      },
+      {
+        "id": "fix-R17-F2",
+        "finding": "R17-F2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Add psid and pprov tampering negative cases alongside prole tampering in tests/memory-contrib.test.mjs",
+        "commit": "e561c93d",
+        "test": "tests/memory-contrib.test.mjs::summarizeContributions rejects tampered card prole in curated-cards.jsonl, NULL_KEY, forged HMAC, proto-keys, and un-reused spam"
+      },
+      {
+        "id": "fix-R18-F1",
+        "finding": "R18-F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Assert scrubbed bytes persisted to mem-events.jsonl and verify persisted row HMAC signature in tests/memory-hook-core.test.mjs",
+        "commit": "e561c93d",
+        "test": "tests/memory-hook-core.test.mjs::U7 recordMemHit enforces secret/host-path scrubbing, N1 IO_FAULT, N2 <=200ms lock/reclaim, and N3 rotation dev/ino swap"
+      },
+      {
+        "id": "fix-R18-F2",
+        "finding": "R18-F2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Add hard-kill and unsigned kill-switch cases and assert zero writes on throwing paths in tests/memory-hook-core.test.mjs",
+        "commit": "e561c93d",
+        "test": "tests/memory-hook-core.test.mjs::U7 recordMemHit checks kill switch first and fails closed exitCode=2 on delete-while-killed or KILL_UNSIGNED"
+      },
+      {
+        "id": "fix-R21-F1",
+        "finding": "R21-F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Replace tautological status 0-or-1 tag-push hook assertion with exact exit and event assertions in tests/stage-scorecard.test.mjs",
+        "commit": "e561c93d",
+        "test": "tests/stage-scorecard.test.mjs::P1-C live emitters: pre-push fallbacks and refs/tags/* tag buildKey emit cleanly without scripts/kit.mjs"
+      },
+      {
+        "id": "fix-R21-F2",
+        "finding": "R21-F2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Replace vacuous symlink checks with non-vacuous file and ancestor symlink assertions in tests/stage-scorecard.test.mjs",
+        "commit": "e561c93d",
+        "test": "tests/stage-scorecard.test.mjs::emitStageGrade, readStageScorecard, and resolveSplitTarget refuse symlinks fail-closed with exitCode 2"
+      },
+      {
+        "id": "fix-R22-F1",
+        "finding": "R22-F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Exercise 1-line PROMOTED_HIGH_BUCKETS toggle via child process ci-classify and pre-push in tests/state-gate.test.mjs",
+        "commit": "e561c93d",
+        "test": "tests/state-gate.test.mjs::HIGH_BUCKETS (memory & factory-runners) are Owner-gated Day-1, flip to autonomous via 1-line PROMOTED_HIGH_BUCKETS toggle without hook/CI edits, and CRITICAL is NEVER promotable"
+      },
+      {
+        "id": "fix-R23-F1",
+        "finding": "R23-F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Add tampered field, wrong-key, and wrong-kid negative assertions for verifyMemoryOutcomeRow in tests/v262-seam-adversarial.test.mjs",
+        "commit": "e561c93d",
+        "test": "tests/v262-seam-adversarial.test.mjs::U4+U5 seam: stage-grade coexists with schemaVersion:1, stream slug, 8 MEMORY_EVENT_VERBS, canonical sk helpers, and board config flags"
+      }
+    ]
+  }
+}

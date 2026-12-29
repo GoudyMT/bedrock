@@ -1216,3 +1216,120 @@ test('#223-C2: tighterTestCap blocks timeout: 0, mid-range cap above min, S3F1 d
 	write(root, 'scripts/test-run.mjs', strictBase);
 	assert.equal(deny(check(root, ...editOf(root, 'scripts/test-run.mjs', strictBase, `${strictBase}const FAST_CAP_MS = 50;\n`))), true, 'strict JS gate file still holds added cap even when tighter');
 });
+
+// why: catches #232-A/B false positives on pure single/multi-line test renames or top insertions, or dropping multi-change batch reporting in ci-fix.cjs
+test('#232-A/B: pure in-place test renames and top-of-file test insertions pass while multi-loss edits report all gate changes in one batch', () => {
+	const root = mkRepo({ state: 'none' });
+	const TO = ['time', 'out'].join('');
+	const renameBefore = [
+		"import test from 'node:test';",
+		"import assert from 'node:assert/strict';",
+		`test('old-single-line', { ${TO}: 1000 }, () => { assert.ok(true); });`,
+		"test('old-multi-line', {",
+		`  ${TO}: 1000,`,
+		'}, () => { assert.ok(true); });',
+		'',
+	].join('\n');
+	const renameAfter = [
+		"import test from 'node:test';",
+		"import assert from 'node:assert/strict';",
+		`test('renamed-single-line-longer', { ${TO}: 1000 }, () => { assert.ok(true); });`,
+		"test('renamed-multi-line-longer', {",
+		`  ${TO}: 1000,`,
+		'}, () => { assert.ok(true); });',
+		'',
+	].join('\n');
+	write(root, 'tests/u2-rename.test.mjs', renameBefore);
+	assert.equal(deny(check(root, ...editOf(root, 'tests/u2-rename.test.mjs', renameBefore, renameAfter))), false, 'pure single and multi-line test renames pass');
+
+	const insBefore = [
+		"import test from 'node:test';",
+		"import assert from 'node:assert/strict';",
+		"test('kept-below', {",
+		`  ${TO}: 2000,`,
+		'}, () => { assert.ok(true); });',
+		'',
+	].join('\n');
+	const insAfter = [
+		"import test from 'node:test';",
+		"import assert from 'node:assert/strict';",
+		"test('inserted-above', () => { assert.ok(true); });",
+		"test('kept-below', {",
+		`  ${TO}: 2000,`,
+		'}, () => { assert.ok(true); });',
+		'',
+	].join('\n');
+	write(root, 'tests/u2-insert.test.mjs', insBefore);
+	assert.equal(deny(check(root, ...editOf(root, 'tests/u2-insert.test.mjs', insBefore, insAfter))), false, 'top-of-file test insertion above untouched timed test passes');
+
+	const batchBefore = [
+		"import test from 'node:test';",
+		"import assert from 'node:assert/strict';",
+		`test('alpha', {\n  ${TO}: 0,\n}, () => { assert.ok(true); });`,
+		`test('beta', {\n  ${TO}: 0,\n}, () => { assert.ok(true); });`,
+		`test('gamma', { ${TO}: 0 }, () => { assert.ok(true); });`,
+		'',
+	].join('\n');
+	const batchAfter = [
+		"import test from 'node:test';",
+		"import assert from 'node:assert/strict';",
+		"test('alpha', () => { assert.ok(true); });",
+		"test('beta', () => { assert.ok(true); });",
+		"test('gamma', () => { assert.ok(true); });",
+		'',
+	].join('\n');
+	write(root, 'tests/u2-batch.test.mjs', batchBefore);
+	const batchRes = check(root, ...editOf(root, 'tests/u2-batch.test.mjs', batchBefore, batchAfter));
+	assert.equal(deny(batchRes), true, 'dropping 3 timeout lines is held');
+	const reason = String(batchRes?.hookSpecificOutput?.permissionDecisionReason || '');
+	assert.match(reason, /\[3 gate changes\]/, `batch header reports all 3 changes: ${reason}`);
+	assert.equal((reason.match(/removes a cap line/g) || []).length, 3, `all 3 removed cap lines reported: ${reason}`);
+});
+
+// why: catches #232-A rename-pairing bypasses via cross-test move, dual-rename move/swap/reorder, duplicate-title move, or rename+raise
+test('#232-A: scopedKey and pairRenamedTestLines block move, dual-rename move/swap/reorder, dup-title move, and rename+raise attacks', () => {
+	const root = mkRepo({ state: 'none' });
+	const TO = ['time', 'out'].join('');
+	const attacks = [
+		[
+			'equal-length move',
+			'tests/u2-move.test.mjs',
+			`test('alpha', { ${TO}: 1000 }, () => {});\ntest('bravo', () => {});\n`,
+			`test('alpha', () => {});\ntest('bravo', { ${TO}: 1000 }, () => {});\n`,
+		],
+		[
+			'dual-rename cap-move',
+			'tests/u2-dual-move.test.mjs',
+			`test('old-a', {\n  ${TO}: 1000,\n}, () => {});\ntest('old-b', () => {});\n`,
+			`test('new-a', () => {});\ntest('new-b', {\n  ${TO}: 1000,\n}, () => {});\n`,
+		],
+		[
+			'dual-rename cap-swap',
+			'tests/u2-dual-swap.test.mjs',
+			`test('old-a', { ${TO}: 1000 }, () => { assert.equal('a', 'a'); });\ntest('old-b', { ${TO}: 5000 }, () => { assert.equal('b', 'b'); });\n`,
+			`test('new-a', { ${TO}: 5000 }, () => { assert.equal('a', 'a'); });\ntest('new-b', { ${TO}: 1000 }, () => { assert.equal('b', 'b'); });\n`,
+		],
+		[
+			'dual-rename reorder cap-move',
+			'tests/u2-dual-reorder.test.mjs',
+			`test('old-a', {\n  ${TO}: 1000,\n}, () => { assert.equal('a', 'a'); });\ntest('old-b', () => { assert.equal('b', 'b'); });\n`,
+			`test('new-b', {\n  ${TO}: 1000,\n}, () => { assert.equal('b', 'b'); });\ntest('new-a', () => { assert.equal('a', 'a'); });\n`,
+		],
+		[
+			'duplicate-title cap-move',
+			'tests/u2-dup-move.test.mjs',
+			`test('dup', {\n  ${TO}: 1000,\n}, () => { assert.equal('a', 'a'); });\ntest('dup', () => { assert.equal('b', 'b'); });\n`,
+			`test('dup', () => { assert.equal('a', 'a'); });\ntest('dup', {\n  ${TO}: 1000,\n}, () => { assert.equal('b', 'b'); });\n`,
+		],
+		[
+			'pure rename + cap raise',
+			'tests/u2-rename-raise.test.mjs',
+			`test('old-raise', { ${TO}: 1000 }, () => {});\n`,
+			`test('new-raise', { ${TO}: 5000 }, () => {});\n`,
+		],
+	];
+	for (const [label, rel, beforeTxt, afterTxt] of attacks) {
+		write(root, rel, beforeTxt);
+		assert.equal(deny(check(root, ...editOf(root, rel, beforeTxt, afterTxt))), true, `attack "${label}" must be held`);
+	}
+});

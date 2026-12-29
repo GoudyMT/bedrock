@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="552" viewBox="0 0 960 552" role="img" aria-label="Bedrock v2.6.2 Trust Rails and Guard Hygiene Overview: Four trust tiers from Low and Medium autonomous edits to High promotable and Critical permanently owner-only files, enforced across three layers from laptop to cloud, plus smarter rename-safe rule hygiene, sticky approval revocation, and tree-verified base checks">
+  <title>Bedrock v2.6.2: Four Trust Tiers and Three Locks From Laptop to Cloud</title>
+  <desc>Warm editorial overview of Bedrock v2.6.2 Trust Rails and Guard Hygiene. Top section illustrates the four-tier trust staircase (Low docs and reports, Medium regular tools and tests, High promotable memory and runners, Critical permanently owner-only security, hooks, and plans with automatic upstream and test inheritance) paired with a three-layer enforcement cascade (local pre-edit check, pre-push checkpoint, and trusted-main cloud guard). Bottom section highlights three hygiene upgrades: rename-safe scoped rule pairing with bound grants and signed deletion proofs, sticky approval revocation with safe proof fallthrough, and pre-build gate checks plus tree-fingerprint base verification.</desc>
+  <defs>
+    <linearGradient id="paperBg262a" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fcfaf5"/>
+      <stop offset="100%" stop-color="#f4efe5"/>
+    </linearGradient>
+    <linearGradient id="critBar262" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#b84a27"/>
+      <stop offset="100%" stop-color="#d9643f"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Warm Archival Paper Canvas -->
+  <rect width="960" height="552" rx="14" fill="url(#paperBg262a)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="550.5" rx="13.5" fill="none" stroke="#e2dbd0" stroke-width="1.5"/>
+
+  <!-- Editorial Masthead -->
+  <text x="42" y="40" fill="#1f6e58" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.8">BEDROCK V2.6.2  |  TRUST RAILS &amp; GUARD HYGIENE</text>
+  <text x="42" y="74" fill="#182026" font-family="Georgia, Times New Roman, serif" font-size="26" font-weight="700">Four Trust Tiers. Three Locks From Laptop to Cloud.</text>
+  <text x="42" y="96" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12.2">Safe edits run autonomously from day one while security-critical code stays permanently owner-locked at every checkpoint.</text>
+  <line x1="42" y1="114" x2="918" y2="114" stroke="#dcd4c6" stroke-width="1.2"/>
+
+  <!-- ======================================================== -->
+  <!-- TOP-LEFT: 4-TIER TRUST STAIRCASE                         -->
+  <!-- ======================================================== -->
+  <text x="42" y="138" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" letter-spacing="1.0">4-TIER FILE TRUST CLASSIFICATION</text>
+
+  <!-- Baseline Axis -->
+  <line x1="42" y1="264" x2="554" y2="264" stroke="#cfc6b7" stroke-width="1.5"/>
+
+  <!-- Tier 1: LOW -->
+  <rect x="48" y="218" width="114" height="46" rx="5" fill="#1f6e58"/>
+  <text x="105" y="238" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">LOW</text>
+  <text x="105" y="253" text-anchor="middle" fill="#d7f3ea" font-family="Segoe UI, Arial, sans-serif" font-size="9">Autonomous Day 1</text>
+  <text x="105" y="208" text-anchor="middle" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Docs &amp; Reports</text>
+
+  <!-- Tier 2: MEDIUM -->
+  <rect x="174" y="196" width="114" height="68" rx="5" fill="#2c5aa0"/>
+  <text x="231" y="224" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">MEDIUM</text>
+  <text x="231" y="240" text-anchor="middle" fill="#dce9fa" font-family="Segoe UI, Arial, sans-serif" font-size="9">Autonomous Day 1</text>
+  <text x="231" y="186" text-anchor="middle" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Tools &amp; Tests</text>
+
+  <!-- Tier 3: HIGH -->
+  <rect x="300" y="174" width="114" height="90" rx="5" fill="#c98a1c"/>
+  <text x="357" y="210" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">HIGH</text>
+  <text x="357" y="226" text-anchor="middle" fill="#fef3d6" font-family="Segoe UI, Arial, sans-serif" font-size="9">Owner-gated</text>
+  <text x="357" y="240" text-anchor="middle" fill="#fef3d6" font-family="Segoe UI, Arial, sans-serif" font-size="8.6">1-line promotable</text>
+  <text x="357" y="164" text-anchor="middle" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Memory &amp; Runners</text>
+
+  <!-- Tier 4: CRITICAL -->
+  <rect x="426" y="150" width="122" height="114" rx="5" fill="url(#critBar262)"/>
+  <text x="487" y="194" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="11.8" font-weight="700">CRITICAL</text>
+  <text x="487" y="211" text-anchor="middle" fill="#fde3da" font-family="Segoe UI, Arial, sans-serif" font-size="9.2" font-weight="700">Owner-only forever</text>
+  <text x="487" y="226" text-anchor="middle" fill="#fde3da" font-family="Segoe UI, Arial, sans-serif" font-size="8.6">Hooks, gates &amp; plans</text>
+  <text x="487" y="240" text-anchor="middle" fill="#fde3da" font-family="Segoe UI, Arial, sans-serif" font-size="8.6">Never auto-promoted</text>
+  <text x="487" y="140" text-anchor="middle" fill="#a04525" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Security Core</text>
+
+  <!-- Inheritance & Seal Callout Under Staircase -->
+  <circle cx="50" cy="285" r="4" fill="#c85a32"/>
+  <text x="61" y="289" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">Upstream, Exec &amp; Test Seal:</text>
+  <text x="207" y="289" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Any file imported or tested by a Critical file inherits Critical status.</text>
+
+  <!-- Connector From Staircase to 3-Layer Cascade -->
+  <line x1="556" y1="210" x2="594" y2="210" stroke="#2c5aa0" stroke-width="2.2"/>
+  <polygon points="591,205 600,210 591,215" fill="#2c5aa0"/>
+  <text x="577" y="198" text-anchor="middle" fill="#2c5aa0" font-family="Segoe UI, Arial, sans-serif" font-size="9" font-weight="700">enforced</text>
+
+  <!-- ======================================================== -->
+  <!-- TOP-RIGHT: 3-LAYER ENFORCEMENT CASCADE                   -->
+  <!-- ======================================================== -->
+  <text x="606" y="138" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" letter-spacing="1.0">3-LAYER ENFORCEMENT RAIL</text>
+
+  <!-- Layer 1 -->
+  <rect x="606" y="150" width="312" height="38" rx="7" fill="#fffdf9" stroke="#1f6e58" stroke-width="1.4"/>
+  <circle cx="626" cy="169" r="10" fill="#1f6e58"/>
+  <text x="626" y="173" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">1</text>
+  <text x="644" y="166" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="700">Local Pre-Edit Guard</text>
+  <text x="644" y="180" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="9.3">Stops out-of-tier edits before a file changes</text>
+
+  <line x1="626" y1="188" x2="626" y2="202" stroke="#64748b" stroke-width="1.6"/>
+  <polygon points="622,200 626,206 630,200" fill="#64748b"/>
+
+  <!-- Layer 2 -->
+  <rect x="606" y="206" width="312" height="38" rx="7" fill="#fffdf9" stroke="#2c5aa0" stroke-width="1.4"/>
+  <circle cx="626" cy="225" r="10" fill="#2c5aa0"/>
+  <text x="626" y="229" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">2</text>
+  <text x="644" y="222" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="700">Pre-Push Checkpoint</text>
+  <text x="644" y="236" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="9.3">Blocks unapproved tier drift before upload</text>
+
+  <line x1="626" y1="244" x2="626" y2="258" stroke="#64748b" stroke-width="1.6"/>
+  <polygon points="622,256 626,262 630,256" fill="#64748b"/>
+
+  <!-- Layer 3 -->
+  <rect x="606" y="262" width="312" height="38" rx="7" fill="#fffdf9" stroke="#c85a32" stroke-width="1.4"/>
+  <circle cx="626" cy="281" r="10" fill="#c85a32"/>
+  <text x="626" y="285" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">3</text>
+  <text x="644" y="278" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="700">Trusted-Main Cloud Guard</text>
+  <text x="644" y="292" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="9.3">Classifies from main; never executes branch code</text>
+
+  <!-- Horizontal Editorial Divider -->
+  <line x1="42" y1="318" x2="918" y2="318" stroke="#dcd4c6" stroke-width="1.2"/>
+
+  <!-- Vertical Dividers for Bottom 3 Open Pillars -->
+  <line x1="332" y1="336" x2="332" y2="486" stroke="#e3dccf" stroke-width="1.2"/>
+  <line x1="634" y1="336" x2="634" y2="486" stroke="#e3dccf" stroke-width="1.2"/>
+
+  <!-- ======================================================== -->
+  <!-- BOTTOM PILLAR 1: SMARTER GATE HYGIENE                    -->
+  <!-- ======================================================== -->
+  <!-- Mini Drawn Icon: Rename Pair + Sealed Grant -->
+  <rect x="42" y="340" width="34" height="22" rx="4" fill="#e2f2ec" stroke="#1f6e58" stroke-width="1.3"/>
+  <text x="59" y="355" text-anchor="middle" fill="#175745" font-family="Segoe UI, Arial, sans-serif" font-size="9" font-weight="700">A</text>
+  <line x1="78" y1="351" x2="98" y2="351" stroke="#1f6e58" stroke-width="1.8"/>
+  <polygon points="95,347 102,351 95,355" fill="#1f6e58"/>
+  <rect x="104" y="340" width="34" height="22" rx="4" fill="#e2f2ec" stroke="#1f6e58" stroke-width="1.3"/>
+  <text x="121" y="355" text-anchor="middle" fill="#175745" font-family="Segoe UI, Arial, sans-serif" font-size="9" font-weight="700">B</text>
+  <text x="148" y="355" fill="#1f6e58" font-family="Segoe UI, Arial, sans-serif" font-size="9.8" font-weight="700">Exact rename match</text>
+
+  <text x="42" y="388" fill="#182026" font-family="Georgia, Times New Roman, serif" font-size="15.5" font-weight="700">Smarter Gate Hygiene</text>
+  <text x="42" y="409" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">Separates base and scoped keys so pure</text>
+  <text x="42" y="426" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">file renames pair cleanly without false</text>
+  <text x="42" y="443" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">blocks, while bound grants and signed</text>
+  <text x="42" y="460" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">deletion proofs stay tamper-proof.</text>
+
+  <!-- ======================================================== -->
+  <!-- BOTTOM PILLAR 2: STICKY REVOCATION & SAFE FALLTHROUGH    -->
+  <!-- ======================================================== -->
+  <!-- Mini Drawn Icon: Sticky Revoked Stop Shield -->
+  <circle cx="368" cy="351" r="12" fill="#fde5dd" stroke="#c85a32" stroke-width="1.6"/>
+  <line x1="361" y1="344" x2="375" y2="358" stroke="#c85a32" stroke-width="2"/>
+  <line x1="375" y1="344" x2="361" y2="358" stroke="#c85a32" stroke-width="2"/>
+  <text x="390" y="355" fill="#a04525" font-family="Segoe UI, Arial, sans-serif" font-size="9.8" font-weight="700">Revoked stays revoked</text>
+
+  <text x="356" y="388" fill="#182026" font-family="Georgia, Times New Roman, serif" font-size="15.5" font-weight="700">Sticky Revocation &amp; Proof</text>
+  <text x="356" y="409" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">Once an owner revokes an approval, it</text>
+  <text x="356" y="426" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">never quietly re-arms. Cross-assistant</text>
+  <text x="356" y="443" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">proof checks fall through safely instead</text>
+  <text x="356" y="460" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">of bypassing required owner sign-off.</text>
+
+  <!-- ======================================================== -->
+  <!-- BOTTOM PILLAR 3: PRE-BUILD GATE CHECK & TREE VERIFY      -->
+  <!-- ======================================================== -->
+  <!-- Mini Drawn Icon: Mini Merkle Tree Fingerprint -->
+  <circle cx="672" cy="342" r="4.5" fill="#2c5aa0"/>
+  <line x1="672" y1="346" x2="660" y2="359" stroke="#2c5aa0" stroke-width="1.5"/>
+  <line x1="672" y1="346" x2="684" y2="359" stroke="#2c5aa0" stroke-width="1.5"/>
+  <circle cx="660" cy="360" r="3.5" fill="#1f6e58"/>
+  <circle cx="684" cy="360" r="3.5" fill="#1f6e58"/>
+  <text x="698" y="355" fill="#2c5aa0" font-family="Segoe UI, Arial, sans-serif" font-size="9.8" font-weight="700">Exact base tree check</text>
+
+  <text x="658" y="388" fill="#182026" font-family="Georgia, Times New Roman, serif" font-size="15.5" font-weight="700">Verified Base &amp; Preflight</text>
+  <text x="658" y="409" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">Pre-build checks spot sensitive gate</text>
+  <text x="658" y="426" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">files before edits start, and base unpack</text>
+  <text x="658" y="443" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">verification checks every extracted file</text>
+  <text x="658" y="460" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">against its exact tree fingerprint.</text>
+
+  <!-- Bottom Editorial Rule & Colophon -->
+  <line x1="42" y1="500" x2="918" y2="500" stroke="#dcd4c6" stroke-width="1.2"/>
+  <text x="42" y="525" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11">Bedrock v2.6.2  |  Fast autonomous flow for low-risk edits; immutable three-layer locks for critical security surfaces.</text>
+</svg>

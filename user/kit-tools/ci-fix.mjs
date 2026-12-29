@@ -22,10 +22,13 @@ import { checkM7CiMirror, runPrePushGates } from './ci-fix-gates.mjs';
 import { appendEpisodeBestEffort } from './event-log.mjs';
 import { formatDelivery, loadShelf, rankCards } from './memory-core.mjs';
 import { checkCuratorGraduation, writeCuratedCard } from './memory-curator.mjs';
+import { deriveCanonicalSessionKey, normalizeProvider } from './memory-contrib.mjs';
+import { callerProvFromEnv } from './memory-episodes.mjs';
 import { isMemoryKilled } from './memory-kill.mjs';
 import { verifyLifecycleGuards } from './memory-lifecycle.mjs';
 import { loadShardsConfig, routeCardsOverCliff, routeShardsC1, SHARD_CARD_CLIFF } from './memory-shards.mjs';
 import { digest, FAILED, gitDirs, headSha, readCifix, readText, ghRun, popUpAnswer, popUpFresh, attempt2Acts } from './ci-digest.mjs';
+import { askIdForGrant, assertLedgerSafe, emitAskRow, emitFindingRow, extractRuleKey, isFsSecurityError } from './drift-emit.mjs';
 
 const req = createRequire(import.meta.url);
 const lockCore = req('./lock-core.cjs');
@@ -487,11 +490,17 @@ export function guardedCuratorAutoWrite(opts = {}) {
 	if (!grad.graduated) {
 		return { ok: false, blocked: true, code: 'CURATOR_NOT_GRADUATED', reason: grad.reason || 'curator has not graduated 10-run soak', grad };
 	}
+	const caller = callerProvFromEnv(process.env);
+	const callerProv = caller ? normalizeProvider(caller.provider) : null;
+	const callerSessionKey = caller ? deriveCanonicalSessionKey(caller.provider, caller.sessionId) : null;
 	return writeCuratedCard({
 		l3Path: opts.l3Path,
 		card: opts.card,
 		key: signingKey,
 		stopAt: commonDir,
+		callerSessionKey,
+		callerRole: 'ci-fixer',
+		callerProv,
 	});
 }
 
@@ -767,6 +776,12 @@ function cmdDiagnose(d, root, argv) {
 				}
 			}
 			line = { run: s.run, key: item.key, cause, fix, files, attempt, ...(grant ? { grant } : {}), ...(ok ? { proof: proofOf(ok) } : {}) };
+			try {
+				assertLedgerSafe(root, 'findings');
+				if (attempt === 2 && ok) assertLedgerSafe(root, 'asks');
+			} catch (e) {
+				return refuse(root, 'drift-emit', e.message);
+			}
 			if (!rounds.has(thisRun)) {
 				const row = ledgerRow(thisRun, item.key, rounds.size + 1, retryDigest(root, rounds.size + 1, fix, item, thisRun));
 				if (row === null) return refuse(root, 'diagnose', 'the ledger row cannot be kept inside 512 bytes: nothing is diagnosed');
@@ -790,6 +805,19 @@ function cmdDiagnose(d, root, argv) {
 				// #192 C2: the round as one episode row, best effort (a fault of the episode log never changes a diagnosis).
 				appendEpisodeBestEffort(d.common, { kind: 'ci-fix', stage: 'diagnose', attempt: rounds.size + 1, ...(/^[0-9a-f]{40}$/.test(head) ? { head } : {}) });
 			}
+			if (ok && ok.receipt) {
+				appendSpentChallenge(d.common, ok.receipt);
+			}
+			fs.mkdirSync(path.dirname(cf.file), { recursive: true });
+			fs.appendFileSync(cf.file, `${JSON.stringify(line)}\n`);
+			try {
+				const sig = `${item.key} ${cause} ${fix}`;
+				emitFindingRow(root, { id: `CI-${cf.version}-${s.run}-${item.n}`, build: cf.version, evRef: `ci-run-${s.run}`, stage: 'ci', severity: attempt >= 2 ? 'high' : 'medium', verdict: 'confirmed', guardTarget: files[0] || '-', category: cause === 'pin' ? 'test-pin' : undefined, ruleKey: extractRuleKey(sig), signature: sig });
+				if (attempt === 2 && ok) emitAskRow(root, { id: askIdForGrant(cf.version, ok.id), build: cf.version, evRef: `ci-run-${s.run}`, kind: 'ruling', askText: ok.act, rootCause: fix, guardTarget: files[0] || '-', ruleKey: extractRuleKey(item.key) });
+			} catch (e) {
+				if (isFsSecurityError(e)) return refuse(root, 'drift-emit', e.message);
+				process.stderr.write(`ci-fix: note: the drift ledger row was not written (${e.code || e.message})\n`);
+			}
 			return 0;
 		});
 	} catch (e) {
@@ -801,19 +829,6 @@ function cmdDiagnose(d, root, argv) {
 	}
 	if (locked === null) return refuse(root, 'diagnose', `${LOCK_FILE} is held by another diagnosis: nothing is diagnosed, try again`);
 	if (locked !== 0) return locked;
-	if (ok && ok.receipt) {
-		try {
-			appendSpentChallenge(d.common, ok.receipt);
-		} catch (e) {
-			if (e && e.hookFault && e.exitCode === 2) {
-				refuse(root, 'diagnose', e.message);
-				return 2;
-			}
-			return refuse(root, 'diagnose', e && e.message ? e.message : String(e));
-		}
-	}
-	fs.mkdirSync(path.dirname(cf.file), { recursive: true });
-	fs.appendFileSync(cf.file, `${JSON.stringify(line)}\n`);
 	process.stdout.write(`${item.name}: ${cause}, ${fix}\n`);
 	// An early diagnosis is wanted; a push before the matrix ends restarts it (U6).
 	if (s.settled === false) process.stdout.write('wait for settle before pushing: the run has not ended; do not push yet\n');
@@ -880,15 +895,6 @@ function cmdGateYes(d, root, argv) {
 	if (pk.mode === 'passkey') {
 		ok = pk.ok;
 		if (ok === null) return refuse(root, 'gate-yes', `no fresh unspent passkey owner-act quotes \`ci-fix gate-yes ${file}:${line}\`: tap passkey first`);
-		try {
-			appendSpentChallenge(d.common, ok.receipt);
-		} catch (e) {
-			if (e && e.hookFault && e.exitCode === 2) {
-				refuse(root, 'gate-yes', e.message);
-				return 2;
-			}
-			return refuse(root, 'gate-yes', e && e.message ? e.message : String(e));
-		}
 	} else {
 		ok = acceptedYes(root, acts, cf.lines);
 		if (ok === null) return refuse(root, 'gate-yes', `no fresh accepted pop-up from the owner quotes \`ci-fix gate-yes ${file}:${line}\`: ask first`);
@@ -896,8 +902,36 @@ function cmdGateYes(d, root, argv) {
 	// A bare-line proof carries the file it binds to and the CI state's head at write time; closeout accepts it only for that file.
 	const proof = ok.act === line ? { ...proofOf(ok), file, sha: stateSha } : proofOf(ok);
 	const rec = { run, key: `gate:${file}:${line}`, cause: 'env', fix: 'the owner accepted this gate line change', files: [file], attempt: 1, grant: ok.id, proof };
-	fs.mkdirSync(path.dirname(cf.file), { recursive: true });
-	fs.appendFileSync(cf.file, `${JSON.stringify(rec)}\n`);
+	let lockedGate;
+	try {
+		lockedGate = withLedgerLock(d.common, () => {
+			try {
+				assertLedgerSafe(root, 'asks');
+			} catch (e) {
+				return refuse(root, 'drift-emit', e.message);
+			}
+			if (ok.receipt) {
+				appendSpentChallenge(d.common, ok.receipt);
+			}
+			fs.mkdirSync(path.dirname(cf.file), { recursive: true });
+			fs.appendFileSync(cf.file, `${JSON.stringify(rec)}\n`);
+			try {
+				emitAskRow(root, { id: askIdForGrant(cf.version, ok.id), build: cf.version, evRef: `gate-${run}`, kind: 'ruling', askText: ok.act, rootCause: `owner approved gate line change in ${file}`, guardTarget: file, ruleKey: extractRuleKey(rec.key) });
+			} catch (e) {
+				if (isFsSecurityError(e)) return refuse(root, 'drift-emit', e.message);
+				process.stderr.write(`ci-fix: note: the drift ledger row was not written (${e.code || e.message})\n`);
+			}
+			return 0;
+		});
+	} catch (e) {
+		if (e && e.hookFault && e.exitCode === 2) {
+			refuse(root, 'gate-yes', e.message);
+			return 2;
+		}
+		return refuse(root, 'gate-yes', e && e.message ? e.message : String(e));
+	}
+	if (lockedGate === null) return refuse(root, 'gate-yes', `${LOCK_FILE} is held by another command: nothing is written, try again`);
+	if (lockedGate !== 0) return lockedGate;
 	process.stdout.write(`owner-yes written for ${rec.key}\n`);
 	return 0;
 }

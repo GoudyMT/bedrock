@@ -2733,3 +2733,55 @@ test('U2 #190 S2 plan-check --preflight gates live-base check on --check-live-ba
 	const badUsage = spawnSync(process.execPath, [CHECK, path.join(bedrock.dir, 'plan.md'), '--check-live-base'], { cwd: bedrock.dir, encoding: 'utf8' });
 	assert.equal(badUsage.status, 2, out(badUsage));
 });
+
+// why: catches #231-D planned GATE_FILE edits (like scripts/test-check.mjs) slipping past plan-check or --preflight without surfacing required gate-yes approvals
+test('#231-D: plan-check and --preflight refuse undeclared GATE_FILE edits and record plannedGateFiles + baseline gate-line count when declared', () => {
+	const g = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const dir = kitTemp.makeTemp('plan-check-231d-');
+	g(dir, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'scripts', 'test-check.mjs'), 'const FAST_BUDGET_MS = 5000;\nconst MIN_SCORE_FLOOR = 14;\n');
+	g(dir, 'add', '-A');
+	g(dir, 'commit', '-q', '-m', 'init');
+	const sha = g(dir, 'rev-parse', 'HEAD');
+	fs.writeFileSync(path.join(dir, '.git', 'kit-baseline-head.json'), JSON.stringify({ ok: true, baseSha: sha, baselineHeadSha: sha, checkedAt: '2026-12-03T00:00:00.000Z' }));
+	const planFile = path.join(dir, 'plan.md');
+	const lockPath = path.join(dir, '.git', 'kit-preflight-lock.json');
+
+	// 1. Undeclared scripts/test-check.mjs edit fails both default plan-check and --preflight.
+	const rawPlan = planText([unit('U1', { Files: '`scripts/test-check.mjs`', Category: 'guard', Tests: 'guard proof: x -> s1<br>bypass+repeat: y -> s1<br>fail-closed: z logged -> s1', Runs: 'alone' })]);
+	fs.writeFileSync(planFile, rawPlan);
+	const defFail = spawnSync(process.execPath, [CHECK, planFile], { cwd: dir, encoding: 'utf8' });
+	assert.equal(defFail.status, 1, out(defFail));
+	assert.match(out(defFail), /planned GATE_FILE edit.*U1.*scripts\/test-check\.mjs/);
+
+	const preFail = spawnSync(process.execPath, [CHECK, planFile, '--preflight', '--base', sha, '--skip-local-gate'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(preFail.status, 1, out(preFail));
+	assert.match(out(preFail), /planned GATE_FILE edit.*U1.*scripts\/test-check\.mjs/);
+	assert.equal(fs.existsSync(lockPath), false, 'failed GATE_FILE preflight must not write lock');
+
+	// 2. Evasive path spelling and fenced Gate approvals spoof both fail closed without writing lock.
+	const evasivePlan = planText([unit('U1', { Files: '`./scripts\\test-check.mjs`', Category: 'guard', Tests: 'guard proof: x -> s1<br>bypass+repeat: y -> s1<br>fail-closed: z logged -> s1', Runs: 'alone' })]);
+	fs.writeFileSync(planFile, `${evasivePlan}\n\`\`\`\nGate approvals: required for U1 (scripts/test-check.mjs) via ci-fix gate-yes\n\`\`\`\n`);
+	const evasiveFail = spawnSync(process.execPath, [CHECK, planFile, '--preflight', '--base', sha, '--skip-local-gate'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(evasiveFail.status, 1, out(evasiveFail));
+	assert.equal(fs.existsSync(lockPath), false, 'fenced spoof must not write lock');
+
+	// 3. Declared Gate approvals passes both default plan-check and --preflight, printing notes and recording plannedGateFiles.
+	const declPlan = `${rawPlan}\n- **Gate approvals:** required for U1 (\`scripts/test-check.mjs\`) via \`ci-fix gate-yes\`\n`;
+	fs.writeFileSync(planFile, declPlan);
+	const defOk = spawnSync(process.execPath, [CHECK, planFile], { cwd: dir, encoding: 'utf8' });
+	assert.equal(defOk.status, 0, out(defOk));
+	assert.match(out(defOk), /gate-yes preflight:.*U1.*GATE_FILE scripts\/test-check\.mjs/);
+
+	const preOk = spawnSync(process.execPath, [CHECK, planFile, '--preflight', '--base', sha, '--skip-local-gate'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(preOk.status, 0, out(preOk));
+	assert.match(out(preOk), /gate-yes preflight:.*U1.*GATE_FILE scripts\/test-check\.mjs/);
+	assert.match(out(preOk), /gate-yes baseline:.*scripts\/test-check\.mjs.*2 active/);
+	const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+	assert.deepEqual(lock.plannedGateFiles, [{ id: 'U1', files: ['scripts/test-check.mjs'] }]);
+});

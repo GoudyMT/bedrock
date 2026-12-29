@@ -90,8 +90,8 @@ test('NEW-13 K390a contracts.mjs validates 19-kind EVENT_KINDS at 512 B max, lea
 	need(mod, ['validateEvent', 'validateLeases', 'validateCatalog', 'validateFixRoundRow', 'validateSeatTuple']);
 	assert.equal(mod.EVENT_MAX_BYTES, 512);
 	const kinds = [...mod.EVENT_KINDS];
-	assert.equal(kinds.length, 20, 'EVENT_KINDS is a closed list of 20 kinds');
-	assert.equal(new Set(kinds).size, 20, 'no kind is listed twice');
+	assert.equal(kinds.length, 21, 'EVENT_KINDS is a closed list of 21 kinds');
+	assert.equal(new Set(kinds).size, 21, 'no kind is listed twice');
 	for (const k of ['phase-handoff', 'phase-ack', 'auto-compact-airbag', 'plan-lock', 'fence-expand', 'unit-close']) assert.ok(kinds.includes(k), `EVENT_KINDS names ${k}`);
 	assert.ok(kinds.every((k) => /^[a-z][a-z0-9-]*$/.test(k)), 'every kind is a lower-case word with hyphens');
 	assert.ok(!new RegExp(`node:${'sql'}ite`).test(fs.readFileSync(MOD, 'utf8')), 'contracts.mjs imports no sqlite module');
@@ -675,7 +675,8 @@ test('#38 contracts.mjs validates runs.jsonl <=512 B pure ASCII with additive no
 // why: catches build-stage missing from 20-kind EVENT_KINDS, exceeding 400 B, holding non-ASCII, or breaking build-totals
 test('EVT-0434 contracts.mjs adds 20th build-stage kind at <=400 B pure ASCII without affecting build-totals', async () => {
 	const mod = await load();
-	assert.equal(mod.EVENT_KINDS.length, 20, 'EVENT_KINDS has 20 closed kinds');
+	assert.equal(mod.EVENT_KINDS.length, 21, 'EVENT_KINDS has 21 closed kinds');
+	assert.ok(mod.EVENT_KINDS.includes('stage-grade'), 'EVENT_KINDS includes stage-grade');
 	assert.ok(mod.EVENT_KINDS.includes('build-stage'), 'EVENT_KINDS includes build-stage');
 	assert.equal(mod.BUILD_STAGE_MAX_BYTES, 400, 'contracts.mjs exports BUILD_STAGE_MAX_BYTES = 400');
 
@@ -788,4 +789,225 @@ test('U1 contracts.mjs hardens readRedRunKey, exports #21 HMAC+kid shim, MemoryO
 	assert.equal(tLauncher.from, 'launcher');
 	const tSelf = mod.buildSeatTuple({ provider: 'claude', model: 'claude-sonnet-5-5', reasoningOption: 'medium', commitSha: 'a'.repeat(40), from: 'self' });
 	assert.notEqual(tSelf.from, 'self', 'buildSeatTuple must drop from:self');
+});
+
+// why: catches #228 stage-grade contract drift (21st EVENT_KINDS, 16-key allowlist, <=400 B ASCII, forward-compat schemaVersion/stream, FORBIDDEN_BUILD_KEYS)
+test('#228 contracts.mjs exports 21st stage-grade kind, STAGE_GRADE_KEYS 16-key allowlist, and fail-closed validateStageGradeEvent', async () => {
+	const mod = await load();
+	assert.equal(mod.EVENT_KINDS.length, 21);
+	assert.ok(mod.EVENT_KINDS.includes('stage-grade'));
+	assert.equal(mod.STAGE_GRADE_MAX_BYTES, 400);
+	assert.equal(mod.STAGE_GRADE_KEYS.length, 16);
+	assert.deepEqual([...mod.STAGE_GRADE_KEYS], ['v', 'schemaVersion', 'kind', 'stream', 'at', 'buildKey', 'stage', 'state', 'grade', 'score', 'durMin', 'files', 'units', 'pushes', 'splitTarget', 'head']);
+
+	const valid = {
+		v: 1,
+		schemaVersion: 1,
+		kind: 'stage-grade',
+		stream: 'scorecard',
+		at: AT,
+		buildKey: 'feat-v262-trust-rails',
+		stage: 'CI',
+		state: 'complete',
+		grade: 'A+',
+		score: 100,
+		durMin: 12.5,
+		files: 8,
+		units: 2,
+		pushes: 1,
+		splitTarget: '80/20',
+		head: '59cbcdb1',
+	};
+	assert.equal(mod.validateStageGradeEvent(valid).ok, true);
+	assert.equal(mod.validateEvent(valid).ok, true);
+
+	// Forward-compat: v:1 alone, schemaVersion:1 alone, and omitted stream all pass.
+	const onlyV = { ...valid };
+	delete onlyV.schemaVersion;
+	delete onlyV.stream;
+	assert.equal(mod.validateStageGradeEvent(onlyV).ok, true);
+
+	const onlySchema = { ...valid };
+	delete onlySchema.v;
+	assert.equal(mod.validateStageGradeEvent(onlySchema).ok, true);
+
+	const neitherVersion = { ...valid };
+	delete neitherVersion.v;
+	delete neitherVersion.schemaVersion;
+	assert.equal(mod.validateStageGradeEvent(neitherVersion).ok, false);
+
+	// Fail closed on free-text/secret fields, FORBIDDEN_BUILD_KEYS, traversal, non-ASCII, and >400 B.
+	for (const bad of [
+		{ ...valid, msg: 'free text' },
+		{ ...valid, secret: 'sk-live-abc' },
+		{ ...valid, buildKey: '.' },
+		{ ...valid, buildKey: '..' },
+		{ ...valid, buildKey: '__proto__' },
+		{ ...valid, buildKey: 'constructor' },
+		{ ...valid, buildKey: 'prototype' },
+		{ ...valid, buildKey: 'a..b' },
+		{ ...valid, buildKey: '-flag' },
+		{ ...valid, buildKey: `bad-${String.fromCharCode(0x2014)}` },
+		{ ...valid, stream: 'memory' },
+		{ ...valid, stage: 'Deploy' },
+		{ ...valid, splitTarget: '75/25' },
+		{ ...valid, score: 101 },
+	]) {
+		assert.equal(mod.validateStageGradeEvent(bad).ok, false, `must reject ${JSON.stringify(bad)}`);
+		assert.equal(mod.validateEvent(bad).ok, false, `validateEvent must reject ${JSON.stringify(bad)}`);
+	}
+});
+
+// why: catches #207-P1/#208/#230 contract drift: EVENT_SCHEMA_VERSION, optional schemaVersion/stream validation, 8 MEMORY_EVENT_VERBS + 12 MEMORY_OUTCOME_KINDS, additive MemoryOutcomeRow fields, canonical normalizeProvider/deriveCanonicalSessionKey, and kit.config board flags
+test('U5 contracts.mjs enforces EVENT_SCHEMA_VERSION, stream slug, 12 MEMORY_OUTCOME_KINDS, additive MemoryOutcomeRow fields, canonical session keys, and kit.config board flags', async () => {
+	const mod = await load();
+	need(mod, ['validateEvent', 'validateMemoryOutcomeRow', 'verifyMemoryOutcomeRow', 'signMemoryRow', 'normalizeProvider', 'deriveCanonicalSessionKey']);
+
+	// 1. EVENT_SCHEMA_VERSION and optional schemaVersion/stream validation in validateEvent().
+	assert.equal(mod.EVENT_SCHEMA_VERSION, 1);
+	assert.equal(mod.validateEvent({ kind: 'hook', at: AT, schemaVersion: 1, stream: 'build_main', msg: 'ok' }).ok, true);
+	assert.equal(mod.validateEvent({ kind: 'hook', at: AT, schemaVersion: 1, stream: 'a', msg: 'ok' }).ok, true);
+	assert.equal(mod.validateEvent({ kind: 'hook', at: AT, stream: 'a'.repeat(32), msg: 'ok' }).ok, true);
+	assert.equal(mod.validateEvent({ kind: 'build-stage', at: AT, schemaVersion: 1, stream: 'build-stage', buildKey: 'v2.6.2', stage: 'S0' }).ok, true);
+	for (const badVer of [0, 2, '1', null, true, 1.5, Number.NaN]) {
+		assert.equal(mod.validateEvent({ kind: 'hook', at: AT, schemaVersion: badVer, msg: 'bad' }).ok, false, `must reject schemaVersion=${String(badVer)}`);
+	}
+	for (const badStream of ['', 'BAD STREAM!', 'UPPER', '1start', '_lead', '-lead', 'a.b', 'a/b', 'a'.repeat(33), 123, null]) {
+		assert.equal(mod.validateEvent({ kind: 'hook', at: AT, stream: badStream, msg: 'bad' }).ok, false, `must reject stream=${JSON.stringify(badStream)}`);
+	}
+
+	// 2. MEMORY_EVENT_VERBS (8) and MEMORY_OUTCOME_KINDS (12 total = 4 non-miss legacy + 8 verbs sharing mem:miss).
+	const expectedVerbs = ['mem:check', 'mem:pull', 'mem:use', 'mem:update', 'mem:dream_start', 'mem:dream_done', 'mem:miss', 'mem:abstain'];
+	const expectedLegacy = ['mem:hit', 'mem:inject', 'mem:ack', 'mem:outcome'];
+	assert.equal(Object.isFrozen(mod.MEMORY_EVENT_VERBS), true);
+	assert.equal(Object.isFrozen(mod.MEMORY_OUTCOME_KINDS), true);
+	assert.deepEqual([...mod.MEMORY_EVENT_VERBS], expectedVerbs);
+	assert.equal(mod.MEMORY_OUTCOME_KINDS.length, 12);
+	assert.equal(new Set(mod.MEMORY_OUTCOME_KINDS).size, 12);
+	for (const kind of [...expectedVerbs, ...expectedLegacy]) {
+		assert.ok(mod.MEMORY_OUTCOME_KINDS.includes(kind), `MEMORY_OUTCOME_KINDS must include ${kind}`);
+	}
+
+	// 3. validateMemoryOutcomeRow() additive fields and verifyMemoryOutcomeRow().
+	const key = crypto.randomBytes(32);
+	const baseMem = {
+		at: AT,
+		kind: 'mem:use',
+		sk: '0123456789abcdef',
+		verified: true,
+		adapter: 'claude',
+		mode: 'enforce',
+		score: 0.95,
+		reason: 'delivered',
+		turnId: 'turn-1',
+		role: 'lead',
+		layer: 'L3',
+	};
+	const signedMem = mod.signMemoryRow(baseMem, key, 'k2');
+	assert.equal(mod.validateMemoryOutcomeRow(signedMem).ok, true);
+	assert.equal(mod.verifyMemoryOutcomeRow(signedMem, { k2: key }).ok, true);
+
+	for (const kind of mod.MEMORY_OUTCOME_KINDS) {
+		assert.equal(mod.validateMemoryOutcomeRow({ at: AT, kind, sk: '0123456789abcdef' }).ok, true, `kind=${kind} with sk passes`);
+	}
+	assert.equal(mod.validateMemoryOutcomeRow({ at: AT, kind: 'mem:hit', sessionId: 'legacy-session-1' }).ok, true, 'legacy row without sk passes');
+	assert.equal(mod.validateMemoryOutcomeRow({ ...baseMem, sessionId: '0123456789abcdef', score: 0, verified: false, mode: 'off', adapter: 't3', kid: 'k10' }).ok, true);
+	assert.equal(mod.validateMemoryOutcomeRow({ ...baseMem, mode: 'shadow', reason: 'r'.repeat(64), turnId: 't'.repeat(64), role: 'a'.repeat(32), layer: 'l'.repeat(32) }).ok, true);
+
+	for (const bad of [
+		{ at: AT, kind: 'mem:use' },
+		{ ...baseMem, sk: 'not-16-hex' },
+		{ ...baseMem, sk: '0123456789ABCDEF' },
+		{ ...baseMem, sk: '0123456789abcde' },
+		{ ...baseMem, sk: '0123456789abcdef0' },
+		{ ...baseMem, sk: null },
+		{ ...baseMem, sessionId: '   ' },
+		{ ...baseMem, sessionId: 42 },
+		{ ...baseMem, verified: 'yes' },
+		{ ...baseMem, verified: 1 },
+		{ ...baseMem, adapter: 'BAD!' },
+		{ ...baseMem, adapter: 'a' },
+		{ ...baseMem, adapter: 'a'.repeat(25) },
+		{ ...baseMem, adapter: '__proto__' },
+		{ ...baseMem, adapter: 'constructor' },
+		{ ...baseMem, adapter: 'prototype' },
+		{ ...baseMem, mode: 'on' },
+		{ ...baseMem, mode: '' },
+		{ ...baseMem, score: -0.01 },
+		{ ...baseMem, score: Number.NaN },
+		{ ...baseMem, score: Number.POSITIVE_INFINITY },
+		{ ...baseMem, score: '0.5' },
+		{ ...baseMem, reason: 'r'.repeat(65) },
+		{ ...baseMem, reason: 7 },
+		{ ...baseMem, turnId: 't'.repeat(65) },
+		{ ...baseMem, turnId: 7 },
+		{ ...baseMem, role: 'a'.repeat(33) },
+		{ ...baseMem, role: 7 },
+		{ ...baseMem, layer: 'l'.repeat(33) },
+		{ ...baseMem, layer: 7 },
+		{ ...baseMem, kid: 'badkid' },
+		{ ...baseMem, kid: 'k' },
+		{ ...baseMem, kid: 'K1' },
+		{ ...baseMem, kid: 'k1a' },
+		{ ...baseMem, kid: 1 },
+	]) {
+		assert.equal(mod.validateMemoryOutcomeRow(bad).ok, false, `validateMemoryOutcomeRow must reject ${JSON.stringify(bad)}`);
+	}
+	// R14 F1: verifyMemoryOutcomeRow negative cases (tampered payload, wrong key, unknown kid, stripped hmac/kid).
+	const signedMemCheck = mod.signMemoryRow(baseMem, key, 'k2');
+	assert.equal(mod.verifyMemoryOutcomeRow(signedMemCheck, { k2: key }).ok, true);
+	assert.equal(mod.verifyMemoryOutcomeRow({ ...signedMemCheck, score: 0.1 }, { k2: key }).ok, false, 'tampered score must fail verify');
+	assert.equal(mod.verifyMemoryOutcomeRow({ ...signedMemCheck, kind: 'mem:pull' }, { k2: key }).ok, false, 'tampered kind must fail verify');
+	assert.equal(mod.verifyMemoryOutcomeRow({ ...signedMemCheck, sk: 'fedcba9876543210' }, { k2: key }).ok, false, 'tampered sk must fail verify');
+	assert.equal(mod.verifyMemoryOutcomeRow(signedMemCheck, { k2: crypto.randomBytes(32) }).ok, false, 'wrong key must fail verify');
+	assert.equal(mod.verifyMemoryOutcomeRow(signedMemCheck, { k9: key }).ok, false, 'unknown kid must fail verify');
+	const { hmac: _dropHmac, ...noHmacMem } = signedMemCheck;
+	assert.equal(mod.verifyMemoryOutcomeRow(noHmacMem, { k2: key }).ok, false, 'stripped hmac must fail verify');
+	const { kid: _dropKid, ...noKidMem } = signedMemCheck;
+	assert.equal(mod.verifyMemoryOutcomeRow(noKidMem, { k2: key }).ok, false, 'stripped kid must fail verify');
+
+	// 4. Canonical normalizeProvider() and deriveCanonicalSessionKey() parity (#230).
+	assert.equal(mod.normalizeProvider('agy'), 'antigravity');
+	assert.equal(mod.normalizeProvider('  AGY  '), 'antigravity');
+	assert.equal(mod.normalizeProvider('ANTIGRAVITY'), 'antigravity');
+	assert.equal(mod.normalizeProvider('claude'), 'claude');
+	assert.equal(mod.normalizeProvider('codex'), 'codex');
+	assert.equal(mod.normalizeProvider('t3'), 't3');
+	assert.equal(mod.normalizeProvider('generic'), 'generic');
+	assert.equal(mod.normalizeProvider('a'.repeat(24)), 'a'.repeat(24));
+	for (const badProv of ['', '   ', null, undefined, 123, 'a', 'a'.repeat(25), 'INVALID!', '1bad', '__proto__', 'constructor', 'prototype']) {
+		assert.equal(mod.normalizeProvider(badProv), null, `normalizeProvider must reject ${JSON.stringify(badProv)}`);
+	}
+
+	const agySk = mod.deriveCanonicalSessionKey('agy', 'session-abc-123');
+	const fullSk = mod.deriveCanonicalSessionKey('antigravity', 'session-abc-123');
+	const trimSk = mod.deriveCanonicalSessionKey('  AGY ', '  session-abc-123  ');
+	const expectedSk = sha256('antigravity|session-abc-123').slice(0, 16);
+	assert.match(agySk, /^[0-9a-f]{16}$/);
+	assert.equal(agySk, fullSk);
+	assert.equal(trimSk, fullSk);
+	assert.equal(agySk, expectedSk);
+	assert.notEqual(mod.deriveCanonicalSessionKey('claude', 'session-abc-123'), fullSk);
+	for (const [prov, sess] of [
+		['claude', ''],
+		['claude', '   '],
+		['claude', null],
+		['claude', undefined],
+		['claude', 123],
+		['', 'session-abc-123'],
+		[null, 'session-abc-123'],
+		['INVALID!', 'session-abc-123'],
+		['__proto__', 'session-abc-123'],
+		['constructor', 'session-abc-123'],
+		['prototype', 'session-abc-123'],
+	]) {
+		assert.equal(mod.deriveCanonicalSessionKey(prov, sess), null, `deriveCanonicalSessionKey(${JSON.stringify(prov)}, ${JSON.stringify(sess)}) must return null`);
+	}
+
+	// 5. kit.config.json board flags + pinned keys preserved.
+	const cfg = JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8'));
+	assert.equal(cfg.board.stream, 'on');
+	assert.equal(cfg.board.memoryTab, 'on');
+	assert.equal(cfg.board.visualLockApproved, true);
+	assert.equal(cfg.board.cleanRunStreakTarget, 10);
 });

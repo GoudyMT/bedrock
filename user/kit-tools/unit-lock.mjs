@@ -21,6 +21,8 @@ import { readSharedBuilds, resolveBuildKey } from './build-key.mjs';
 import { buildSeatTuple, readRedRunKey } from './contracts.mjs';
 import { formatDelivery, loadShelf, MemorySecurityError, rankCards } from './memory-core.mjs';
 import { checkCuratorGraduation, writeCuratedCard } from './memory-curator.mjs';
+import { deriveCanonicalSessionKey, normalizeProvider } from './memory-contrib.mjs';
+import { callerProvFromEnv } from './memory-episodes.mjs';
 import { isMemoryKilled } from './memory-kill.mjs';
 import { verifyLifecycleGuards } from './memory-lifecycle.mjs';
 import { loadShardsConfig, routeCardsOverCliff, routeShardsC1, SHARD_CARD_CLIFF } from './memory-shards.mjs';
@@ -512,11 +514,17 @@ export function guardedUnitCuratorWrite(opts = {}) {
 	if (!grad.graduated) {
 		return { ok: false, blocked: true, code: 'CURATOR_NOT_GRADUATED', reason: grad.reason || 'curator has not graduated 10-run soak', grad };
 	}
+	const caller = callerProvFromEnv(process.env);
+	const callerProv = caller ? normalizeProvider(caller.provider) : null;
+	const callerSessionKey = caller ? deriveCanonicalSessionKey(caller.provider, caller.sessionId) : null;
 	return writeCuratedCard({
 		l3Path: opts.l3Path,
 		card: opts.card,
 		key: signingKey,
 		stopAt: commonDir,
+		callerSessionKey,
+		callerRole: 'builder',
+		callerProv,
 	});
 }
 

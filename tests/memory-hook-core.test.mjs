@@ -293,3 +293,464 @@ test('U5 sessionKey avoids boundary collisions and reply_indicator rejects forge
 		else process.env.KIT_CLAUDE_HOME = prevHome;
 	}
 });
+
+function withEnv(overrides, fn) {
+	const managed = [
+		'KIT_CLAUDE_HOME',
+		'CLAUDE_CODE_SESSION_ID',
+		'ANTIGRAVITY_CONVERSATION_ID',
+		'GROK_SESSION_ID',
+		'CODEX_THREAD_ID',
+	];
+	const saved = Object.fromEntries(managed.map((k) => [k, process.env[k]]));
+	for (const k of managed) delete process.env[k];
+	for (const [k, v] of Object.entries(overrides)) {
+		if (v !== undefined) process.env[k] = v;
+	}
+	try {
+		return fn();
+	} finally {
+		for (const k of managed) {
+			if (saved[k] === undefined) delete process.env[k];
+			else process.env[k] = saved[k];
+		}
+	}
+}
+
+// why: guards rule:security-standards (#230/#208: canonical sk via callerProvFromEnv + deriveCanonicalSessionKey, verified:true, shelf cardId pin, ^k\d+$ kid, ALLOWED_ADAPTERS)
+test('U7 recordMemHit enforces canonical sk parity, ALLOWED_ADAPTERS, ^k\\d+$ kid, and shelf cardId pin', async () => {
+	const core = await import(pathToFileURL(CORE_PATH).href);
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
+	const episodes = await import(pathToFileURL(path.resolve('user/kit-tools/memory-episodes.mjs')).href);
+
+	assert.deepEqual(core.ALLOWED_ADAPTERS, core.PROVIDERS);
+	assert.equal(core.MEM_EVENTS_FILE, 'mem-events.jsonl');
+	assert.equal(core.MEM_EVENTS_ROT_FILE, 'mem-events.1.jsonl');
+	assert.equal(core.MEM_EVENTS_MAX_BYTES, 256 * 1024);
+	assert.equal(core.MEM_EVENTS_LOCK, 'mem-events.lock');
+	assert.equal(core.MEM_EVENTS_LOCK_BOUND_MS, 200);
+
+	const { root, home, commonDir } = makeRepoWithOriginMain({ memoryPromptRoute: 'enforce' });
+	const key = writeRedRunKey(contracts, root, home);
+
+	// 1. Shell callerProvFromEnv() overrides spoofed payload sessionId and adapter-only names ('t3'/'generic'),
+	//    matching deriveCanonicalSessionKey() (NOT worktree computeSessionKey()).
+	const envCases = [
+		{ envVar: 'CLAUDE_CODE_SESSION_ID', raw: 'claude-sess-u7-0001', adapter: 't3', expectedProv: 'claude' },
+		{ envVar: 'ANTIGRAVITY_CONVERSATION_ID', raw: 'agy-conv-u7-0002', adapter: 'agy', expectedProv: 'antigravity' },
+		{ envVar: 'CODEX_THREAD_ID', raw: 'codex-thread-u7-0003', adapter: 'generic', expectedProv: 'codex' },
+	];
+	for (const tc of envCases) {
+		const res = withEnv({ KIT_CLAUDE_HOME: home, [tc.envVar]: tc.raw }, () => {
+			const caller = episodes.callerProvFromEnv(process.env);
+			assert.equal(caller.provider, tc.expectedProv);
+			return core.recordMemHit({
+				repoRoot: root,
+				commonDir,
+				claudeHome: home,
+				adapter: tc.adapter,
+				sessionId: 'spoofed-session-9999',
+				kind: 'mem:use',
+				mode: 'enforce',
+				cardId: 'repo-009',
+				kid: 'k2',
+				key,
+				layer: 'L3',
+				stage: 'prompt',
+				turnId: 'turn-u7-1',
+				role: 'builder',
+			});
+		});
+		const expectedSk = contracts.deriveCanonicalSessionKey(tc.expectedProv, tc.raw);
+		const worktreeSk = core.computeSessionKey(tc.adapter, tc.raw, root);
+		assert.equal(res.ok, true, `expected recordMemHit ok for ${tc.expectedProv}: ${JSON.stringify(res)}`);
+		assert.equal(res.hookFault, false);
+		assert.equal(res.row.verified, true);
+		assert.equal(res.row.sk, expectedSk, 'row.sk must match deriveCanonicalSessionKey(callerProvFromEnv)');
+		assert.notEqual(res.row.sk, worktreeSk, 'row.sk must NOT use worktree computeSessionKey');
+		assert.equal(res.row.kid, 'k2');
+		assert.equal(contracts.verifyMemoryOutcomeRow(res.row, { k2: key }).ok, true);
+	}
+
+	// 2. Without shell env, adapter-only 't3' and 'generic' MUST drop (never fabricate adapter-only sk).
+	for (const adapter of ['t3', 'generic']) {
+		const res = withEnv({ KIT_CLAUDE_HOME: home }, () => core.recordMemHit({
+			repoRoot: root,
+			commonDir,
+			claudeHome: home,
+			adapter,
+			sessionId: 'raw-sess-no-env-01',
+			kind: 'mem:use',
+			mode: 'enforce',
+			cardId: 'repo-009',
+			key,
+		}));
+		assert.equal(res.ok, false);
+		assert.equal(res.dropped, true);
+		assert.equal(res.hookFault, false);
+		assert.equal(res.reason, 'missing_canonical_sk');
+	}
+
+	// 3. Reject bad adapter, bad kid (^k\d+$), unknown/proto cardId (live shelf pin when shelfCardIds omitted).
+	withEnv({ KIT_CLAUDE_HOME: home, CLAUDE_CODE_SESSION_ID: 'claude-sess-val-0001' }, () => {
+		const badAdapter = core.recordMemHit({ repoRoot: root, commonDir, adapter: 'unknown-vendor', kind: 'mem:check', key });
+		assert.equal(badAdapter.ok, false);
+		assert.equal(badAdapter.hookFault, false);
+		assert.equal(badAdapter.reason, 'invalid_adapter');
+
+		const badKid = core.recordMemHit({ repoRoot: root, commonDir, adapter: 'claude', kind: 'mem:check', kid: 'bad-kid', key });
+		assert.equal(badKid.ok, false);
+		assert.equal(badKid.hookFault, false);
+		assert.equal(badKid.reason, 'invalid_kid');
+
+		const unknownCard = core.recordMemHit({ repoRoot: root, commonDir, adapter: 'claude', kind: 'mem:use', cardId: 'ghost-card-999', key });
+		assert.equal(unknownCard.ok, false);
+		assert.equal(unknownCard.hookFault, false);
+		assert.equal(unknownCard.reason, 'unknown_card_id');
+
+		const protoCard = core.recordMemHit({ repoRoot: root, commonDir, adapter: 'claude', kind: 'mem:use', cardId: '__proto__', key });
+		assert.equal(protoCard.ok, false);
+		assert.equal(protoCard.hookFault, false);
+		assert.equal(protoCard.reason, 'invalid_card_id');
+	});
+});
+
+// why: guards rule:security-standards (NG #378/#427 + Opus R2 N5: kill-first blocks recordMemHit, delete-while-killed and KILL_UNSIGNED throw exitCode=2)
+test('U7 recordMemHit checks kill switch first and fails closed exitCode=2 on delete-while-killed or KILL_UNSIGNED', async () => {
+	const core = await import(pathToFileURL(CORE_PATH).href);
+	assert.equal(typeof core.recordMemHit, 'function', 'recordMemHit must be exported');
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
+	const kill = await import(pathToFileURL(path.resolve('user/kit-tools/memory-kill.mjs')).href);
+	const { root, home, commonDir } = makeRepoWithOriginMain({ memoryPromptRoute: 'enforce' });
+	const key = writeRedRunKey(contracts, root, home);
+
+	withEnv({ KIT_CLAUDE_HOME: home, CLAUDE_CODE_SESSION_ID: 'claude-sess-kill-01' }, () => {
+		kill.writeKillState({ repoRoot: root, claudeHome: home, mode: 'soft', reason: 'u7-kill-test', key });
+		const blocked = core.recordMemHit({
+			repoRoot: root,
+			commonDir,
+			claudeHome: home,
+			adapter: 'claude',
+			kind: 'mem:use',
+			mode: 'enforce',
+			cardId: 'repo-009',
+			key,
+		});
+		assert.equal(blocked.ok, false);
+		assert.equal(blocked.killed, true);
+		assert.equal(blocked.hookFault, false);
+		assert.equal(fs.existsSync(path.join(commonDir, 'kit-memory', core.MEM_EVENTS_FILE)), false);
+
+		// Delete kill file while killed -> exitCode=2 fail-closed and writes nothing.
+		const killPath = kill.resolveKillPath({ repoRoot: root, claudeHome: home });
+		fs.unlinkSync(killPath);
+		let delErr = null;
+		try {
+			core.recordMemHit({ repoRoot: root, commonDir, claudeHome: home, adapter: 'claude', kind: 'mem:use', key });
+		} catch (e) {
+			delErr = e;
+		}
+		assert.ok(delErr && delErr.exitCode === 2, 'deleted kill file must throw exitCode=2');
+		assert.equal(fs.existsSync(path.join(commonDir, 'kit-memory', core.MEM_EVENTS_FILE)), false);
+
+		// N5 KILL_UNSIGNED: write unsigned kill doc while red-run.key is present -> exitCode=2 fail-closed.
+		fs.writeFileSync(killPath, `${JSON.stringify({ mode: 'off', epoch: 5, reason: 'unsigned-tamper', at: new Date().toISOString() })}\n`);
+		let unsignedErr = null;
+		try {
+			core.recordMemHit({ repoRoot: root, commonDir, claudeHome: home, adapter: 'claude', kind: 'mem:use', key });
+		} catch (e) {
+			unsignedErr = e;
+		}
+		assert.ok(unsignedErr && unsignedErr.exitCode === 2 && unsignedErr.code === 'KILL_UNSIGNED', `expected KILL_UNSIGNED exitCode=2, got ${unsignedErr && unsignedErr.code}`);
+		assert.equal(fs.existsSync(path.join(commonDir, 'kit-memory', core.MEM_EVENTS_FILE)), false);
+
+		// R18 F2: hard-mode kill blocks recordMemHit; signed-then-tampered kill doc throws exitCode=2 and writes nothing.
+		kill.writeKillState({ repoRoot: root, claudeHome: home, mode: 'hard', reason: 'u7-hard-kill', key });
+		const hardBlocked = core.recordMemHit({
+			repoRoot: root,
+			commonDir,
+			claudeHome: home,
+			adapter: 'claude',
+			kind: 'mem:use',
+			mode: 'enforce',
+			cardId: 'repo-009',
+			key,
+		});
+		assert.equal(hardBlocked.ok, false);
+		assert.equal(hardBlocked.killed, true);
+		assert.equal(fs.existsSync(path.join(commonDir, 'kit-memory', core.MEM_EVENTS_FILE)), false);
+
+		const signedKillRaw = JSON.parse(fs.readFileSync(killPath, 'utf8').trim());
+		signedKillRaw.mode = 'off';
+		fs.writeFileSync(killPath, `${JSON.stringify(signedKillRaw)}\n`);
+		let tamperedKillErr = null;
+		try {
+			core.recordMemHit({ repoRoot: root, commonDir, claudeHome: home, adapter: 'claude', kind: 'mem:use', key });
+		} catch (e) {
+			tamperedKillErr = e;
+		}
+		assert.ok(tamperedKillErr && tamperedKillErr.exitCode === 2, 'tampered signed kill doc must throw exitCode=2');
+		assert.equal(fs.existsSync(path.join(commonDir, 'kit-memory', core.MEM_EVENTS_FILE)), false);
+	});
+});
+
+// why: guards rule:security-standards (Opus R2 N1..N5: secret/host-path/local scrub, IO_FAULT drop, <=200ms lock bound, LOCK_UNSAFE, stale reclaim, N3 dev/ino rotation swap, hardlink drop)
+test('U7 recordMemHit enforces secret/host-path scrubbing, N1 IO_FAULT, N2 <=200ms lock/reclaim, and N3 rotation dev/ino swap', async () => {
+	const core = await import(pathToFileURL(CORE_PATH).href);
+	assert.equal(typeof core.recordMemHit, 'function', 'recordMemHit must be exported');
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
+	const { root, home, commonDir } = makeRepoWithOriginMain({ memoryPromptRoute: 'enforce' });
+	const key = writeRedRunKey(contracts, root, home);
+	const memDir = path.join(commonDir, 'kit-memory');
+	const lockPath = path.join(memDir, core.MEM_EVENTS_LOCK);
+	const activePath = path.join(memDir, core.MEM_EVENTS_FILE);
+	const rotPath = path.join(memDir, core.MEM_EVENTS_ROT_FILE);
+
+	withEnv({ KIT_CLAUDE_HOME: home, CLAUDE_CODE_SESSION_ID: 'claude-sess-n123-01' }, () => {
+		// N1: kit-memory as a regular file -> non-blocking IO_FAULT drop (never throws).
+		const n1Repo = makeRepoWithOriginMain({ memoryPromptRoute: 'enforce' });
+		fs.writeFileSync(path.join(n1Repo.commonDir, 'kit-memory'), 'not-a-dir');
+		const ioDrop = core.recordMemHit({
+			repoRoot: n1Repo.root,
+			commonDir: n1Repo.commonDir,
+			adapter: 'claude',
+			kind: 'mem:check',
+			key,
+		});
+		assert.equal(ioDrop.ok, false);
+		assert.equal(ioDrop.dropped, true);
+		assert.equal(ioDrop.hookFault, false);
+		assert.equal(ioDrop.reason, 'IO_FAULT');
+
+		// Secret + host-path + scrub.local.json scrubbing; corrupt scrub.local.json -> SCRUB_CONFIG_FAULT.
+		fs.mkdirSync(memDir, { recursive: true });
+		const badScrub = path.join(memDir, 'scrub.local.json');
+		fs.writeFileSync(badScrub, '{not valid json');
+		const cfgFault = core.recordMemHit({
+			repoRoot: root,
+			commonDir,
+			adapter: 'claude',
+			kind: 'mem:check',
+			key,
+		});
+		assert.equal(cfgFault.ok, false);
+		assert.equal(cfgFault.hookFault, false);
+		assert.equal(cfgFault.reason, 'SCRUB_CONFIG_FAULT');
+
+		fs.writeFileSync(badScrub, JSON.stringify({ patterns: ['LOCAL_SECRET_999'], words: ['PRIVATE_CORP_XYZ'] }));
+		const scrubbed = core.recordMemHit({
+			repoRoot: root,
+			commonDir,
+			adapter: 'claude',
+			kind: 'mem:pull',
+			mode: 'enforce',
+			key,
+			kid: 'k3',
+			reason: `tok ${'ghp'}_${'1234567890'.repeat(3)}123456 ${['C:', 'Users', 'alice', 'p'].join('\\')} LOCAL_SECRET_999`,
+			turnId: `turn PRIVATE_CORP_XYZ ${['', 'home', 'bob', 'work'].join('/')}`,
+		});
+		assert.equal(scrubbed.ok, true);
+		assert.equal(scrubbed.row.reason.includes('ghp_'), false);
+		assert.equal(scrubbed.row.reason.includes('alice'), false);
+		assert.equal(scrubbed.row.reason.includes('LOCAL_SECRET_999'), false);
+		assert.equal(scrubbed.row.reason.includes('[redacted]'), true);
+		assert.equal(scrubbed.row.turnId.includes('PRIVATE_CORP_XYZ'), false);
+		assert.equal(scrubbed.row.turnId.includes('bob'), false);
+		// R18 F1: verify scrubbed bytes persisted on disk and valid HMAC signature on the persisted row.
+		const diskText = fs.readFileSync(activePath, 'utf8');
+		for (const rawSecret of ['ghp_', 'alice', 'bob', 'LOCAL_SECRET_999', 'PRIVATE_CORP_XYZ']) {
+			assert.equal(diskText.includes(rawSecret), false, `persisted mem-events.jsonl must not contain ${rawSecret}`);
+		}
+		const diskRow = JSON.parse(diskText.trim().split(/\r?\n/).pop());
+		assert.equal(contracts.verifyMemoryOutcomeRow(diskRow, { k3: key }).ok, true, 'persisted scrubbed row HMAC must verify');
+		// R3/R9 F1: null signing key must fail closed with NULL_KEY (never write unsigned verified:true).
+		const nullKeyRes = core.recordMemHit({
+			repoRoot: root,
+			commonDir,
+			adapter: 'claude',
+			kind: 'mem:check',
+			key: null,
+		});
+		assert.equal(nullKeyRes.ok, false);
+		assert.equal(nullKeyRes.dropped, true);
+		assert.equal(nullKeyRes.reason, 'NULL_KEY');
+
+		// N2: directory at mem-events.lock -> immediate LOCK_UNSAFE drop (does not wait out lockBoundMs).
+		fs.mkdirSync(lockPath);
+		const dirLockRes = core.recordMemHit({
+			repoRoot: root,
+			commonDir,
+			adapter: 'claude',
+			kind: 'mem:check',
+			key,
+		});
+		assert.equal(dirLockRes.ok, false);
+		assert.equal(dirLockRes.hookFault, false);
+		assert.equal(dirLockRes.reason, 'LOCK_UNSAFE');
+		assert.ok(typeof dirLockRes.lockElapsedMs === 'number' && dirLockRes.lockElapsedMs <= 200, 'LOCK_UNSAFE must fail fast');
+		fs.rmSync(lockPath, { recursive: true, force: true });
+
+		// N2: live PID holding lock -> bounded <=200ms lock_timeout (both explicit 120ms and default 200ms).
+		fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: 'live-holder', at: Date.now() }));
+		const bound120 = core.recordMemHit({
+			repoRoot: root,
+			commonDir,
+			adapter: 'claude',
+			kind: 'mem:check',
+			lockBoundMs: 120,
+			key,
+		});
+		assert.equal(bound120.ok, false);
+		assert.equal(bound120.hookFault, false);
+		assert.equal(bound120.reason, 'lock_timeout');
+		assert.ok(bound120.lockElapsedMs <= 200, `lockElapsedMs ${bound120.lockElapsedMs} exceeded 200ms`);
+
+		const boundDefault = core.recordMemHit({
+			repoRoot: root,
+			commonDir,
+			adapter: 'claude',
+			kind: 'mem:check',
+			key,
+		});
+		assert.equal(boundDefault.ok, false);
+		assert.equal(boundDefault.hookFault, false);
+		assert.equal(boundDefault.reason, 'lock_timeout');
+		assert.ok(boundDefault.lockElapsedMs <= 200, `default lockElapsedMs ${boundDefault.lockElapsedMs} exceeded 200ms`);
+		fs.rmSync(lockPath, { force: true });
+
+		// N2: stale dead-PID lock is atomically reclaimed and released.
+		fs.writeFileSync(lockPath, JSON.stringify({ pid: 99999999, token: 'dead-holder', at: Date.now() - 10000 }));
+		const reclaimed = core.recordMemHit({
+			repoRoot: root,
+			commonDir,
+			adapter: 'claude',
+			kind: 'mem:check',
+			key,
+		});
+		assert.equal(reclaimed.ok, true);
+		assert.equal(fs.existsSync(lockPath), false, 'lock must be released after write');
+
+		// N3: ring rotation preserves dev/ino on mem-events.1.jsonl.
+		const preRotSt = fs.lstatSync(activePath, { bigint: true });
+		const rotated = core.recordMemHit({
+			repoRoot: root,
+			commonDir,
+			adapter: 'claude',
+			kind: 'mem:use',
+			mode: 'enforce',
+			cardId: 'repo-009',
+			maxBytes: 200,
+			key,
+		});
+		assert.equal(rotated.ok, true);
+		assert.equal(rotated.rotated, true);
+		assert.equal(rotated.swappedOk, true);
+		const postRotSt = fs.lstatSync(rotPath, { bigint: true });
+		assert.equal(postRotSt.dev, preRotSt.dev);
+		assert.equal(postRotSt.ino, preRotSt.ino);
+
+		// Hardlinked mem-events.jsonl -> rejected non-blocking (hookFault: false).
+		const hardLink = path.join(memDir, 'mem-events-hardlink.jsonl');
+		fs.linkSync(activePath, hardLink);
+		try {
+			const hlRes = core.recordMemHit({
+				repoRoot: root,
+				commonDir,
+				adapter: 'claude',
+				kind: 'mem:check',
+				key,
+			});
+			assert.equal(hlRes.ok, false);
+			assert.equal(hlRes.hookFault, false);
+			assert.ok(hlRes.reason === 'UNSAFE_FILE' || hlRes.reason === 'HARDLINK_REJECTED', `unexpected hardlink reason: ${hlRes.reason}`);
+		} finally {
+			fs.rmSync(hardLink, { force: true });
+		}
+	});
+});
+
+// why: guards rule:security-standards (U7: handleMemoryHook wires mem:abstain + mem:use with canonical sk; claude.mjs forwards turnId/role/tool_name, <=150 LOC, ASCII+LF, exitCode=2 on kill tamper)
+test('U7 handleMemoryHook wires mem:abstain and mem:use and claude.mjs forwards turnId, role, and tool_name within <=150 LOC', async () => {
+	const core = await import(pathToFileURL(CORE_PATH).href);
+	assert.equal(typeof core.recordMemHit, 'function', 'recordMemHit must be exported');
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
+	const kill = await import(pathToFileURL(path.resolve('user/kit-tools/memory-kill.mjs')).href);
+	const claudePath = path.join(ADAPTERS_DIR, 'claude.mjs');
+	const claude = await import(pathToFileURL(claudePath).href);
+
+	// Verify claude.mjs LOC, pure ASCII + LF, and forwarding markers.
+	const claudeSrc = fs.readFileSync(claudePath, 'utf8');
+	assert.ok(claudeSrc.split('\n').length <= 150, 'claude.mjs must stay <= 150 LOC');
+	assert.equal(claudeSrc.includes('\r'), false, 'claude.mjs must use LF only');
+	assert.match(claudeSrc, /^[\x09\x0a\x20-\x7e]*$/, 'claude.mjs must be pure ASCII');
+
+	const { root, home, commonDir } = makeRepoWithOriginMain({ memoryPromptRoute: 'enforce' });
+	const key = writeRedRunKey(contracts, root, home);
+	const eventsFile = path.join(commonDir, 'kit-memory', core.MEM_EVENTS_FILE);
+	const rawSession = 'claude-wire-sess-0042';
+	const expectedCanonicalSk = contracts.deriveCanonicalSessionKey('claude', rawSession);
+
+	withEnv({ KIT_CLAUDE_HOME: home, CLAUDE_CODE_SESSION_ID: rawSession }, () => {
+		// 1. Abstain prompt writes mem:abstain with canonical sk + forwarded turnId/role.
+		const absRes = claude.runClaudeMemoryHook({
+			hook_event_name: 'UserPromptSubmit',
+			cwd: root,
+			session_id: rawSession,
+			turn_id: 'turn-abs-1',
+			role: 'lead',
+			prompt: 'What is the weather in Portland tomorrow afternoon?',
+		}, { claudeHome: home });
+		assert.equal(absRes.bytes, 0);
+		assert.equal(absRes.output, null);
+		assert.equal(absRes.turnId, 'turn-abs-1');
+		assert.equal(absRes.role, 'lead');
+
+		// 2. Enforce delivery via PreToolUse forwards turnId, role, tool_name and emits mem:use.
+		const useRes = claude.runClaudeMemoryHook({
+			hook_event_name: 'PreToolUse',
+			cwd: root,
+			session_id: rawSession,
+			turnId: 'turn-use-2',
+			role: 'builder',
+			tool_name: 'Edit',
+			tool_input: { file_path: 'user/kit-tools/memory-hook-core.mjs' },
+		}, { claudeHome: home });
+		assert.ok(useRes.bytes > 0);
+		assert.equal(useRes.toolName, 'Edit');
+		assert.equal(useRes.turnId, 'turn-use-2');
+		assert.equal(useRes.role, 'builder');
+		assert.equal(useRes.output.hookSpecificOutput.hookEventName, 'PreToolUse');
+		assert.match(useRes.output.hookSpecificOutput.additionalContext, /repo-009/);
+
+		const rows = fs.readFileSync(eventsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+		assert.equal(rows.length, 2);
+		assert.equal(rows[0].kind, 'mem:abstain');
+		assert.equal(rows[0].sk, expectedCanonicalSk);
+		assert.equal(rows[0].verified, true);
+		assert.equal(rows[0].turnId, 'turn-abs-1');
+		assert.equal(rows[0].role, 'lead');
+		assert.equal(contracts.verifyMemoryOutcomeRow(rows[0], key).ok, true);
+
+		assert.equal(rows[1].kind, 'mem:use');
+		assert.equal(rows[1].sk, expectedCanonicalSk);
+		assert.notEqual(rows[1].sk, useRes.sessionKey, 'mem:use sk must be canonical, not worktree sessionKey');
+		assert.equal(rows[1].verified, true);
+		assert.equal(rows[1].cardId, 'repo-009');
+		assert.equal(rows[1].layer, 'L2');
+		assert.equal(rows[1].stage, 'pre_edit');
+		assert.equal(rows[1].turnId, 'turn-use-2');
+		assert.equal(rows[1].role, 'builder');
+		assert.equal(contracts.verifyMemoryOutcomeRow(rows[1], key).ok, true);
+
+		// 3. Kill tamper exits 2 through claude.mjs CLI entrypoint.
+		kill.writeKillState({ repoRoot: root, claudeHome: home, mode: 'hard', reason: 'cli-tamper-test', key });
+		fs.unlinkSync(kill.resolveKillPath({ repoRoot: root, claudeHome: home }));
+		const cli = spawnSync(process.execPath, [claudePath], {
+			input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: root, session_id: rawSession, prompt: 'Check vendor-neutral-memory rules' }),
+			encoding: 'utf8',
+			env: { ...process.env, KIT_CLAUDE_HOME: home },
+			windowsHide: true,
+		});
+		assert.equal(cli.status, 2, `claude.mjs CLI must exit 2 on kill tamper, got ${cli.status}: ${cli.stderr}`);
+	});
+});

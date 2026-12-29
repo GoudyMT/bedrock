@@ -151,6 +151,10 @@ export function validateCardRow(card) {
 	if (card.psid !== undefined && !(typeof card.psid === 'string' && /^[0-9a-f]{16}$/.test(card.psid))) errors.push('psid must be 16 hex');
 	if (card.pfile !== undefined && !(typeof card.pfile === 'string' && card.pfile !== '' && card.pfile.length <= 120)) errors.push('pfile must be a short path');
 	if (card.pcanary !== undefined && !(typeof card.pcanary === 'string' && CANARY_ID_RE.test(card.pcanary))) errors.push('pcanary must be a canary id');
+	// #230: optional author provenance (role + provider) for deterministic $0 Contributed/Reused attribution.
+	const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+	if (card.prole !== undefined && !(typeof card.prole === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(card.prole) && !PROTO_KEYS.has(card.prole))) errors.push('prole must be a short lowercase role');
+	if (card.pprov !== undefined && !(typeof card.pprov === 'string' && /^[a-z][a-z0-9-]{1,23}$/.test(card.pprov) && !PROTO_KEYS.has(card.pprov))) errors.push('pprov must be a provider name');
 	if (hasControlChar(card)) errors.push('card contains control characters');
 	const line = JSON.stringify(card);
 	if (/[\r\n]/.test(line)) errors.push('card row contains newline');
@@ -1091,6 +1095,9 @@ export function recordMemMiss({ commonDir, key, sessionId, files = [], cue, stag
 	}
 	const rawFiles = Array.isArray(files) ? files : [];
 	if (typeof cue === 'string' && findSecretShape(cue, 'cue')) {
+		throw new MemorySecurityError('mem:miss failed credential scan: secret_detected', 'MEM_MISS_SECRET_DETECTED');
+	}
+	if (typeof kid === 'string' && findSecretShape(kid, 'kid')) {
 		throw new MemorySecurityError('mem:miss failed credential scan: secret_detected', 'MEM_MISS_SECRET_DETECTED');
 	}
 	for (const f of rawFiles) {

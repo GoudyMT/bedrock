@@ -731,10 +731,117 @@ function throughLink(target) {
 
 // The grant's content hash, as owner-grant.cjs writes it (the project's copy of this file ships without that one).
 // A bound grant (kit-grant/3) signs its branch, base commit and gate hunk too; the push check keeps its one-hour window for it.
+const SESSION_GRANT_TTL_MS = 4 * 60 * 60 * 1000;
+const SHA40_RE_232 = /^[0-9a-f]{40}$/i;
+const SHA64_RE_232 = /^[0-9a-f]{64}$/i;
+const BRANCH_REF_232 = /^(?!-)[A-Za-z0-9._/@+-]{1,160}$/;
+const HEX_KEY_232 = /^[0-9a-f]{32,64}$/i;
+const CARD_KEY_232 = /^[A-Za-z0-9_.:-]{1,200}$/;
+
+function isCanonicalRepoRelPath(p) {
+	if (typeof p !== 'string' || p.length === 0 || p.length > 512) return false;
+	if (p !== p.trim() || p.startsWith('/') || p.endsWith('/') || p.includes('\\') || p.includes('//')) return false;
+	if (/^[A-Za-z]:/.test(p) || /[\x00-\x1f\x7f]/.test(p)) return false;
+	const parts = p.split('/');
+	if (!parts.every((seg) => seg.length > 0 && seg !== '.' && seg !== '..')) return false;
+	return path.posix.normalize(p) === p;
+}
+
+function parseCifixGateActFile(act) {
+	const sq = squash(act || '');
+	const m = /^ci-fix\s+gate-yes\s+([^:\s]+):([\s\S]+)$/.exec(sq);
+	if (!m || !m[2].trim()) return '';
+	return isCanonicalRepoRelPath(m[1]) ? m[1] : '';
+}
+
+const isBoundCifixAct = (act) => Boolean(parseCifixGateActFile(act));
+const isBoundGrant = (g) => Boolean(g && (g.schema === 'kit-grant/3' || g.branch !== undefined || g.baseSha !== undefined || g.headSha !== undefined || g.hunkSha !== undefined || g.bindFile !== undefined));
+const cardTombstoneName = (cardId) => `card-${crypto.createHash('sha256').update(String(cardId), 'utf8').digest('hex')}.revoked`;
+
+function runGitRead232(bin, root, args) {
+	return require('child_process').spawnSync(bin, ['-C', root, '-c', 'core.fsmonitor=false', ...args], {
+		encoding: 'utf8',
+		timeout: 15000,
+		cwd: path.dirname(process.execPath),
+		windowsHide: true,
+		maxBuffer: 16 * 1024 * 1024,
+	});
+}
+
+function liveCifixBindCtx(root, base, relFile = '') {
+	const bin = gitBin();
+	if (!bin || typeof root !== 'string' || !root.trim() || typeof base !== 'string' || !base.trim()) return null;
+	if (!isCanonicalRepoRelPath(relFile)) return null;
+	const brRes = runGitRead232(bin, root, ['symbolic-ref', '--short', 'HEAD']);
+	const branch = brRes.status === 0 ? String(brRes.stdout || '').trim() : '';
+	if (!branch || branch === 'HEAD' || SHA40_RE_232.test(branch) || !BRANCH_REF_232.test(branch)) return null;
+	const baseRes = runGitRead232(bin, root, ['rev-parse', '--verify', `${base}^{commit}`]);
+	const baseSha = baseRes.status === 0 ? String(baseRes.stdout || '').trim().toLowerCase() : '';
+	if (!SHA40_RE_232.test(baseSha)) return null;
+	const headRes = runGitRead232(bin, root, ['rev-parse', '--verify', 'HEAD^{commit}']);
+	const headSha = headRes.status === 0 ? String(headRes.stdout || '').trim().toLowerCase() : '';
+	const tipRes = runGitRead232(bin, root, ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`]);
+	const tipSha = tipRes.status === 0 ? String(tipRes.stdout || '').trim().toLowerCase() : '';
+	if (!SHA40_RE_232.test(headSha) || headSha !== tipSha) return null;
+	if (runGitRead232(bin, root, ['merge-base', '--is-ancestor', baseSha, headSha]).status !== 0) return null;
+	const hasBaseBlob = runGitRead232(bin, root, ['cat-file', '-e', `${baseSha}:${relFile}`]).status === 0;
+	const hasEndBlob = runGitRead232(bin, root, ['cat-file', '-e', `${headSha}:${relFile}`]).status === 0;
+	if (!hasBaseBlob || !hasEndBlob) return null;
+	const diffRes = runGitRead232(bin, root, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', baseSha, headSha, '--', relFile]);
+	if (diffRes.status !== 0) return null;
+	const hunkSha = crypto.createHash('sha256').update(String(diffRes.stdout || ''), 'utf8').digest('hex');
+	return { kind: 'cifix', branch, baseSha, headSha, hunkSha, bindFile: relFile };
+}
+
+function isGrantRevoked(dir, g) {
+	if (!dir || !g) return true;
+	if (typeof g.hash === 'string' && HEX_KEY_232.test(g.hash) && fs.existsSync(path.join(dir, `${g.hash.toLowerCase()}.revoked`))) return true;
+	if (typeof g.id === 'string' && HEX_KEY_232.test(g.id) && fs.existsSync(path.join(dir, `${g.id.toLowerCase()}.revoked`))) return true;
+	if (typeof g.card === 'string' && CARD_KEY_232.test(g.card) && fs.existsSync(path.join(dir, cardTombstoneName(g.card)))) return true;
+	return false;
+}
+
+function revokeGrant(claudeHome, target, meta = {}) {
+	const key = String(target || '').trim();
+	const isHex = HEX_KEY_232.test(key);
+	const isCard = CARD_KEY_232.test(key);
+	if (!key || (!isHex && !isCard)) throw new Error('invalid grant id, hash, or card id');
+	const dir = path.join(claudeHome, 'kit-grants');
+	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	if (throughLink(dir)) throw new Error(`${dir} is reached through a link`);
+	const payload = JSON.stringify({ target: key, revokedAt: new Date(meta.at || Date.now()).toISOString(), reason: String(meta.reason || 'owner-revoked') });
+	const tombstones = new Set();
+	const writeTomb = (name) => {
+		fs.writeFileSync(path.join(dir, name), payload, { mode: 0o600 });
+		tombstones.add(name);
+	};
+	if (isHex) writeTomb(`${key.toLowerCase()}.revoked`);
+	if (isCard) writeTomb(cardTombstoneName(key));
+	let matchedCount = 0;
+	for (const fname of fs.readdirSync(dir).filter((n) => GRANT_FILE.test(n)).sort()) {
+		try {
+			const fp = path.join(dir, fname);
+			const st = fs.lstatSync(fp);
+			if (!st.isFile() || st.isSymbolicLink() || st.size > 64 * 1024) continue;
+			const g = JSON.parse(fs.readFileSync(fp, 'utf8'));
+			if (!g || typeof g !== 'object') continue;
+			const idHit = typeof g.id === 'string' && g.id.toLowerCase() === key.toLowerCase();
+			const hashHit = typeof g.hash === 'string' && g.hash.toLowerCase() === key.toLowerCase();
+			const cardHit = typeof g.card === 'string' && g.card === key;
+			if (!idHit && !hashHit && !cardHit) continue;
+			matchedCount++;
+			if (typeof g.hash === 'string' && HEX_KEY_232.test(g.hash)) writeTomb(`${g.hash.toLowerCase()}.revoked`);
+			if (typeof g.id === 'string' && HEX_KEY_232.test(g.id)) writeTomb(`${g.id.toLowerCase()}.revoked`);
+			if (typeof g.card === 'string' && CARD_KEY_232.test(g.card)) writeTomb(cardTombstoneName(g.card));
+		} catch { /* skip unreadable grant file */ }
+	}
+	return { ok: true, target: key, matchedCount, tombstones: [...tombstones].sort() };
+}
+
 const grantHash = (g) => {
 	const base = [g.id, g.session, g.provider || '', g.conversationId || '', g.tool, g.act, g.card, g.at];
-	if (g.branch !== undefined || g.baseSha !== undefined || g.hunkSha !== undefined) {
-		return crypto.createHash('sha256').update(JSON.stringify(['kit-grant/3', ...base, String(g.branch || ''), String(g.baseSha || ''), String(g.hunkSha || '')])).digest('hex');
+	if (isBoundGrant(g)) {
+		return crypto.createHash('sha256').update(JSON.stringify(['kit-grant/3', ...base, String(g.branch || ''), String(g.baseSha || ''), String(g.hunkSha || ''), String(g.bindFile || '')])).digest('hex');
 	}
 	return crypto.createHash('sha256').update(JSON.stringify(['kit-grant/2', ...base])).digest('hex');
 };
@@ -756,8 +863,9 @@ function pushable(claude, sessionId, now, provider = '') {
 				const g = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
 				if (!g || g.id !== name.slice(0, -5) || g.hash !== grantHash(g) || typeof g.act !== 'string') continue;
 				if ((g.session !== sessionId && g.conversationId !== sessionId) || (provider && g.provider && g.provider !== String(provider).toLowerCase()) || !['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal'].includes(g.tool)) continue;
+				if (isBoundGrant(g) || isGrantRevoked(dir, g) || fs.existsSync(path.join(dir, `${g.hash}.push-spent`))) continue;
 				const at = Date.parse(g.at);
-				if (!Number.isFinite(at) || now < at - SKEW_MS || now - at > FRESH_MS || fs.existsSync(path.join(dir, `${g.hash}.push-spent`))) continue;
+				if (!Number.isFinite(at) || now < at - SKEW_MS || now - at > FRESH_MS) continue;
 				out.push(g);
 			} catch { /* one unreadable file is no grant */ }
 		}
@@ -1008,4 +1116,4 @@ if (require.main === module && process.argv[2] === '--push-spend') {
 	process.exitCode = shellSessions().some(({ sessionId, provider }) => pushSpend({ ids, sessionId, provider }).ok) ? 0 : 1;
 }
 
-module.exports = { YES_RECORD, yesCanary, home, ownerYes, actText, howToAsk, askText, yesText, neverText, heldText, pushGrant, grantsRef, sessionYeses, sessionYes, passkeyApproval, passkeyApproved, sessionAnswers, sessionLatest, sessionCut, unquotedYes, sessionGap, tailLines, FRESH_MS, recordOf, parseAct, recordYes, logOpen, OUTWARD_TOOLS, MCP_PREFIX, GRANT_FILE, CONVERSATION_ID, SKEW_MS, throughLink, pushCheck, pushSpend, toolMarkers, loadAgentMarkers, TOOL_MARKERS_FLOOR, readRedRunKey, ownerProof, recordCli };
+module.exports = { YES_RECORD, yesCanary, home, ownerYes, actText, howToAsk, askText, yesText, neverText, heldText, pushGrant, grantsRef, sessionYeses, sessionYes, passkeyApproval, passkeyApproved, sessionAnswers, sessionLatest, sessionCut, unquotedYes, sessionGap, tailLines, FRESH_MS, recordOf, parseAct, recordYes, logOpen, OUTWARD_TOOLS, MCP_PREFIX, GRANT_FILE, CONVERSATION_ID, SKEW_MS, throughLink, pushable, pushAct, pushCheck, pushSpend, SESSION_GRANT_TTL_MS, isCanonicalRepoRelPath, parseCifixGateActFile, isBoundCifixAct, isBoundGrant, liveCifixBindCtx, revokeGrant, isGrantRevoked, cardTombstoneName, toolMarkers, loadAgentMarkers, TOOL_MARKERS_FLOOR, readRedRunKey, ownerProof, recordCli };

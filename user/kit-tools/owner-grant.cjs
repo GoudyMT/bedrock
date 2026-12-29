@@ -13,7 +13,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { actText, FRESH_MS, GRANT_FILE, CONVERSATION_ID, SKEW_MS, throughLink } = require('./owner-yes.cjs');
+const { actText, FRESH_MS, SESSION_GRANT_TTL_MS, GRANT_FILE, CONVERSATION_ID, SKEW_MS, throughLink, isCanonicalRepoRelPath, parseCifixGateActFile, isBoundCifixAct, isBoundGrant, liveCifixBindCtx, revokeGrant, isGrantRevoked, cardTombstoneName } = require('./owner-yes.cjs');
 
 const DIR = 'kit-grants';
 const SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -31,38 +31,39 @@ const homeOf = (env = process.env) => env.KIT_CLAUDE_HOME || env.CLAUDE_CONFIG_D
 // A bound grant (kit-grant/3) also signs the branch, the base commit and the hash of the one gate hunk it was tapped for, so a
 // grant cannot move to another branch, base or hunk. The 4h window is only the closeout check's, and only for a bound
 // ci-fix gate-yes act (closeout.mjs kitGrantProof); lift() and the push check keep the one-hour limit for every grant.
-const SESSION_GRANT_TTL_MS = 4 * 60 * 60 * 1000;
 const BRANCH_REF = /^(?!-)[A-Za-z0-9._/@+-]{1,160}$/;
 const SHA40 = /^[0-9a-f]{40}$/i;
 const SHA64 = /^[0-9a-f]{64}$/i;
-const isBoundCifixAct = (act) => /^ci-fix\s+gate-yes\b/.test(squash(act || ''));
-const isBound = (g) => g.branch !== undefined || g.baseSha !== undefined || g.hunkSha !== undefined;
-// owner-yes.cjs carries the same hash for the pre-push check (its own standalone reader).
+const isBound = isBoundGrant;
 const hashOf = (g) => {
 	const base = [g.id, g.session, g.provider || '', g.conversationId || '', g.tool, g.act, g.card, g.at];
-	if (isBound(g)) return crypto.createHash('sha256').update(JSON.stringify(['kit-grant/3', ...base, String(g.branch || ''), String(g.baseSha || ''), String(g.hunkSha || '')])).digest('hex');
+	if (isBound(g)) return crypto.createHash('sha256').update(JSON.stringify(['kit-grant/3', ...base, String(g.branch || ''), String(g.baseSha || ''), String(g.hunkSha || ''), String(g.bindFile || '')])).digest('hex');
 	return crypto.createHash('sha256').update(JSON.stringify(['kit-grant/2', ...base])).digest('hex');
 };
 function validateBind({ branch, baseSha, hunkSha }) {
-	if (typeof branch !== 'string' || !BRANCH_REF.test(branch) || branch === 'HEAD') throw new Error('the branch name is not a valid bound branch');
+	if (typeof branch !== 'string' || !BRANCH_REF.test(branch) || branch === 'HEAD' || SHA40.test(branch)) throw new Error('the branch name is not a valid bound branch');
 	if (typeof baseSha !== 'string' || !SHA40.test(baseSha)) throw new Error('the baseSha is not a 40-hex commit SHA');
 	if (typeof hunkSha !== 'string' || !SHA64.test(hunkSha)) throw new Error('the hunkSha is not a 64-hex SHA-256');
 }
-// The card text the owner reads before the tap: what is bound and for how long, so the owner never taps a window the card did not say.
-function formatOwnerCardPrompt({ act, branch, baseSha, hunkSha }) {
-	if (branch !== undefined || baseSha !== undefined || hunkSha !== undefined) {
+function formatOwnerCardPrompt({ act, branch, baseSha, headSha, hunkSha, bindFile }) {
+	const a = squash(act || '');
+	if (branch !== undefined || baseSha !== undefined || headSha !== undefined || hunkSha !== undefined || bindFile !== undefined) {
+		if (headSha !== undefined) throw new Error('headSha is not accepted on kit-grant/3');
+		if (!isBoundCifixAct(a)) throw new Error('kit-grant/3 is allowed only for ci-fix gate-yes acts');
 		validateBind({ branch, baseSha, hunkSha });
-		const ttl = isBoundCifixAct(act) ? '4h' : '60m';
-		return `Approve \`${act}\` on branch \`${branch}\` (base \`${baseSha}\`, hunk \`${hunkSha}\`, TTL ${ttl})?`;
+		const actFile = parseCifixGateActFile(a);
+		if (!actFile || typeof bindFile !== 'string' || !isCanonicalRepoRelPath(bindFile) || bindFile !== actFile) {
+			throw new Error('ci-fix gate-yes kit-grant/3 requires canonical repo-relative bindFile matching the act file');
+		}
+		return `Approve \`${a}\` on branch \`${branch}\` (file \`${bindFile}\`, base \`${baseSha}\`, hunk \`${hunkSha}\`, TTL 4h)?`;
 	}
-	return `Approve \`${act}\` (TTL 60m)?`;
+	return `Approve \`${a}\` (TTL 60m)?`;
 }
 
 // The lead's side: one grant, written whole or not at all (a temp file renamed into place).
-function writeGrant({ home = homeOf(), session, tool, act, card, now = Date.now(), provider, conversationId, branch, baseSha, hunkSha }) {
+function writeGrant({ home = homeOf(), session, tool, act, card, now = Date.now(), provider, conversationId, branch, baseSha, headSha, hunkSha, bindFile, bind = null }) {
 	const a = squash(act || '');
 	const bound = provider !== undefined || conversationId !== undefined;
-	// Another provider names its sessions by its own conversation ids, which are not UUIDs.
 	const other = bound && provider !== 'claude' && CONVERSATION_ID.test(String(session || ''));
 	if (!SESSION.test(String(session || '')) && !other) throw new Error('the session id is not a session id');
 	if (bound && !PROVIDERS.has(provider)) throw new Error(`the provider is not one of ${[...PROVIDERS].join(', ')}`);
@@ -70,14 +71,31 @@ function writeGrant({ home = homeOf(), session, tool, act, card, now = Date.now(
 	if (!TOOL.test(String(tool || ''))) throw new Error('the tool is not a tool name');
 	if (!CARD.test(String(card || ''))) throw new Error('the card id holds a sign a card id never has');
 	if (!a || a.includes('`')) throw new Error('the act is empty or holds a backtick, which no guard can quote');
-	const hasBind = branch !== undefined || baseSha !== undefined || hunkSha !== undefined;
-	if (hasBind) validateBind({ branch, baseSha, hunkSha });
+	if (branch !== undefined || baseSha !== undefined || headSha !== undefined || hunkSha !== undefined || bindFile !== undefined) {
+		throw new Error('caller-supplied branch/baseSha/headSha/hunkSha/bindFile are refused; pass bind { root, base, relFile } so writeGrant computes live git state');
+	}
+	let v3Fields = null;
+	if (bind !== null && bind !== undefined) {
+		if (!isBoundCifixAct(a)) throw new Error('kit-grant/3 is allowed only for ci-fix gate-yes acts');
+		if (typeof bind !== 'object' || !bind.root || !bind.base) throw new Error('kit-grant/3 requires live git bind { root, base, relFile }');
+		if (bind.end !== undefined || bind.branch !== undefined || bind.baseSha !== undefined || bind.headSha !== undefined || bind.hunkSha !== undefined || bind.bindFile !== undefined) {
+			throw new Error('caller-shaped bind fields (including end) inside bind are refused');
+		}
+		const actFile = parseCifixGateActFile(a);
+		const relFile = typeof bind.relFile === 'string' ? bind.relFile : '';
+		if (!actFile || !isCanonicalRepoRelPath(relFile) || relFile !== actFile) {
+			throw new Error('ci-fix gate-yes kit-grant/3 requires canonical repo-relative bindFile matching the act file');
+		}
+		const live = liveCifixBindCtx(bind.root, bind.base, relFile);
+		if (!live) throw new Error('kit-grant/3 live git ci-fix bind context could not be resolved at branch tip HEAD');
+		validateBind(live);
+		v3Fields = { schema: 'kit-grant/3', branch: live.branch, baseSha: live.baseSha, hunkSha: live.hunkSha, bindFile: live.bindFile };
+	}
 	const dir = path.join(home, DIR);
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	if (throughLink(dir)) throw new Error(`${dir} is reached through a link`);
-	// A bound grant is named by a SHA-256 of its own random bytes; an unbound one keeps the shorter name.
-	const id = bound ? crypto.createHash('sha256').update(crypto.randomBytes(32)).digest('hex') : crypto.randomBytes(16).toString('hex');
-	const g = { id, session: String(session), ...(bound ? { provider, conversationId: String(conversationId) } : {}), tool: String(tool), act: a, card: String(card), at: new Date(now).toISOString(), ...(hasBind ? { branch, baseSha: baseSha.toLowerCase(), hunkSha: hunkSha.toLowerCase() } : {}) };
+	const id = (bound || v3Fields) ? crypto.createHash('sha256').update(crypto.randomBytes(32)).digest('hex') : crypto.randomBytes(16).toString('hex');
+	const g = { ...(v3Fields || {}), id, session: String(session), ...(bound ? { provider, conversationId: String(conversationId) } : {}), tool: String(tool), act: a, card: String(card), at: new Date(now).toISOString() };
 	g.hash = hashOf(g);
 	const tmp = path.join(dir, `.${g.id}.tmp`);
 	fs.writeFileSync(tmp, JSON.stringify(g), { flag: 'wx', mode: 0o600 });
@@ -128,9 +146,18 @@ function lift(answer, input, home, now = Date.now()) {
 			let g = null;
 			try { g = readGrant(dir, name); } catch { continue; }
 			if (!g || (g.session !== session && g.conversationId !== session) || (input.provider && g.provider && g.provider !== String(input.provider).toLowerCase()) || g.tool !== tool || g.act !== act || !CARD.test(String(g.card))) continue;
+			if (isGrantRevoked(dir, g)) continue;
 			const at = Date.parse(g.at);
-			// Fresh for an hour from the tap; a grant dated further ahead of this clock than the skew is no grant.
+			// R6-P1-1 / Option A (rule:outward-acts): lift() keeps the 60m FRESH_MS ceiling on ALL grants; 4h is closeout alone.
 			if (!Number.isFinite(at) || now < at - SKEW_MS || now - at > FRESH_MS) continue;
+			if (isBoundGrant(g)) {
+				if (g.headSha !== undefined || !isBoundCifixAct(g.act)) continue;
+				const actFile = parseCifixGateActFile(g.act);
+				if (!actFile || typeof g.bindFile !== 'string' || !isCanonicalRepoRelPath(g.bindFile) || g.bindFile !== actFile) continue;
+				const cwd = String(input.cwd || process.cwd());
+				const ctx = liveCifixBindCtx(cwd, g.baseSha, g.bindFile);
+				if (!ctx || g.branch !== ctx.branch || String(g.baseSha || '').toLowerCase() !== ctx.baseSha || String(g.hunkSha || '').toLowerCase() !== ctx.hunkSha) continue;
+			}
 			// A push already spent this grant.
 			if (fs.existsSync(path.join(dir, `${g.hash}.push-spent`))) continue;
 			// Spent before it is used, made whole or not at all: of two calls racing for it, one creates the mark. The
@@ -157,4 +184,4 @@ function runsGrantTool(input) {
 	return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Never by a tool: grant.mjs records the owner\'s tap on a card, so only the lead thread runs it, never a session the kit guards. Hand the act back to the lead, quoted exactly.' } };
 }
 
-module.exports = { lift, writeGrant, hashOf, formatOwnerCardPrompt, isBoundCifixAct, runsGrantTool, homeOf, onlyAsks, FRESH_MS, SESSION_GRANT_TTL_MS, DIR };
+module.exports = { lift, writeGrant, hashOf, formatOwnerCardPrompt, isCanonicalRepoRelPath, parseCifixGateActFile, isBoundCifixAct, isBoundGrant, liveCifixBindCtx, revokeGrant, isGrantRevoked, cardTombstoneName, runsGrantTool, homeOf, onlyAsks, FRESH_MS, SESSION_GRANT_TTL_MS, DIR };

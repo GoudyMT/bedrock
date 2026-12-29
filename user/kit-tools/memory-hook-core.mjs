@@ -6,9 +6,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { hasSymlinkAncestor, readRedRunKey, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
+import { MEMORY_OUTCOME_KINDS, deriveCanonicalSessionKey, hasSymlinkAncestor, readRedRunKey, signMemoryRow, validateMemoryOutcomeRow, verifyMemoryRow } from './contracts.mjs';
 import { assertSafeRegularFile, loadShelf, MemorySecurityError, selectWithAbstain } from './memory-core.mjs';
+import { callerProvFromEnv } from './memory-episodes.mjs';
 import { isMemoryKilled } from './memory-kill.mjs';
+import { scrubText } from './safe-read.mjs';
 import safeSpawn from './safe-spawn.cjs';
 
 export const SOAK_FILE = 'shadow-intake-204-vendor-neutral-memory.jsonl';
@@ -19,6 +21,21 @@ export const MIN_PROMPT_CHARS = 12;
 export const ROLLBACK_LATCH_PATH = null;
 export const KNOWN_MODES = Object.freeze(['off', 'shadow', 'enforce']);
 export const PROVIDERS = Object.freeze(['claude', 'agy', 'codex', 't3', 'generic']);
+export const ALLOWED_ADAPTERS = PROVIDERS;
+export const MEM_EVENTS_FILE = 'mem-events.jsonl';
+export const MEM_EVENTS_ROT_FILE = 'mem-events.1.jsonl';
+export const MEM_EVENTS_MAX_BYTES = 256 * 1024;
+export const MEM_EVENTS_LOCK = 'mem-events.lock';
+export const MEM_EVENTS_LOCK_BOUND_MS = 200;
+
+const MEM_LOCK_STALE_MS = 5000;
+const SCRUB_LOCAL_MAX_BYTES = 16384;
+const KID_RE = /^k\d+$/;
+const PROHIBITED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const CANONICAL_FALLBACK_PROVIDERS = new Set(['claude', 'agy', 'antigravity', 'codex', 'grok']);
+const SLEEP_ARR = new Int32Array(new SharedArrayBuffer(4));
+const RETRY_IO = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const OPEN_APPEND_FLAGS = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW || 0);
 
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
 const PROVIDER_RE = /^[a-z][a-z0-9-]{1,23}$/;
@@ -209,9 +226,10 @@ function keyDirsFor(repoRoot, commonDir) {
 	return [...new Set(dirs)];
 }
 
-function loadSigningKey(repoRoot, commonDir) {
+function loadSigningKey(repoRoot, commonDir, claudeHome = null) {
 	try {
-		return readRedRunKey(keyDirsFor(repoRoot, commonDir), { claudeHome: defaultClaudeHome() });
+		const home = typeof claudeHome === 'string' && claudeHome !== '' ? claudeHome : defaultClaudeHome();
+		return readRedRunKey(keyDirsFor(repoRoot, commonDir), { claudeHome: home });
 	} catch {
 		return null;
 	}
@@ -435,13 +453,24 @@ export function handleMemoryHook(event = {}, opts = {}) {
 	const { repoRoot, commonDir } = findProject(input.cwd || process.cwd());
 
 	// Also check kill state on the pinned project root when cwd differs from process.cwd() (no caller killOpts).
-	const killed = procKilled || (path.resolve(repoRoot) !== path.resolve(process.cwd()) && isMemoryKilled({ repoRoot }));
+	const claudeHome = typeof opts.claudeHome === 'string' && opts.claudeHome !== '' ? opts.claudeHome : null;
+	const killed = procKilled
+		|| (path.resolve(repoRoot) !== path.resolve(process.cwd()) && isMemoryKilled({ repoRoot }))
+		|| (claudeHome !== null && isMemoryKilled({ repoRoot, claudeHome }));
 
 	const rawSession = String(input.session_id || input.conversationId || input.sessionId || '');
 	const worktreeId = String(input.worktreeId || repoRoot);
 	const sKey = computeSessionKey(prov, rawSession, worktreeId);
 	const turnCount = Number.isSafeInteger(input.turnCount) && input.turnCount >= 0 ? input.turnCount : 0;
-	const key = loadSigningKey(repoRoot, commonDir);
+	const key = loadSigningKey(repoRoot, commonDir, claudeHome);
+	const turnId = input.turnId ?? input.turn_id;
+	const role = input.role;
+	const toolName = typeof input.tool_name === 'string' && input.tool_name.trim() !== '' ? cleanAscii(input.tool_name, 64) : undefined;
+	const metaExtra = {
+		...(turnId !== undefined && turnId !== null && String(turnId) !== '' ? { turnId: cleanAscii(turnId, 64) } : {}),
+		...(role !== undefined && role !== null && String(role) !== '' ? { role: cleanAscii(role, 32) } : {}),
+		...(toolName ? { toolName } : {}),
+	};
 
 	if (killed) {
 		appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: stage, mode: 'off', ch1: 'mem:off(kill)', n: 0, b: 0, tc: turnCount, mm: 0, r: 'kill' } });
@@ -533,20 +562,63 @@ export function handleMemoryHook(event = {}, opts = {}) {
 	const sel = selectWithAbstain(shelf.cards, query);
 	if (sel.abstain) {
 		appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: stage, mode, ch1: 'mem:0', n: 0, b: 0, tc: turnCount, mm: 0, r: 'abstain' } });
-		return makeZero(mode, 'mem:0', 'abstain', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot });
+		recordMemHit({
+			repoRoot,
+			commonDir,
+			key,
+			claudeHome,
+			env: opts.env,
+			adapter: prov,
+			sessionId: rawSession,
+			kind: 'mem:abstain',
+			mode,
+			stage,
+			reason: 'abstain',
+			turnId,
+			role,
+		});
+		return makeZero(mode, 'mem:0', 'abstain', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, ...metaExtra });
 	}
 
 	const cardIds = sel.ranked.map((r) => (r.card || r).id);
 	if (mode === 'shadow') {
 		appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: stage, mode: 'shadow', ch1: 'mem:off(shadow)', n: cardIds.length, b: 0, tc: turnCount, mm: 0, r: 'shadow' } });
-		return makeZero('shadow', 'mem:off(shadow)', 'shadow', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, shadowMatchedIds: cardIds });
+		return makeZero('shadow', 'mem:off(shadow)', 'shadow', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, shadowMatchedIds: cardIds, ...metaExtra });
 	}
 
 	const text = renderLines(sel.ranked);
 	const bytes = Buffer.byteLength(text, 'utf8');
 	const receipt = key ? createMemoryReceipt({ key, provider: prov, sessionKey: sKey, turnCount, cardIds }) : null;
 	const ch1 = `mem:${cardIds.length}`;
+	const shelfCardIds = shelf.cards.map((c) => c.id);
 	appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: stage, mode: 'enforce', ch1, n: cardIds.length, b: bytes, tc: turnCount, mm: 0, r: 'deliver' } });
+	for (const item of sel.ranked) {
+		const card = item.card || item;
+		if (!card || !card.id) continue;
+		const hit = recordMemHit({
+			repoRoot,
+			commonDir,
+			key,
+			claudeHome,
+			env: opts.env,
+			adapter: prov,
+			sessionId: rawSession,
+			kind: 'mem:use',
+			mode: 'enforce',
+			cardId: card.id,
+			shelfCardIds,
+			score: Number.isFinite(item.score) ? item.score : undefined,
+			bytes,
+			stage,
+			layer: typeof card._layer === 'string' ? card._layer : undefined,
+			reason: 'deliver',
+			turnId,
+			role,
+		});
+		if (!hit.ok && (hit.killed || hit.reason === 'lock_timeout' || hit.reason === 'LOCK_UNSAFE' || hit.reason === 'missing_canonical_sk' || hit.reason === 'invalid_adapter')) {
+			break;
+		}
+	}
 	return {
 		ok: true,
 		fault: false,
@@ -566,5 +638,399 @@ export function handleMemoryHook(event = {}, opts = {}) {
 		receipt,
 		reason: 'delivered',
 		rollbackLatchPath: ROLLBACK_LATCH_PATH,
+		...metaExtra,
 	};
+}
+
+function sleepBrief(ms) {
+	if (ms > 0) Atomics.wait(SLEEP_ARR, 0, 0, ms);
+}
+
+function isPidAlive(pid) {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (e) {
+		return Boolean(e && e.code === 'EPERM');
+	}
+}
+
+function loadLocalScrubPatterns(memDir, repoRoot, absCommon) {
+	const candidates = [
+		{ file: path.join(memDir, 'scrub.local.json'), stopAt: absCommon },
+	];
+	if (repoRoot) {
+		candidates.push({ file: path.join(repoRoot, '.claude', 'scrub.local.json'), stopAt: repoRoot });
+		candidates.push({ file: path.join(repoRoot, 'scrub.local.json'), stopAt: repoRoot });
+	}
+	const seenFiles = new Set();
+	const collected = new Set();
+	for (const { file, stopAt } of candidates) {
+		const key = process.platform === 'win32' ? file.toLowerCase() : file;
+		if (seenFiles.has(key)) continue;
+		seenFiles.add(key);
+		if (hasSymlinkAncestor(file, stopAt)) {
+			return { ok: false, reason: 'SCRUB_CONFIG_FAULT', patterns: [] };
+		}
+		let st;
+		try {
+			st = fs.lstatSync(file);
+		} catch (e) {
+			if (e && e.code === 'ENOENT') continue;
+			return { ok: false, reason: 'SCRUB_CONFIG_FAULT', patterns: [] };
+		}
+		if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1 || st.size > SCRUB_LOCAL_MAX_BYTES) {
+			return { ok: false, reason: 'SCRUB_CONFIG_FAULT', patterns: [] };
+		}
+		let parsed;
+		try {
+			parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+		} catch {
+			return { ok: false, reason: 'SCRUB_CONFIG_FAULT', patterns: [] };
+		}
+		let list = null;
+		if (Array.isArray(parsed)) {
+			list = parsed;
+		} else if (isObject(parsed)) {
+			if (parsed.patterns !== undefined && !Array.isArray(parsed.patterns)) {
+				return { ok: false, reason: 'SCRUB_CONFIG_FAULT', patterns: [] };
+			}
+			if (parsed.words !== undefined && !Array.isArray(parsed.words)) {
+				return { ok: false, reason: 'SCRUB_CONFIG_FAULT', patterns: [] };
+			}
+			list = [...(parsed.patterns || []), ...(parsed.words || [])];
+		} else {
+			return { ok: false, reason: 'SCRUB_CONFIG_FAULT', patterns: [] };
+		}
+		for (const item of list) {
+			if (typeof item === 'string' && item.length >= 3 && item.length <= 128) {
+				collected.add(item);
+				if (collected.size >= 64) break;
+			}
+		}
+	}
+	return { ok: true, reason: null, patterns: [...collected] };
+}
+
+function scrubField(raw, localPatterns, maxLen = 64) {
+	let s = scrubText(cleanAscii(String(raw ?? ''), 4096));
+	for (const pat of localPatterns) {
+		if (s.includes(pat)) s = s.split(pat).join('[redacted]');
+	}
+	return cleanAscii(s, maxLen);
+}
+
+function resolveCanonicalSk(adapter, params) {
+	const env = isObject(params.env) ? params.env : process.env;
+	const caller = callerProvFromEnv(env);
+	if (caller) {
+		return deriveCanonicalSessionKey(caller.provider, caller.sessionId);
+	}
+	const rawSession = typeof params.sessionId === 'string'
+		? params.sessionId
+		: (typeof params.session_id === 'string' ? params.session_id : '');
+	if (rawSession.trim() !== '' && CANONICAL_FALLBACK_PROVIDERS.has(adapter)) {
+		return deriveCanonicalSessionKey(adapter, rawSession);
+	}
+	return null;
+}
+
+function tryAcquireMemLock(lockPath, boundMs, stopAt) {
+	if (hasSymlinkAncestor(lockPath, stopAt)) {
+		return { acquired: false, reason: 'LOCK_UNSAFE' };
+	}
+	const cap = Math.min(MEM_EVENTS_LOCK_BOUND_MS, Math.max(1, Number(boundMs) || MEM_EVENTS_LOCK_BOUND_MS));
+	const startMs = Date.now();
+	const deadline = startMs + cap;
+	const token = crypto.randomBytes(8).toString('hex');
+	const payload = JSON.stringify({ pid: process.pid, token, at: startMs });
+	for (;;) {
+		try {
+			fs.writeFileSync(lockPath, payload, { flag: 'wx', mode: 0o600 });
+			return { acquired: true, token };
+		} catch (e) {
+			if (!e || (e.code !== 'EEXIST' && !RETRY_IO.has(e.code))) {
+				return { acquired: false, reason: 'IO_FAULT' };
+			}
+			// N2: inspect lock target; reject non-file/symlink/hardlink immediately (LOCK_UNSAFE)
+			// and atomically reclaim dead-PID or expired stale locks via unique rename with identity verify.
+			try {
+				const st = fs.lstatSync(lockPath, { bigint: true });
+				if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1n) {
+					return { acquired: false, reason: 'LOCK_UNSAFE' };
+				}
+				const staleIno = st.ino;
+				const mtimeMs = Number(st.mtimeMs);
+				let stale = Date.now() - mtimeMs > MEM_LOCK_STALE_MS;
+				let staleToken = null;
+				if (!stale) {
+					try {
+						const info = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+						if (info && typeof info.token === 'string') staleToken = info.token;
+						if (info && Number.isInteger(info.pid) && !isPidAlive(info.pid)) stale = true;
+						else if (info && Number.isFinite(info.at) && Date.now() - info.at > MEM_LOCK_STALE_MS) stale = true;
+					} catch {
+						if (Date.now() - mtimeMs > 50) stale = true;
+					}
+				} else {
+					try {
+						const info = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+						if (info && typeof info.token === 'string') staleToken = info.token;
+					} catch { /* corrupt stale lock */ }
+				}
+				if (stale) {
+					const reclaimPath = `${lockPath}.reclaim.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+					try {
+						fs.renameSync(lockPath, reclaimPath);
+						let identityMatch = true;
+						try {
+							const rst = fs.lstatSync(reclaimPath, { bigint: true });
+							if (rst.ino !== staleIno) identityMatch = false;
+							if (identityMatch && staleToken !== null) {
+								const rInfo = JSON.parse(fs.readFileSync(reclaimPath, 'utf8'));
+								if (!rInfo || rInfo.token !== staleToken) identityMatch = false;
+							}
+						} catch {
+							if (staleToken !== null) identityMatch = false;
+						}
+						if (!identityMatch) {
+							try { fs.renameSync(reclaimPath, lockPath); } catch { /* contender already replaced */ }
+						} else {
+							try { fs.rmSync(reclaimPath, { force: true }); } catch { /* best effort */ }
+							continue;
+						}
+					} catch {
+						// Another contender reclaimed or removed it first.
+					}
+				}
+			} catch (stErr) {
+				if (stErr && stErr.code === 'ENOENT') continue;
+				return { acquired: false, reason: 'LOCK_UNSAFE' };
+			}
+			const rem = deadline - Date.now();
+			const sleepCap = cap >= MEM_EVENTS_LOCK_BOUND_MS - 16 ? 16 : 0;
+			if (rem <= sleepCap) {
+				return { acquired: false, reason: 'lock_timeout' };
+			}
+			sleepBrief(Math.min(10, rem - sleepCap));
+		}
+	}
+}
+
+function releaseMemLock(lockPath, token) {
+	try {
+		const st = fs.lstatSync(lockPath);
+		if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) return;
+		const info = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+		if (info && info.token === token) fs.rmSync(lockPath, { force: true });
+	} catch {
+		// Best effort release.
+	}
+}
+
+function rotateRingWithDevInoCheck(activePath, rotPath, maxBytes, addBytes, stopAt) {
+	if (hasSymlinkAncestor(activePath, stopAt)) {
+		throw new MemorySecurityError(`symlink rejected: ${activePath}`, 'SYMLINK_REJECTED');
+	}
+	if (!fs.existsSync(activePath)) return { rotated: false, swappedOk: null };
+	const st = fs.lstatSync(activePath, { bigint: true });
+	if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1n) {
+		throw new MemorySecurityError(`unsafe mem-events file: ${activePath}`, 'UNSAFE_FILE');
+	}
+	if (Number(st.size) + addBytes <= maxBytes) return { rotated: false, swappedOk: null };
+	const origDev = st.dev;
+	const origIno = st.ino;
+	if (hasSymlinkAncestor(rotPath, stopAt)) {
+		throw new MemorySecurityError(`symlink rejected: ${rotPath}`, 'SYMLINK_REJECTED');
+	}
+	const prevRot = fs.lstatSync(rotPath, { throwIfNoEntry: false });
+	if (prevRot && (prevRot.isSymbolicLink() || !prevRot.isFile() || prevRot.nlink !== 1)) {
+		throw new MemorySecurityError(`unsafe rotated mem-events file: ${rotPath}`, 'UNSAFE_FILE');
+	}
+	for (let i = 0; i < 6; i += 1) {
+		try {
+			if (fs.existsSync(rotPath)) fs.rmSync(rotPath, { force: true });
+			fs.renameSync(activePath, rotPath);
+			break;
+		} catch (e) {
+			if (!e || !RETRY_IO.has(e.code) || i === 5) throw e;
+			sleepBrief(10 * (i + 1));
+		}
+	}
+	// N3 Windows dev/ino swap verification: rotated file must hold the original active file's dev/ino.
+	const rotSt = fs.lstatSync(rotPath, { bigint: true });
+	const swappedOk = rotSt.dev === origDev && rotSt.ino === origIno && rotSt.nlink === 1n && !rotSt.isSymbolicLink();
+	return { rotated: true, swappedOk };
+}
+
+function appendLineVerified(activePath, line, maxBytes, stopAt) {
+	assertSafeRegularFile(activePath, { maxBytes, stopAt });
+	const preSt = fs.lstatSync(activePath, { bigint: true, throwIfNoEntry: false });
+	let fd;
+	try {
+		fd = fs.openSync(activePath, OPEN_APPEND_FLAGS, 0o600);
+		const fst = fs.fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n) {
+			return { ok: false, reason: 'UNSAFE_FILE' };
+		}
+		const postSt = fs.lstatSync(activePath, { bigint: true, throwIfNoEntry: false });
+		if (!postSt || postSt.isSymbolicLink() || postSt.nlink !== 1n || postSt.dev !== fst.dev || postSt.ino !== fst.ino) {
+			return { ok: false, reason: 'SWAP_DETECTED' };
+		}
+		if (preSt && (fst.dev !== preSt.dev || fst.ino !== preSt.ino)) {
+			return { ok: false, reason: 'SWAP_DETECTED' };
+		}
+		fs.writeSync(fd, line, null, 'utf8');
+		return { ok: true, reason: null };
+	} finally {
+		if (fd !== undefined) {
+			try { fs.closeSync(fd); } catch { /* ignore close error */ }
+		}
+	}
+}
+
+/**
+ * Intake #208 + #230 (v2.6.2 U7): Non-blocking memory hit/event recorder.
+ * Always checks kill switch first (exitCode=2 fail-closed on tamper/delete/unsigned-with-key),
+ * derives canonical 16-hex sk via callerProvFromEnv() + deriveCanonicalSessionKey() (never worktree
+ * computeSessionKey), enforces ALLOWED_ADAPTERS, shelf cardId pin, ^k\d+$ kid, scrubText + scrub.local.json,
+ * <=200ms bounded lock + atomic stale reclaim (N2), and 256 KiB x 2 ring with dev/ino swap verification (N3).
+ * Operational faults never throw or block hooks (returns hookFault:false, dropped:true).
+ */
+export function recordMemHit(params = {}) {
+	const t0 = Date.now();
+	// Kill switch ALWAYS runs first with zero arguments (tamper/delete/unsigned throws exitCode=2).
+	const procKilled = isMemoryKilled();
+	const p = isObject(params) ? params : {};
+	const resolved = p.commonDir && p.repoRoot
+		? { repoRoot: path.resolve(String(p.repoRoot)), commonDir: path.resolve(String(p.commonDir)) }
+		: findProject(p.cwd || process.cwd());
+	const { repoRoot, commonDir } = resolved;
+	const claudeHome = typeof p.claudeHome === 'string' && p.claudeHome !== '' ? p.claudeHome : null;
+	const killed = procKilled
+		|| (path.resolve(repoRoot) !== path.resolve(process.cwd()) && isMemoryKilled({ repoRoot }))
+		|| (claudeHome !== null && isMemoryKilled({ repoRoot, claudeHome }));
+	if (killed) {
+		return { ok: false, dropped: true, hookFault: false, killed: true, reason: 'killed', elapsedMs: Date.now() - t0 };
+	}
+	try {
+		if (!commonDir) {
+			return { ok: false, dropped: true, hookFault: false, reason: 'missing_common_dir', elapsedMs: Date.now() - t0 };
+		}
+		const adapter = String(p.adapter || p.provider || 'generic').trim().toLowerCase();
+		if (PROHIBITED_KEYS.has(adapter) || !ALLOWED_ADAPTERS.includes(adapter)) {
+			return { ok: false, dropped: true, hookFault: false, reason: 'invalid_adapter', elapsedMs: Date.now() - t0 };
+		}
+		const kid = p.kid === undefined || p.kid === null ? 'k1' : String(p.kid);
+		if (!KID_RE.test(kid)) {
+			return { ok: false, dropped: true, hookFault: false, reason: 'invalid_kid', elapsedMs: Date.now() - t0 };
+		}
+		const kind = String(p.kind || 'mem:check');
+		if (!MEMORY_OUTCOME_KINDS.includes(kind)) {
+			return { ok: false, dropped: true, hookFault: false, reason: 'invalid_kind', elapsedMs: Date.now() - t0 };
+		}
+		if (p.mode !== undefined && !KNOWN_MODES.includes(p.mode)) {
+			return { ok: false, dropped: true, hookFault: false, reason: 'invalid_mode', elapsedMs: Date.now() - t0 };
+		}
+		const mode = p.mode !== undefined ? p.mode : 'shadow';
+		const canonicalSk = resolveCanonicalSk(adapter, p);
+		if (!canonicalSk) {
+			return { ok: false, dropped: true, hookFault: false, reason: 'missing_canonical_sk', elapsedMs: Date.now() - t0 };
+		}
+
+		const absCommon = path.resolve(commonDir);
+		const memDir = path.join(absCommon, 'kit-memory');
+		if (hasSymlinkAncestor(memDir, absCommon)) {
+			return { ok: false, dropped: true, hookFault: false, reason: 'SYMLINK_REJECTED', elapsedMs: Date.now() - t0 };
+		}
+		fs.mkdirSync(memDir, { recursive: true });
+		const scrubCfg = loadLocalScrubPatterns(memDir, repoRoot, absCommon);
+		if (!scrubCfg.ok) {
+			return { ok: false, dropped: true, hookFault: false, reason: scrubCfg.reason, elapsedMs: Date.now() - t0 };
+		}
+		const localPatterns = scrubCfg.patterns;
+		const key = p.key !== undefined ? p.key : loadSigningKey(repoRoot, absCommon, claudeHome);
+		if (!key) {
+			return { ok: false, dropped: true, hookFault: false, reason: 'NULL_KEY', elapsedMs: Date.now() - t0 };
+		}
+
+		const row = {
+			at: p.at && !Number.isNaN(Date.parse(p.at)) ? String(p.at) : new Date().toISOString(),
+			kind,
+			sk: canonicalSk,
+			sessionId: canonicalSk,
+			adapter,
+			mode,
+			verified: true,
+		};
+		if (p.cardId !== undefined && p.cardId !== null && String(p.cardId).trim() !== '') {
+			const cid = cleanAscii(p.cardId, 64);
+			if (!cid || PROHIBITED_KEYS.has(cid)) {
+				return { ok: false, dropped: true, hookFault: false, reason: 'invalid_card_id', elapsedMs: Date.now() - t0 };
+			}
+			let allowedIds = Array.isArray(p.shelfCardIds) ? p.shelfCardIds : null;
+			if (allowedIds === null) {
+				const shelf = loadShelf({ repoRoot, commonDir: absCommon, key });
+				allowedIds = shelf.cards.map((c) => c.id);
+			}
+			if (!allowedIds.includes(cid)) {
+				return { ok: false, dropped: true, hookFault: false, reason: 'unknown_card_id', elapsedMs: Date.now() - t0 };
+			}
+			row.cardId = cid;
+		}
+		if (p.score !== undefined && Number.isFinite(Number(p.score)) && Number(p.score) >= 0) row.score = Number(p.score);
+		if (p.bytes !== undefined && Number.isFinite(Number(p.bytes)) && Number(p.bytes) >= 0) row.bytes = Number(p.bytes);
+		if (p.stage !== undefined) row.stage = scrubField(p.stage, localPatterns, 32);
+		if (p.reason !== undefined) row.reason = scrubField(p.reason, localPatterns, 64);
+		if (p.turnId !== undefined) row.turnId = scrubField(p.turnId, localPatterns, 64);
+		if (p.role !== undefined) row.role = scrubField(p.role, localPatterns, 32);
+		if (p.layer !== undefined) row.layer = scrubField(p.layer, localPatterns, 32);
+
+		const stamped = signMemoryRow(row, key, kid);
+		const verdict = validateMemoryOutcomeRow(stamped);
+		if (!verdict.ok) {
+			return { ok: false, dropped: true, hookFault: false, reason: 'contract_refused', errors: verdict.errors, elapsedMs: Date.now() - t0 };
+		}
+		const line = `${JSON.stringify(stamped)}\n`;
+		const lineBytes = Buffer.byteLength(line, 'utf8');
+		const lockPath = path.join(memDir, MEM_EVENTS_LOCK);
+		const lockT0 = Date.now();
+		const acq = tryAcquireMemLock(lockPath, p.lockBoundMs, absCommon);
+		const lockElapsedMs = Date.now() - lockT0;
+		if (!acq.acquired) {
+			return { ok: false, dropped: true, hookFault: false, reason: acq.reason || 'lock_timeout', lockElapsedMs, elapsedMs: Date.now() - t0 };
+		}
+		try {
+			const activePath = path.join(memDir, MEM_EVENTS_FILE);
+			const rotPath = path.join(memDir, MEM_EVENTS_ROT_FILE);
+			const maxBytes = Number.isInteger(p.maxBytes) && p.maxBytes > 0 ? Math.min(p.maxBytes, MEM_EVENTS_MAX_BYTES) : MEM_EVENTS_MAX_BYTES;
+			const rot = rotateRingWithDevInoCheck(activePath, rotPath, maxBytes, lineBytes, absCommon);
+			if (rot.rotated && !rot.swappedOk) {
+				return { ok: false, dropped: true, hookFault: false, reason: 'SWAP_DETECTED', rotated: true, swappedOk: false, elapsedMs: Date.now() - t0 };
+			}
+			const wr = appendLineVerified(activePath, line, maxBytes, absCommon);
+			if (!wr.ok) {
+				return { ok: false, dropped: true, hookFault: false, reason: wr.reason, rotated: rot.rotated, swappedOk: rot.swappedOk, elapsedMs: Date.now() - t0 };
+			}
+			return {
+				ok: true,
+				dropped: false,
+				hookFault: false,
+				path: activePath,
+				row: stamped,
+				bytes: lineBytes,
+				rotated: rot.rotated,
+				swappedOk: rot.rotated ? rot.swappedOk : null,
+				elapsedMs: Date.now() - t0,
+			};
+		} finally {
+			releaseMemLock(lockPath, acq.token);
+		}
+	} catch (err) {
+		if (err instanceof MemorySecurityError) {
+			return { ok: false, dropped: true, hookFault: false, reason: err.code || 'UNSAFE_FILE', elapsedMs: Date.now() - t0 };
+		}
+		return { ok: false, dropped: true, hookFault: false, reason: 'IO_FAULT', elapsedMs: Date.now() - t0 };
+	}
 }

@@ -114,6 +114,8 @@ snag_gate="$(dirname "$0")/../.claude/snag-gate.cjs"
 [ -f "$snag_gate" ] || snag_gate="$(dirname "$0")/../project/.claude/snag-gate.cjs"
 event_log="$(dirname "$0")/../user/kit-tools/event-log.mjs"
 [ -f "$event_log" ] || event_log="$(dirname "$0")/../../user/kit-tools/event-log.mjs"
+[ -f "$event_log" ] || [ -z "$KIT_HOOK_PROJECT" ] || event_log="$KIT_HOOK_PROJECT/user/kit-tools/event-log.mjs"
+[ -f "$event_log" ] || event_log="$(dirname "$0")/../../../../../kit-tools/event-log.mjs"
 wt_top=$(git rev-parse --show-toplevel 2>/dev/null) || wt_top="$PWD"
 snag_common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || snag_common=""
 snag_stage="push-gate"
@@ -131,7 +133,7 @@ on_hook_exit() {
   if [ -f "$event_log" ] && [ -n "$snag_common" ] && [ -z "$CI$GITHUB_ACTIONS$NODE_TEST_CONTEXT" ] && [ "$KIT_NO_DASHBOARD" != "1" ]; then
     ev_detail="pass"
     [ "$rc" -ne 0 ] && ev_detail="fail:$snag_stage"
-    node --input-type=module -e 'import { pathToFileURL } from "node:url"; import { spawnSync } from "node:child_process"; const [el, c, wt, detail] = process.argv.slice(1); const b = spawnSync("git", ["-C", wt, "symbolic-ref", "--short", "HEAD"], { encoding: "utf8" }); const raw = b.status === 0 ? b.stdout.trim() : "build"; const buildKey = raw.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/\.{2,}/g, ".").replace(/^-+/, "").slice(0, 64).replace(/-+$/, "") || "build"; const h = spawnSync("git", ["-C", wt, "rev-parse", "--verify", "--quiet", "HEAD"], { encoding: "utf8" }); const head = h.status === 0 && /^[0-9a-f]{40}$/i.test(h.stdout.trim()) ? h.stdout.trim() : undefined; const { appendEventBestEffort } = await import(pathToFileURL(el).href); appendEventBestEffort(c, { kind: "build-stage", buildKey, stage: "pre-push", src: "pre-push", ...(head ? { head } : {}), detail });' "$event_log" "$snag_common" "$wt_top" "$ev_detail" 2>/dev/null || true
+    node --input-type=module -e 'import { pathToFileURL } from "node:url"; import { spawnSync } from "node:child_process"; const [el, c, wt, detail, refsText] = process.argv.slice(1); const refLines = (refsText || "").split(/\r?\n/).map((l) => l.trim().split(/\s+/)).filter((p) => p.length >= 3); const tagLine = refLines.find(([, lsha, rref]) => rref.startsWith("refs/tags/") && lsha && !/^0+$/.test(lsha)); const b = tagLine ? null : spawnSync("git", ["-C", wt, "symbolic-ref", "--short", "HEAD"], { encoding: "utf8" }); const raw = tagLine ? tagLine[2].slice(10) : (b && b.status === 0 ? b.stdout.trim() : "build"); const stage = tagLine ? "tag" : "pre-push"; const buildKey = raw.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/\.{2,}/g, ".").replace(/^-+/, "").slice(0, 64).replace(/-+$/, "") || "build"; const h = spawnSync("git", ["-C", wt, "rev-parse", "--verify", "--quiet", "HEAD"], { encoding: "utf8" }); const head = h.status === 0 && /^[0-9a-f]{40}$/i.test(h.stdout.trim()) ? h.stdout.trim() : undefined; const { appendEventBestEffort } = await import(pathToFileURL(el).href); appendEventBestEffort(c, { kind: "build-stage", buildKey, stage, src: "pre-push", ...(head ? { head } : {}), detail });' "$event_log" "$snag_common" "$wt_top" "$ev_detail" "$refs" 2>/dev/null || true
   fi
   exit "$rc"
 }
@@ -372,6 +374,66 @@ else
       echo "Push blocked: the CI push guard (project/.claude/ci-push-guard.mjs) is missing; reinstall the kit." >&2
       exit 1 ;;
   esac
+fi
+# #232-D (R4): git-layer 7-stage autonomous fix state gate with live ls-remote origin/main resolution,
+# scoped strictly to armed autonomous-fix runs and honoring verified owner-approved ($owned/KIT_PUSH_APPROVED) & $grant_ids pushes.
+snag_stage="state-gate"
+sg_git_dir=$(git rev-parse --git-dir 2>/dev/null) || sg_git_dir="$common"
+sg_armed=0
+if [ -e "$common/kit-state-gate" ] || [ -L "$common/kit-state-gate" ] || [ -e "$sg_git_dir/kit-state-gate" ] || [ -L "$sg_git_dir/kit-state-gate" ] || [ -e "$common/kit-state-gate.armed" ] || [ -L "$common/kit-state-gate.armed" ] || [ -e "$sg_git_dir/kit-state-gate.armed" ] || [ -L "$sg_git_dir/kit-state-gate.armed" ]; then
+  sg_armed=1
+elif [ -n "${KIT_AUTONOMOUS_FIX:-}" ] && [ "${KIT_AUTONOMOUS_FIX:-}" != "0" ]; then
+  sg_armed=1
+elif [ -n "${KIT_STATE_GATE_ARMED:-}" ] && [ "${KIT_STATE_GATE_ARMED:-}" != "0" ]; then
+  sg_armed=1
+fi
+if [ "$sg_armed" = 1 ] && [ "$owner_terminal" != 1 ] && [ "$owned" != 1 ] && [ -z "$grant_ids" ] && { [ "$KIT_PUSH_APPROVED" = "1" ] || [ "$KIT_OWNER_PUSH" = "1" ]; }; then
+  sg_owned=1
+  if [ "$KIT_OWNER_PUSH" = "1" ]; then
+    ! any_set $tool_names && [ -n "$CLAUDE_CODE_SESSION_ID" ] && [ -f "$yes" ] || sg_owned=0
+  else
+    [ "$KIT_PUSH_APPROVED" = "1" ] && [ -n "$CLAUDE_CODE_SESSION_ID" ] && [ -f "$yes" ] || sg_owned=0
+  fi
+  while read -r lref lsha rref rsha; do
+    [ -n "$rref" ] || continue
+    [ "$sg_owned" = 1 ] || break
+    kind=""
+    case "$lsha" in *[!0]*) ;; *) kind=delete ;; esac
+    case "$rsha" in *[!0]*)
+      [ -z "$kind" ] && ! git merge-base --is-ancestor "$rsha" "$lsha" 2>/dev/null && kind=force ;;
+    esac
+    node "$yes" --push "$rref" "$kind" "$common" "$1" 10 || sg_owned=0
+  done <<EOF
+$refs
+EOF
+  if [ "$sg_owned" = 1 ]; then
+    owned=1
+  else
+    echo "Push blocked: KIT_PUSH_APPROVED is set during an armed autonomous-fix run, but this session holds no fresh pop-up yes from the owner." >&2
+    exit 1
+  fi
+fi
+if [ "$sg_armed" = 1 ] && [ "$owner_terminal" != 1 ] && [ "$owned" != 1 ] && [ -z "$grant_ids" ]; then
+  sg_up=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)
+  state_gate=""
+  sg_installed=0
+  case "$sg_up" in
+    */kit-guard/*/run/*) [ -f "$sg_up/../../../../kit-tools/state-gate.mjs" ] && state_gate="$sg_up/../../../../kit-tools/state-gate.mjs" && sg_installed=1 ;;
+  esac
+  if [ -z "$state_gate" ] && [ -f "$sg_up/.claude/owner-yes.cjs" ]; then
+    sg_lock_home=$(node -e 'const fs=require("node:fs"),os=require("node:os"),path=require("node:path");try{const s=fs.readFileSync(process.argv[1],"utf8");const m=s.match(/const INSTALLED_HOME = "([^"]*)";/);const h=m&&m[1]&&!m[1].startsWith("{"+"{")?m[1]:path.join(os.userInfo().homedir,".claude");if(h)process.stdout.write(h);}catch{}' "$sg_up/.claude/owner-yes.cjs" 2>/dev/null) || sg_lock_home=""
+    [ -n "$sg_lock_home" ] && [ -f "$sg_lock_home/kit-tools/state-gate.mjs" ] && state_gate="$sg_lock_home/kit-tools/state-gate.mjs" && sg_installed=1
+  fi
+  [ -n "$state_gate" ] || state_gate="$(dirname "$0")/../user/kit-tools/state-gate.mjs"
+  if [ ! -f "$state_gate" ]; then
+    echo "Push blocked: the autonomous fix state gate (user/kit-tools/state-gate.mjs) is missing; reinstall the kit." >&2
+    exit 1
+  fi
+  if [ "$sg_installed" != 1 ] && ! git diff --quiet -- "$state_gate" 2>/dev/null; then
+    echo "Push blocked: working-tree state-gate.mjs has uncommitted edits and no installed kit copy exists." >&2
+    exit 1
+  fi
+  printf '%s\n' "$refs" | node "$state_gate" --pre-push "$1" "$2" || exit 1
 fi
 # The tree checked is the one being pushed, with a base to measure from. A push that only deletes sends no tree to check.
 parity_base=""

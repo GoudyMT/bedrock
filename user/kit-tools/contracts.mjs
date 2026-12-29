@@ -11,10 +11,17 @@ import { MODEL_CATALOG, canonicalModelId, modelFamilyOf as catalogFamilyOf, rank
 import { canonJson, isLinkPath, sameRepo } from './tool-helpers.cjs';
 import { hasSymlinkAncestor } from './safe-read.mjs';
 
+export const EVENT_SCHEMA_VERSION = 1;
 export const EVENT_MAX_BYTES = 512;
 export const BUILD_STAGE_MAX_BYTES = 400;
+export const STAGE_GRADE_MAX_BYTES = 400;
+export const STAGE_GRADE_STAGES = Object.freeze(['Build', 'Sweep', 'CI', 'Release']);
+export const STAGE_GRADE_STATES = Object.freeze(['start', 'complete']);
+export const STAGE_GRADE_VALUES = Object.freeze(['A+', 'A', 'A-', 'B+', 'B', 'B-', 'C+', 'C', 'C-', 'D+', 'D', 'F']);
+export const STAGE_GRADE_SPLIT_TARGETS = Object.freeze(['80/20', '85/15', '90/10']);
+export const STAGE_GRADE_KEYS = Object.freeze(['v', 'schemaVersion', 'kind', 'stream', 'at', 'buildKey', 'stage', 'state', 'grade', 'score', 'durMin', 'files', 'units', 'pushes', 'splitTarget', 'head']);
 export const MSG_MAX = 160;
-export const EVENT_KINDS = Object.freeze(['hook', 'spawn', 'handback', 'lease', 'ctx-knee', 'contract', 'static', 'verify', 'round', 'ask', 'drift', 'gate', 'calib', 'phase-handoff', 'phase-ack', 'auto-compact-airbag', 'plan-lock', 'fence-expand', 'unit-close', 'build-stage']);
+export const EVENT_KINDS = Object.freeze(['hook', 'spawn', 'handback', 'lease', 'ctx-knee', 'contract', 'static', 'verify', 'round', 'ask', 'drift', 'gate', 'calib', 'phase-handoff', 'phase-ack', 'auto-compact-airbag', 'plan-lock', 'fence-expand', 'unit-close', 'build-stage', 'stage-grade']);
 export const AUTH_SOURCES = Object.freeze(['sub', 'oauth-tok', 'api', 'auth-tok', 'helper', 'wif', 'cloud', 'mixed']);
 export const PROOF_ALG = 'hmac-sha256';
 
@@ -22,9 +29,12 @@ const SHA40 = /^[0-9a-f]{40}$/;
 const SHA64 = /^[0-9a-f]{64}$/;
 const HMAC64 = /^[0-9a-f]{64}$/;
 const PRINTABLE = /^[\x20-\x7e]*$/;
-const BUILD_STAGE_KEYS = Object.freeze(['at', 'kind', 'buildKey', 'build', 'stage', 'detail', 'src', 'head', 'msg']);
+const EVENT_STREAM_SLUG = /^[a-z][a-z0-9_-]{0,31}$/;
+const BUILD_STAGE_KEYS = Object.freeze(['at', 'kind', 'schemaVersion', 'stream', 'buildKey', 'build', 'stage', 'detail', 'src', 'head', 'msg']);
 const BUILD_STAGE_SRC = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 const BUILD_STAGE_HEAD = /^[0-9a-f]{7,40}$/i;
+const STAGE_GRADE_BUILD_KEY = /^[A-Za-z0-9._-]{1,64}$/;
+const FORBIDDEN_BUILD_KEYS = new Set(['.', '..', '__proto__', 'constructor', 'prototype']);
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const result = (errors) => ({ ok: errors.length === 0, errors });
 const isoOk = (v) => typeof v === 'string' && v !== '' && !Number.isNaN(Date.parse(v));
@@ -70,6 +80,8 @@ export function validateEvent(row) {
 	const errors = [];
 	if (!EVENT_KINDS.includes(row.kind)) errors.push(`kind ${JSON.stringify(row.kind)} is not one of the ${EVENT_KINDS.length} event kinds`);
 	if (!isoOk(row.at)) errors.push('at is not an ISO time');
+	if (row.schemaVersion !== undefined && row.schemaVersion !== EVENT_SCHEMA_VERSION) errors.push(`schemaVersion must be ${EVENT_SCHEMA_VERSION}`);
+	if (row.stream !== undefined && (typeof row.stream !== 'string' || !EVENT_STREAM_SLUG.test(row.stream))) errors.push('stream is not a valid stream slug');
 	if (row.msg !== undefined && (typeof row.msg !== 'string' || row.msg.length > MSG_MAX)) errors.push(`msg is longer than ${MSG_MAX} characters`);
 	if (hasLineBreak(row)) errors.push('a field holds a newline');
 	const line = JSON.stringify(row);
@@ -86,9 +98,53 @@ export function validateEvent(row) {
 		if (row.head !== undefined && (typeof row.head !== 'string' || !BUILD_STAGE_HEAD.test(row.head))) errors.push('head is not 7 to 40 hex');
 		if (!PRINTABLE.test(line)) errors.push('the build-stage row holds non-ASCII text');
 		if (Buffer.byteLength(line) > BUILD_STAGE_MAX_BYTES) errors.push(`the build-stage row is over ${BUILD_STAGE_MAX_BYTES} bytes`);
+	} else if (row.kind === 'stage-grade') {
+		errors.push(...validateStageGradeEvent(row).errors);
 	} else if (Buffer.byteLength(line) > EVENT_MAX_BYTES) {
 		errors.push(`the row is over ${EVENT_MAX_BYTES} bytes`);
 	}
+	return result(errors);
+}
+
+/**
+ * Intake #228 Part 1 (v2.6.2): fail-closed validator for stage-grade rows (<= 400 B ASCII JSONL, zero free-text fields).
+ * Forward-compatible with v2.6.1 U2: accepts optional schemaVersion:1 and optional stream:'scorecard'.
+ */
+export function validateStageGradeEvent(row) {
+	if (!isObject(row)) return result(['the stage-grade event is not an object']);
+	const errors = [];
+	for (const k of Object.keys(row)) {
+		if (!STAGE_GRADE_KEYS.includes(k)) errors.push(`key ${k} is not a stage-grade field`);
+	}
+	if (row.v !== undefined && row.v !== 1) errors.push('v must be 1');
+	if (row.schemaVersion !== undefined && row.schemaVersion !== 1) errors.push('schemaVersion must be 1');
+	if (row.v === undefined && row.schemaVersion === undefined) errors.push('v or schemaVersion must be 1');
+	if (row.kind !== 'stage-grade') errors.push('kind must be stage-grade');
+	if (row.stream !== undefined && row.stream !== 'scorecard') errors.push('stream must be scorecard');
+	if (!isoOk(row.at)) errors.push('at is not an ISO time');
+	if (typeof row.buildKey !== 'string' || !STAGE_GRADE_BUILD_KEY.test(row.buildKey) || row.buildKey.includes('..') || row.buildKey.startsWith('-') || FORBIDDEN_BUILD_KEYS.has(row.buildKey)) {
+		errors.push('buildKey is not a safe 1..64 char key');
+	}
+	if (!STAGE_GRADE_STAGES.includes(row.stage)) errors.push('stage must be Build, Sweep, CI, or Release');
+	const state = row.state === undefined ? 'complete' : row.state;
+	if (!STAGE_GRADE_STATES.includes(state)) errors.push('state must be start or complete');
+	if (state === 'start') {
+		if (row.grade !== undefined && row.grade !== null && !STAGE_GRADE_VALUES.includes(row.grade)) errors.push('grade must be null or A+..F for start state');
+		if (row.score !== undefined && row.score !== null && (!Number.isInteger(row.score) || row.score < 0 || row.score > 100)) errors.push('score must be null or integer 0..100 for start state');
+	} else {
+		if (!STAGE_GRADE_VALUES.includes(row.grade)) errors.push('grade must be A+..F');
+		if (!Number.isInteger(row.score) || row.score < 0 || row.score > 100) errors.push('score must be an integer 0..100');
+	}
+	if (typeof row.durMin !== 'number' || !Number.isFinite(row.durMin) || row.durMin < 0 || row.durMin > 100000) errors.push('durMin must be a finite number in [0, 100000]');
+	if (!Number.isInteger(row.files) || row.files < 0) errors.push('files must be a non-negative integer');
+	if (!Number.isInteger(row.units) || row.units < 0) errors.push('units must be a non-negative integer');
+	if (!Number.isInteger(row.pushes) || row.pushes < 0) errors.push('pushes must be a non-negative integer');
+	if (!STAGE_GRADE_SPLIT_TARGETS.includes(row.splitTarget)) errors.push('splitTarget must be 80/20, 85/15, or 90/10');
+	if (row.head !== undefined && (typeof row.head !== 'string' || !BUILD_STAGE_HEAD.test(row.head))) errors.push('head is not 7 to 40 hex');
+	if (hasLineBreak(row)) errors.push('a field holds a newline');
+	const line = JSON.stringify(row);
+	if (!PRINTABLE.test(line)) errors.push('the stage-grade row holds non-ASCII text');
+	if (Buffer.byteLength(line) > STAGE_GRADE_MAX_BYTES) errors.push(`the stage-grade row is over ${STAGE_GRADE_MAX_BYTES} bytes`);
 	return result(errors);
 }
 
@@ -677,9 +733,36 @@ export function readRedRunKey(dirs, opts = {}) {
 	return null;
 }
 
-// #21 HMAC+kid shim for memory cards, indexes, and outcome rows.
+// #21 HMAC+kid shim for memory cards, indexes, and outcome rows (#208 verbs + #230 canonical session keys).
 export const MEMORY_OUTCOME_MAX_BYTES = 512;
-export const MEMORY_OUTCOME_KINDS = Object.freeze(['mem:hit', 'mem:miss', 'mem:inject', 'mem:ack', 'mem:outcome']);
+export const MEMORY_EVENT_VERBS = Object.freeze(['mem:check', 'mem:pull', 'mem:use', 'mem:update', 'mem:dream_start', 'mem:dream_done', 'mem:miss', 'mem:abstain']);
+export const MEMORY_OUTCOME_KINDS = Object.freeze(['mem:hit', 'mem:miss', 'mem:inject', 'mem:ack', 'mem:outcome', 'mem:check', 'mem:pull', 'mem:use', 'mem:update', 'mem:dream_start', 'mem:dream_done', 'mem:abstain']);
+const PROVIDER_RE = /^[a-z][a-z0-9-]{1,23}$/;
+const PROVIDER_ALIASES = Object.freeze({ agy: 'antigravity' });
+const PROHIBITED_PROVIDER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MEMORY_OUTCOME_MODES = Object.freeze(['off', 'shadow', 'enforce']);
+
+/**
+ * Normalize provider aliases (e.g. 'agy' -> 'antigravity') so hook adapters and episode/card writers
+ * agree on one canonical provider name (#230).
+ */
+export function normalizeProvider(prov) {
+	if (typeof prov !== 'string') return null;
+	const trimmed = prov.trim().toLowerCase();
+	if (!trimmed) return null;
+	const mapped = Object.hasOwn(PROVIDER_ALIASES, trimmed) ? PROVIDER_ALIASES[trimmed] : trimmed;
+	return PROVIDER_RE.test(mapped) && !PROHIBITED_PROVIDER_KEYS.has(mapped) ? mapped : null;
+}
+
+/**
+ * Single shared canonical 16-hex session key helper (#192/#230):
+ * normalizes provider aliases ('agy' -> 'antigravity') and computes sha256("${provider}|${rawSession}")[:16].
+ */
+export function deriveCanonicalSessionKey(provider, rawSession) {
+	const normProv = normalizeProvider(provider);
+	if (!normProv || typeof rawSession !== 'string' || rawSession.trim() === '') return null;
+	return crypto.createHash('sha256').update(`${normProv}|${rawSession.trim()}`, 'utf8').digest('hex').slice(0, 16);
+}
 
 export function signMemoryRow(row, key, kid = 'k1') {
 	if (!isObject(row)) throw new TypeError('memory row must be an object');
@@ -715,7 +798,21 @@ export function validateMemoryOutcomeRow(row) {
 	const errors = [];
 	if (!isoOk(row.at)) errors.push('at is not an ISO time');
 	if (!MEMORY_OUTCOME_KINDS.includes(row.kind)) errors.push(`kind ${JSON.stringify(row.kind)} is not a memory outcome kind`);
-	if (typeof row.sessionId !== 'string' || row.sessionId.trim() === '') errors.push('sessionId is not a non-empty string');
+	if (row.sk === undefined) {
+		if (typeof row.sessionId !== 'string' || row.sessionId.trim() === '') errors.push('sessionId is not a non-empty string');
+	} else {
+		if (typeof row.sk !== 'string' || !/^[0-9a-f]{16}$/.test(row.sk)) errors.push('sk is not a 16-hex session key');
+		if (row.sessionId !== undefined && (typeof row.sessionId !== 'string' || row.sessionId.trim() === '')) errors.push('sessionId is not a non-empty string');
+	}
+	if (row.verified !== undefined && typeof row.verified !== 'boolean') errors.push('verified is not a boolean');
+	if (row.adapter !== undefined && (typeof row.adapter !== 'string' || !PROVIDER_RE.test(row.adapter) || PROHIBITED_PROVIDER_KEYS.has(row.adapter))) errors.push('adapter is not a valid adapter name');
+	if (row.mode !== undefined && !MEMORY_OUTCOME_MODES.includes(row.mode)) errors.push('mode is not off, shadow, or enforce');
+	if (row.score !== undefined && !(typeof row.score === 'number' && Number.isFinite(row.score) && row.score >= 0)) errors.push('score is not a non-negative number');
+	if (row.reason !== undefined && (typeof row.reason !== 'string' || row.reason.length > 64)) errors.push('reason is not a <=64 char string');
+	if (row.turnId !== undefined && (typeof row.turnId !== 'string' || row.turnId.length > 64)) errors.push('turnId is not a <=64 char string');
+	if (row.role !== undefined && (typeof row.role !== 'string' || row.role.length > 32)) errors.push('role is not a <=32 char string');
+	if (row.layer !== undefined && (typeof row.layer !== 'string' || row.layer.length > 32)) errors.push('layer is not a <=32 char string');
+	if (row.kid !== undefined && (typeof row.kid !== 'string' || !/^k\d+$/.test(row.kid))) errors.push('kid is not ^k\\d+$');
 	if (row.cardId !== undefined && typeof row.cardId !== 'string') errors.push('cardId is not a string');
 	if (row.stage !== undefined && typeof row.stage !== 'string') errors.push('stage is not a string');
 	if (row.outcome !== undefined && typeof row.outcome !== 'string') errors.push('outcome is not a string');

@@ -1,0 +1,16 @@
+{
+  "version": "2.6.2",
+  "defaultFlips": [
+    "4-Tier Trust Rails (LOW, MEDIUM, HIGH, CRITICAL) with Upstream+Exec Seal, Test Inheritance, Fix #1, and R10 Option C activate across state-gate.mjs, state-gate.cjs, guard.cjs, holds.json, pre-push, and workflow-guard.yml",
+    "Gate Hygiene (baseKey/scopedKey pure-rename pairing, 1-for-1 claimedRowByIdx, full batch reporting) and ci-fix gate-yes-only kit-grant/3 with cross-session revocation tombstones activate across ci-fix.cjs, grant.mjs, owner-grant.cjs, owner-yes.cjs, and closeout.mjs",
+    "AGY NG #93 proof fallthrough, sticky non-Yes revocation, gate-row auto-discovery, PLAN-GATE-FILE-PREFLIGHT, and verify.mjs unpackBase pre-write git SHA-1 Merkle verification activate fail-closed",
+    "Pipeline Stage Scorecard (stage-scorecard.mjs), stage-grade event contract, loop.mjs branchBuildKey, and pre-push tag/fallback emitters activate with zero scripts/kit.mjs edits",
+    "Event schemaVersion=1, stream slug, 8 MEMORY_EVENT_VERBS, canonical normalizeProvider/deriveCanonicalSessionKey helpers, non-blocking recordMemHit, claude.mjs forwarding, lock-free safe tailEvents, and opt-in watch.mjs cooldown activate",
+    "L3 authorship provenance and memory-contrib.mjs joiner activate (shadow soak shadow-intake-230-mem-contrib, rollbackLatchPath: null), alongside Target 2 unified RECORD_PATHS/AFTER_SWEEP, DRIFT-SCHEMA (shadow-intake-226-c2-drift-schema), drift-emit.mjs, passkey-safe ci-fix locks, and RUNS-LEDGER recordBuildRun/closeout record (shadow-intake-229-c1-runs-ledger)"
+  ],
+  "deprecatedFlags": [],
+  "requiredCmdUpdates": [
+    "Run install user from the tagged v2.6.2 release copy first, then install project in each project to pick up state-gate.mjs, state-gate.cjs, holds.json, stage-scorecard.mjs, memory-contrib.mjs, drift-emit.mjs, hardened pre-push hooks, and updated closeout/ledger tools"
+  ],
+  "noDefaultFlipReason": ""
+}

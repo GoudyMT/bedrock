@@ -142,6 +142,8 @@ const USER = [
 	['judgment-guard.cjs', (t, input) => SHELLS.includes(t) && PAID_HINT.test(JSON.stringify((input && input.tool_input) || {}).replace(/["'`^\\]/g, ''))],
 	// W12 (Intake #145): process-tier shell linter (malformed syntax and missing relative node scripts).
 	// Placed at the END of USER so tier-0 security hooks always run first and merge before shell-lint.
+	// #232-D: PreToolUse workflow rail for outward gh/merge-gate/update-ref/alias commands when armed.
+	['state-gate.cjs', (t) => SHELLS.includes(t)],
 	['shell-lint.cjs', (t) => SHELLS.includes(t)],
 ];
 const PAID_HINT = /claude|agy|codex|grok|gemini|worker\.mjs/i;
@@ -427,6 +429,7 @@ const DEFAULT_HOOK_TIERS = {
 	'safe-spawn.cjs': 'high',
 	'grounding.cjs': 'process',
 	'judgment-guard.cjs': 'high',
+	'state-gate.cjs': 'high',
 };
 
 function holdWithOwnerYes(input, what) {

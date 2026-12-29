@@ -81,12 +81,16 @@ const CURATED_ALLOWLIST = Object.freeze([
 	// #192 C5: the four provenance keys the allowlist used to strip. A tombstone scope (--by-session, --by-file, --by-canary)
 	// and the anchor-clamped tie-break (rotationEpoch) read them, so a curated card keeps them, each held to its shape below.
 	'psid', 'pfile', 'pcanary', 'rotationEpoch',
+	// #230: optional author provenance for Tab 7 Contributed/Reused attribution.
+	'prole', 'pprov',
 ]);
 const PROV_SHAPES = Object.freeze({
 	psid: (v) => typeof v === 'string' && /^[0-9a-f]{16}$/.test(v),
 	pfile: (v) => typeof v === 'string' && v !== '' && v.length <= 120 && !v.replace(/\\/g, '/').split('/').includes('..') && !/^(?:[A-Za-z]:|[\\/])/.test(v),
 	pcanary: (v) => typeof v === 'string' && CURATED_ID_RE.test(v),
 	rotationEpoch: (v) => Number.isSafeInteger(v) && v >= 0,
+	prole: (v) => typeof v === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(v) && v !== '__proto__' && v !== 'constructor' && v !== 'prototype',
+	pprov: (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{1,23}$/.test(v) && v !== '__proto__' && v !== 'constructor' && v !== 'prototype',
 });
 // Fields curateCandidate already runs through scanTextField (which holds the credential scan) or that are numbers.
 const TEXT_SCANNED_KEYS = new Set(['id', 'kind', 'class', 'cue', 'do', 'note', 'adrQuote', 'module', 'sev', 'trust', 'b']);
@@ -507,6 +511,9 @@ export function writeCuratedCard({
 	canaryTokens = [],
 	canaryPhrases = [],
 	tombstonedIds = null,
+	callerSessionKey = null,
+	callerRole = null,
+	callerProv = null,
 } = {}) {
 	if (key === null || key === undefined) {
 		throw new MemorySecurityError('signing key required for L3 curated card write', 'NULL_KEY');
@@ -516,7 +523,25 @@ export function writeCuratedCard({
 		throw new MemorySecurityError(`L3 path traverses symlink or junction: ${abs}`, 'SYMLINK_REJECTED');
 	}
 
-	const curated = curateCandidate(card, { requireBaselineZero, canaryTokens, canaryPhrases });
+	// #230: stamp psid/prole/pprov ONLY when caller supplies a valid 16-hex callerSessionKey;
+	// otherwise strip self-claimed psid, prole, and pprov so payload spoofing yields an unattributed card.
+	let candidateWithCaller = card;
+	if (isObject(card) && (callerSessionKey !== null || callerRole !== null || callerProv !== null || Object.prototype.hasOwnProperty.call(card, 'psid') || Object.prototype.hasOwnProperty.call(card, 'prole') || Object.prototype.hasOwnProperty.call(card, 'pprov'))) {
+		const copy = { ...card };
+		if (typeof callerSessionKey === 'string' && PROV_SHAPES.psid(callerSessionKey)) {
+			copy.psid = callerSessionKey;
+			if (callerRole !== null && callerRole !== undefined) copy.prole = callerRole;
+			else delete copy.prole;
+			if (callerProv !== null && callerProv !== undefined) copy.pprov = callerProv;
+			else delete copy.pprov;
+		} else {
+			delete copy.psid;
+			delete copy.prole;
+			delete copy.pprov;
+		}
+		candidateWithCaller = copy;
+	}
+	const curated = curateCandidate(candidateWithCaller, { requireBaselineZero, canaryTokens, canaryPhrases });
 	if (!curated.ok) {
 		return { ok: false, reason: curated.reason, quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
 	}
@@ -542,6 +567,11 @@ export function writeCuratedCard({
 			exitCode: 0,
 			bytes: 0,
 		};
+	}
+
+	// #230: reject duplicate card.id appends so a later writer cannot overwrite or hijack an existing card.
+	if (existing.completeLines.some((entry) => entry.obj && entry.obj.id === curated.card.id)) {
+		return { ok: false, reason: 'duplicate_card_id', quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
 	}
 
 	const signed = signMemoryRow(curated.card, key, kid);

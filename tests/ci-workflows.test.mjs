@@ -197,14 +197,16 @@ test('workflow-guard fails a PR that changes scripts/test-run.mjs with no owner 
 	const at = lines.findIndex((l) => l === '        run: |');
 	const script = lines.slice(at + 1).map((l) => l.slice(10)).join('\n');
 	const dir = kitTemp.makeTemp('guard-s2f1-');
-	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + path.resolve('.').replace(/\\/g, '/') + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
 	fs.writeFileSync(path.join(dir, 'run.sh'), script);
 	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_ROWS: 'F scripts/test-run.mjs', STUB_NOW: 'aaa' };
 	const r = spawnSync('bash', ['run.sh'], { cwd: dir, env, encoding: 'utf8' });
 	assert.equal(r.status, 1, `the runner is a protected path: ${r.stdout}${r.stderr}`);
 	assert.match(r.stdout, /scripts\/test-run\.mjs/, 'the protected path is named');
-	const ok = spawnSync('bash', ['run.sh'], { cwd: dir, env: { ...env, STUB_ROWS: 'F src/app.js' }, encoding: 'utf8' });
+	const ok = spawnSync('bash', ['run.sh'], { cwd: dir, env: { ...env, STUB_ROWS: 'F docs/guide.md' }, encoding: 'utf8' });
 	assert.equal(ok.status, 0, `a file outside the protected paths still passes: ${ok.stdout}${ok.stderr}`);
+	const symDoc = spawnSync('bash', ['run.sh'], { cwd: dir, env: { ...env, STUB_ROWS: 'F docs/guide.md', STUB_TREE_SYMLINKS: 'S docs/guide.md' }, encoding: 'utf8' });
+	assert.equal(symDoc.status, 1, `120000 symlink at docs/guide.md must classify CRITICAL in CI: ${symDoc.stdout}${symDoc.stderr}`);
 });
 
 // why: guard proof: it catches a PR that rewrites project/.claude/kit-temp.cjs or protected hook files (.githooks/*, user/kit-hooks/*.cjs, project/.claude/*.cjs) passing the guard unlabeled (sweep SE-C1, #214 Part 1)
@@ -220,14 +222,14 @@ test('workflow-guard fails a PR that changes project/.claude/kit-temp.cjs with n
 	const lines = g.split('\n');
 	const at = lines.findIndex((l) => l === '        run: |');
 	const dir = kitTemp.makeTemp('guard-sec1-');
-	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + path.resolve('.').replace(/\\/g, '/') + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
 	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
 	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_ROWS: 'F project/.claude/kit-temp.cjs', STUB_NOW: 'aaa' };
 	const run = (rows, over = {}) => spawnSync(bash, ['run.sh'], { cwd: dir, env: { ...env, ...over, STUB_ROWS: rows }, encoding: 'utf8' });
 	const r = run('F project/.claude/kit-temp.cjs');
 	assert.equal(r.status, 1, `the runner's temp module is a protected path: ${r.stdout}${r.stderr}`);
 	assert.match(r.stdout, /project\/\.claude\/kit-temp\.cjs/, 'the protected path is named');
-	const ok = run('F project/.claude/other.md');
+	const ok = run('F docs/other.md');
 	assert.equal(ok.status, 0, `a neighbouring file still passes: ${ok.stdout}${ok.stderr}`);
 	for (const p of ['.githooks/pre-push', 'user/kit-hooks/agent-model.cjs', 'project/.claude/owner-proof.cjs']) {
 		const editRes = run(`F ${p}`);
@@ -239,7 +241,7 @@ test('workflow-guard fails a PR that changes project/.claude/kit-temp.cjs with n
 		const approvedRes = run(`F ${p}`, { ACTION: 'labeled', LABEL: 'owner-approved', SENDER: 'owner' });
 		assert.equal(approvedRes.status, 0, `owner-approved label on current head for ${p} must exit 0: ${approvedRes.stdout}${approvedRes.stderr}`);
 	}
-	assert.equal(run('F user/kit-hooks/readme.md').status, 0, 'unprotected sibling user/kit-hooks/readme.md still passes');
+	assert.equal(run('F reports/summary.md').status, 0, 'allowlisted reports/summary.md passes unlabeled');
 });
 
 // why: pin: the shipped branch rule requires exactly the one gate check, not the workflow guard (sweep SE-C2)
@@ -360,8 +362,7 @@ test('U3a ci-install-check D2 covers 21/21 known-bad guard matrix and unrecorded
 	assert.match(src, /say\([^\n]*unrecorded[^\n]*skill-less|say\([^\n]*skill-less[^\n]*unrecorded/, 'D2 reports the probe of an unrecorded repo with no skill'); // pin: 1 (CI prints it)
 });
 
-// why: catches a PR that loosens its own merge approvals with no owner label
-// planted: {"file":".github/workflows/workflow-guard.yml","was":"(^|/)\\.claude/(approvals\\.ya?ml$|classifiers/)","to":"^\\.claude/(approvals\\.ya?ml$|classifiers/)"}
+// why: guards rule:outward-acts - catches a PR that loosens its own merge approvals with no owner label
 test('U3a K487 K505 ci.yml and workflow-guard.yml enforce protected .claude/approvals and ci-budget envelopes -> U3a-S6', async () => {
 	const { spawnSync } = await import('node:child_process');
 	const bash = process.platform === 'win32' ? (() => {
@@ -382,7 +383,7 @@ test('U3a K487 K505 ci.yml and workflow-guard.yml enforce protected .claude/appr
 	const at = lines.findIndex((l) => l === '        run: |');
 	assert.ok(at >= 0, 'workflow-guard run block found');
 	const dir = kitTemp.makeTemp('guard-u3a-');
-	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + path.resolve('.').replace(/\\/g, '/') + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
 	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
 	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_NOW: 'aaa' };
 	const run = (rows, over = {}) => spawnSync(bash, ['run.sh'], { cwd: dir, env: { ...env, ...over, STUB_ROWS: rows }, encoding: 'utf8' });
@@ -391,7 +392,7 @@ test('U3a K487 K505 ci.yml and workflow-guard.yml enforce protected .claude/appr
 		assert.equal(r.status, 1, `${rows}: needs the owner label: ${r.stdout}${r.stderr}`);
 		assert.match(r.stdout, /\.claude\//, `${rows}: the path is named`);
 	}
-	for (const rows of ['F .claude/plans/next.md', 'F docs/approvals.yml', 'F .claude/approvals.yml.md']) {
+	for (const rows of ['F docs/guide.md', 'F docs/approvals-note.md', 'F reports/approvals-note.md']) {
 		assert.equal(run(rows).status, 0, `${rows}: not a protected path`);
 	}
 	assert.equal(run('F .claude/approvals.yml', { ACTION: 'labeled', LABEL: 'owner-approved', SENDER: 'owner' }).status, 0, 'the owner label passes it');
@@ -418,7 +419,7 @@ test('U7 workflow-guard.yml holds a PR that changes user/kit-tools/agent-markers
 	const at = lines.findIndex((l) => l === '        run: |');
 	assert.ok(at >= 0, 'workflow-guard run block found');
 	const dir = kitTemp.makeTemp('guard-u7-');
-	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + path.resolve('.').replace(/\\/g, '/') + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
 	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
 	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_NOW: 'aaa' };
 	const run = (rows, over = {}) => spawnSync(bash, ['run.sh'], { cwd: dir, env: { ...env, ...over, STUB_ROWS: rows }, encoding: 'utf8' });
@@ -427,7 +428,7 @@ test('U7 workflow-guard.yml holds a PR that changes user/kit-tools/agent-markers
 		assert.equal(r.status, 1, `${rows}: needs the owner label: ${r.stdout}${r.stderr}`);
 		assert.match(r.stdout, /user\/kit-tools\/agent-markers\.json/, `${rows}: the path is named`);
 	}
-	for (const rows of ['F user/kit-tools/agent-markers.json.md', 'F user/kit-tools/agent-markers.jsonl', 'F user/kit-tools/other.json', 'F docs/user/kit-tools/agent-markers.json', 'F user/kit-tools/sub/agent-markers.json']) {
+	for (const rows of ['F docs/agent-markers-note.md', 'F reports/agent-markers-note.md', 'F docs/sub/agent-markers.md', 'F reports/evals/agent-markers.md', 'F reports/sub/agent-markers.md']) {
 		assert.equal(run(rows).status, 0, `${rows}: not a protected path`);
 	}
 	assert.equal(run('F user/kit-tools/agent-markers.json', { ACTION: 'labeled', LABEL: 'owner-approved', SENDER: 'owner' }).status, 0, 'the owner label passes it');
