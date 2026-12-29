@@ -16,9 +16,9 @@
   <rect x="64" y="212" width="384" height="82" rx="8" fill="#ffffff" stroke="#dce3ec" stroke-width="1"/>
   <text x="80" y="236" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Which turn and role created each note</text>
   <text x="80" y="258" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Which tool action ran during that step</text>
-  <text x="80" y="280" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Clean prompts with system wrapper text stripped out</text>
+  <text x="80" y="280" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Clean prompts with extra tool boilerplate removed</text>
 
-  <text x="64" y="324" fill="#1e6b52" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Zero extra recall cost</text>
+  <text x="64" y="324" fill="#1e6b52" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Zero extra lookup cost</text>
   <text x="64" y="346" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">Memory lookups stay fast and never add extra AI model calls</text>
   <text x="64" y="366" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">or clutter your assistant while it runs tools.</text>
 
@@ -30,16 +30,16 @@
 
   <rect x="512" y="212" width="384" height="82" rx="8" fill="#ffffff" stroke="#dce3ec" stroke-width="1"/>
   <text x="528" y="236" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Blocks forged, unsigned, or tampered records</text>
-  <text x="528" y="258" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Removes private paths, secrets, and unsafe markup</text>
+  <text x="528" y="258" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Removes private paths, secrets, and unsafe code</text>
   <text x="528" y="280" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Stops safely if a file is linked, missing, or too large</text>
 
-  <text x="512" y="324" fill="#9a3a1d" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Fails closed on any doubt</text>
+  <text x="512" y="324" fill="#9a3a1d" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Blocks access on any doubt</text>
   <text x="512" y="346" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">If a signature is missing or invalid, Bedrock hides the</text>
   <text x="512" y="366" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">untrusted data instead of guessing or showing raw text.</text>
 
   <!-- BOTTOM STRIP: FASTER PROJECT CHECKS -->
   <rect x="44" y="426" width="872" height="94" rx="10" fill="#eef6f2" stroke="#9ecbb9" stroke-width="1.2"/>
   <text x="64" y="454" fill="#1e6b52" font-family="Segoe UI, Arial, sans-serif" font-size="14.5" font-weight="700">3. Faster Project Health Checks as Your Codebase Grows</text>
-  <text x="64" y="478" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.3">Project checks now resize their working cache automatically and look up file references in a single pass.</text>
-  <text x="64" y="500" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12">Measured on this repository: under 1 second on a warm run and under 2 seconds on a fresh cold run (33 new automated tests).</text>
+  <text x="64" y="478" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.3">Project checks now resize their saved speed list automatically and look up file references in a single pass.</text>
+  <text x="64" y="500" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12">Measured on this repository: under 1 second on a repeat check and under 2 seconds on a first-time check (33 new automated tests).</text>
 </svg>
