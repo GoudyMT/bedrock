@@ -33,7 +33,8 @@ export const CHECK_IDS = Object.freeze(['mode-to-doc', 'ledger-honesty', 'cli-me
 // or a copy is no caller, and no check judges these.
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.kit', 'reports', '.claude', 'results', 'docs/builds', 'docs/plans', 'docs/sweeps',
 	'docs/migrations', 'docs/visuals', 'project/.agents', 'vendor']);
-const SKIP_FILES = new Set(['CHANGELOG.md', '.git']);
+const SKIP_FILES = new Set(['CHANGELOG.md', '.git', 'tests/.map.json']);
+const SKIP_MAP_PART = /^tests\/\.map-part-\d+\.json$/;
 const TEXT_FILE = /(\.(md|mjs|cjs|js|json|jsonl|yml|yaml|sh|ps1|html|txt|ts)|(^|\/)(\.githooks\/[^/.]+))$/i;
 const JS_FILE = /\.(mjs|cjs|js)$/i;
 
@@ -51,7 +52,7 @@ const MIRROR_HEAD = '## Hook Mirrors (Turn-0 Parity)';
 
 const normRel = (rel) => path.posix.normalize(String(rel).replace(/\\/g, '/')).replace(/\/+$/, '');
 const isSkipped = (norm) => {
-	if (SKIP_FILES.has(norm) || /(^|\/)node_modules(\/|$)/.test(norm)) return true;
+	if (SKIP_FILES.has(norm) || SKIP_MAP_PART.test(norm) || /(^|\/)node_modules(\/|$)/.test(norm)) return true;
 	for (const d of SKIP_DIRS) if (norm === d || norm.startsWith(`${d}/`)) return true;
 	return false;
 };
@@ -191,7 +192,7 @@ async function scan(root) {
 			const at = rel ? `${rel}/${e.name}` : e.name;
 			// A kit's own .claude folder is skipped at the top only: project/.claude is shipped code.
 			if (e.isDirectory()) { if (!SKIP_DIRS.has(at) && e.name !== 'node_modules') walk(at); }
-			else if (e.isFile() && !SKIP_FILES.has(at)) files.push(at);
+			else if (e.isFile() && !SKIP_FILES.has(at) && !SKIP_MAP_PART.test(at)) files.push(at);
 		}
 	};
 	walk('');
