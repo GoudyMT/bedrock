@@ -756,6 +756,7 @@
     "tests/kit-recall.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/map-merge-parity.test.mjs",
+    "tests/map-trace.test.mjs",
     "tests/memory-bridge.test.mjs",
     "tests/merge-gate.test.mjs",
     "tests/mine-rules.test.mjs",
