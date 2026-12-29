@@ -8,19 +8,41 @@ const { syncBuiltinESMExports } = require('module');
 const { fileURLToPath } = require('url');
 
 const append = fs.appendFileSync;
+const buffers = new Map();
+let activeKey = null;
 const where = (p) => {
 	if (Buffer.isBuffer(p)) p = p.toString();
 	if (p instanceof URL) p = fileURLToPath(p);
 	return typeof p === 'string' ? path.resolve(p) : null;
 };
+function flushKey(file) {
+	const set = buffers.get(file);
+	if (!set || !set.size) return;
+	buffers.delete(file);
+	try {
+		append(file, [...set].join(''));
+	} catch { /* the test's folder is gone (a test that ended): its reads no longer matter */ }
+}
+function flushAll() {
+	for (const file of [...buffers.keys()]) flushKey(file);
+	activeKey = null;
+}
+process.on('exit', flushAll);
 function note(p, dir) {
 	const dirName = process.env.KIT_TRACE_DIR || process.env.KIT_MAP_DIR;
 	const test = process.env.KIT_MAP_TEST;
+	const key = dirName && test ? path.join(dirName, test, `reads-${process.pid}.txt`) : null;
+	if (activeKey && activeKey !== key) flushKey(activeKey);
+	activeKey = key;
+	if (!key) return;
 	const abs = where(p);
-	if (!dirName || !test || !abs) return;
-	try {
-		append(path.join(dirName, test, `reads-${process.pid}.txt`), abs + (dir ? path.sep : '') + '\n');
-	} catch { /* the test's folder is gone (a test that ended): its reads no longer matter */ }
+	if (!abs) return;
+	let set = buffers.get(key);
+	if (!set) {
+		set = new Set();
+		buffers.set(key, set);
+	}
+	set.add(abs + (dir ? path.sep : '') + '\n');
 }
 const wrap = (obj, name, dir = false) => {
 	const orig = obj[name];
