@@ -5,23 +5,24 @@
 // The map is test-run.mjs's: { tests: { "<file>::<name>": { ms } } }. A --tests file the map does not hold counts the
 // median of the map's per-file totals, so a new test file is not sized as free. With --base <sha> the changed-test count is
 // the tests whose body differs between that commit and HEAD (new or changed, a loop one unit), read with why-rule.cjs's
-// tests() parser over each changed tests/*.test.mjs, run from the repo. Exit 0 with a plan (past ten runners it caps at ten
-// and names the overage and the slowest tests on stderr), 2 on bad input. #219 (v2.5.2): the cap is ten unit runners (40
-// shards); --max-runners <n> lowers it for one run, never past ten. The test-check slices keep their own cap of six.
+// tests() parser over each changed tests/*.test.mjs, run from the repo. Exit 0 with a plan (past twenty runners it caps at twenty
+// and names the overage and the slowest tests on stderr; at >= 80% capacity it emits a ::warning:: on stderr), 2 on bad input.
+// v2.6.4: the cap is twenty unit runners (80 shards); --max-runners <n> lowers it for one run, never past twenty. The test-check slices keep their own cap of six.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const RUNNER_SECONDS = 110;
-const MAX_RUNNERS = 10;
+const MAX_RUNNERS = 20;
+const WARN_CAPACITY_RATIO = 0.8;
 const CHANGED_PER_SLICE = 100;
 const MAX_CHECK_SLICES = 6;
 const FLIPS_PER_SLICE = 200;
 const MAX_MUTATION_SLICES = 4;
 const SLOWEST_NAMED = 5;
 const FLAGS = ['--map', '--tests', '--changed-tests', '--flips', '--base', '--max-runners', '--github-output'];
-const USAGE = 'usage: node scripts/ci-size.mjs --map <map.json> [--tests <files>] [--changed-tests <n>] [--flips <n>] [--base <sha>] [--max-runners <1-10>] [--github-output <path>]';
+const USAGE = 'usage: node scripts/ci-size.mjs --map <map.json> [--tests <files>] [--changed-tests <n>] [--flips <n>] [--base <sha>] [--max-runners <1-20>] [--github-output <path>]';
 
 // Every flag takes exactly one value; a flag with no value, or one that is another flag, is refused rather than read.
 function parseArgs(args) {
@@ -127,6 +128,10 @@ async function main(args) {
 		process.stderr.write(`ci-size: predicted ${ms / 1000} s is over ${most} runners at ${RUNNER_SECONDS} s; slowest: ${names}\n`);
 	}
 	const unit = clamp(Math.ceil(ms / (RUNNER_SECONDS * 1000)), most);
+	const warnAt = Math.ceil(most * WARN_CAPACITY_RATIO);
+	if (unit >= warnAt) {
+		process.stderr.write(`::warning::ci-size: planned ${unit}/${most} unit runners (>= 80% capacity, threshold ${warnAt}/${most}); predicted ${ms / 1000} s\n`);
+	}
 	const check = clamp(Math.ceil(changed / CHANGED_PER_SLICE), MAX_CHECK_SLICES);
 	const mutation = clamp(Math.ceil(flips / FLIPS_PER_SLICE), MAX_MUTATION_SLICES);
 	const lines = [

@@ -228,6 +228,24 @@ jobs:
           plan=(); if [ "$MAP_FOUND" = "true" ] && [ "$MAP_SHA" = "$BASE_SHA" ]; then plan=(--plan "$MAP_SHA"); fi
           node scripts/test-run.mjs --changed --shards 4 --slice "$SHARD/$UNIT_N" "${plan[@]}" --always tests/guards-hold.test.mjs --always tests/guards-outside.test.mjs --always tests/owner-proof.test.mjs --always tests/task-gate.test.mjs --always tests/guard-dispatch.test.mjs --always tests/guard-prompts.test.mjs
 
+      # Close PR-vs-main --map blind spot: run V8 --map instrumentation on changed top-level tests/*.test.mjs files
+      # (no artifact upload, so map-merge is unaffected). Catches --map timing/instrumentation regressions before merge.
+      - name: PR changed tests under --map
+        if: github.event_name == 'pull_request' && matrix.shard == 0
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          mapfile -t changed_tests < <(git diff --name-only --diff-filter=ACMR "$BASE_SHA" HEAD -- 'tests/*.test.mjs' | grep -E '^tests/[^/]+\.test\.mjs$' || true)
+          if [ "${#changed_tests[@]}" -eq 0 ]; then
+            echo "no changed top-level tests/*.test.mjs files: skipping PR --map parity check"
+            exit 0
+          fi
+          echo "PR --map parity check on ${#changed_tests[@]} changed test file(s): ${changed_tests[*]}"
+          node scripts/test-run.mjs --map --shards 2 "${changed_tests[@]}"
+          rm -f tests/.map.json
+
   # T15 Part A: each test the PR adds or changes, held to the bar for a new test. Strict since K24 (the owner,
   # 2026-11-17): a finding fails the job; a test the time budget left unmeasured is named only.
   test-check:
@@ -680,7 +698,7 @@ jobs:
           M="$RUNNER_TEMP/base/scripts/ci-map-resolve.mjs"; [ -f "$M" ] || { echo "the base has no ci-map-resolve.mjs: this PR's copy runs"; M=scripts/ci-map-resolve.mjs; }
           node "$M" --base "$BASE_SHA" --mode sizing --repo "$REPO" --github-output "$GITHUB_OUTPUT"
 
-      # Runner and slice counts from the map's measured time (scripts/ci-size.mjs, base copy). Cold/404 defaults to MAX_RUNNERS=10 (40 shards).
+      # Runner and slice counts from the map's measured time (scripts/ci-size.mjs, base copy). Cold/404 defaults to MAX_RUNNERS=20 (80 shards).
       - name: Size the jobs
         id: size
         shell: bash
@@ -690,7 +708,7 @@ jobs:
           GIT_NO_REPLACE_OBJECTS: '1'
         run: |
           OUT="$RUNNER_TEMP/size.txt"
-          fixed() { printf '%s\n' 'unit={"shard":[0,1,2,3,4,5,6,7,8,9]}' 'check={"slice":[0,1,2,3]}' 'mutation={"slice":[1]}' > "$OUT"; }
+          fixed() { printf '%s\n' 'unit={"shard":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]}' 'check={"slice":[0,1,2,3]}' 'mutation={"slice":[1]}' > "$OUT"; }
           if [ -f tests/.map.json ]; then
             S="$RUNNER_TEMP/size-base"; mkdir -p "$S/scripts"
             git archive "$BASE_SHA" scripts project/.claude user/kit-hooks user/kit-tools 2> /dev/null | tar -x -C "$S" || true
@@ -706,7 +724,7 @@ jobs:
           unit="$(sed -n 's/^unit=//p' "$OUT")"
           check="$(sed -n 's/^check=//p' "$OUT")"
           mutation="$(sed -n 's/^mutation=//p' "$OUT")"
-          # Each output is {"shard":[0,...]} with 1 to 10 entries or {"slice":[0,...]} with 1 to 6; anything else stops the run here.
+          # Each output is {"shard":[0,...]} with 1 to 20 entries or {"slice":[0,...]} with 1 to 6; anything else stops the run here.
           unit_re='^\{"shard":\[0(,[0-9]+)*\]\}$'
           check_re='^\{"slice":\[0(,[0-9]+)*\]\}$'
           mutation_re='^\{"slice":\[[0-9]+(,[0-9]+)*\]\}$'
@@ -716,8 +734,8 @@ jobs:
           printf '%s' "$check" | jq -e '.slice == [range(0; .slice | length)]' > /dev/null || { echo "the check runner list is not 0 to n-1" >&2; exit 1; }
           unit_n="$(printf '%s' "$unit" | jq '.shard | length')"
           check_n="$(printf '%s' "$check" | jq '.slice | length')"
-          # #219 (v2.5.2): ten unit runners (40 shards); the test-check slices keep their cap of six.
-          [[ "$unit_n" =~ ^[0-9]+$ ]] && [ "$unit_n" -ge 1 ] && [ "$unit_n" -le 10 ] || { echo "a plan of $unit_n unit runners is not 1 to 10" >&2; exit 1; }
+          # v2.6.4: twenty unit runners (80 shards); the test-check slices keep their cap of six.
+          [[ "$unit_n" =~ ^[0-9]+$ ]] && [ "$unit_n" -ge 1 ] && [ "$unit_n" -le 20 ] || { echo "a plan of $unit_n unit runners is not 1 to 20" >&2; exit 1; }
           [[ "$check_n" =~ ^[0-9]+$ ]] && [ "$check_n" -ge 1 ] && [ "$check_n" -le 6 ] || { echo "a plan of $check_n check runners is not 1 to 6" >&2; exit 1; }
           { echo "unit=$unit"; echo "unit_n=$unit_n"; echo "check=$check"; echo "check_n=$check_n"; echo "mutation=$mutation"; } >> "$GITHUB_OUTPUT"
 
