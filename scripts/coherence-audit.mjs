@@ -838,6 +838,143 @@ function countIdentUpTo(src, name, limit) {
 	return n;
 }
 
+/** Fast charCode JS comment/string/regex blanker; returns null on ambiguous syntax so caller falls back to lexJs. */
+function fastStripJs(src) {
+	const n = src.length;
+	const out = new Array(n);
+	const tplDepth = [];
+	let braceDepth = 0;
+	let i = 0;
+	let lastNonWs = 0;
+	let prevWord = '';
+	const regexOk = () => lastNonWs === 0 || lastNonWs === 40 || lastNonWs === 91 || lastNonWs === 123 || lastNonWs === 44
+		|| lastNonWs === 59 || lastNonWs === 58 || lastNonWs === 61 || lastNonWs === 33 || lastNonWs === 63 || lastNonWs === 38
+		|| lastNonWs === 124 || lastNonWs === 43 || lastNonWs === 45 || lastNonWs === 42 || lastNonWs === 37 || lastNonWs === 94
+		|| lastNonWs === 126 || lastNonWs === 60 || lastNonWs === 62 || lastNonWs === 10
+		|| prevWord === 'return' || prevWord === 'case' || prevWord === 'throw' || prevWord === 'typeof'
+		|| prevWord === 'void' || prevWord === 'delete' || prevWord === 'in' || prevWord === 'of' || prevWord === 'await' || prevWord === 'yield';
+	if (n >= 2 && src.charCodeAt(0) === 35 && src.charCodeAt(1) === 33) {
+		while (i < n && src.charCodeAt(i) !== 10) { out[i++] = ' '; }
+	}
+	while (i < n) {
+		const c = src.charCodeAt(i);
+		if (c === 47 && i + 1 < n) {
+			const next = src.charCodeAt(i + 1);
+			if (next === 47) {
+				while (i < n && src.charCodeAt(i) !== 10) { out[i++] = ' '; }
+				continue;
+			}
+			if (next === 42) {
+				out[i++] = ' '; out[i++] = ' ';
+				let closed = false;
+				while (i < n) {
+					const d = src.charCodeAt(i);
+					if (d === 42 && i + 1 < n && src.charCodeAt(i + 1) === 47) { out[i++] = ' '; out[i++] = ' '; closed = true; break; }
+					out[i++] = d === 10 ? '\n' : ' ';
+				}
+				if (!closed) return null;
+				continue;
+			}
+			if (regexOk()) {
+				out[i++] = ' ';
+				let inClass = false;
+				let closed = false;
+				while (i < n) {
+					const d = src.charCodeAt(i);
+					if (d === 10) return null;
+					if (d === 92 && i + 1 < n) { out[i++] = ' '; out[i++] = src.charCodeAt(i) === 10 ? '\n' : ' '; continue; }
+					if (d === 91) inClass = true;
+					else if (d === 93) inClass = false;
+					else if (d === 47 && !inClass) { out[i++] = ' '; closed = true; break; }
+					out[i++] = ' ';
+				}
+				if (!closed) return null;
+				while (i < n && isIdent(src.charCodeAt(i))) { out[i++] = ' '; }
+				lastNonWs = 41; prevWord = '';
+				continue;
+			}
+		}
+		if (c === 39 || c === 34) {
+			const q = c;
+			out[i++] = ' ';
+			let closed = false;
+			while (i < n) {
+				const d = src.charCodeAt(i);
+				if (d === 92 && i + 1 < n) { out[i++] = ' '; out[i++] = src.charCodeAt(i) === 10 ? '\n' : ' '; continue; }
+				out[i++] = d === 10 ? '\n' : ' ';
+				if (d === q) { closed = true; break; }
+			}
+			if (!closed) return null;
+			lastNonWs = 41; prevWord = '';
+			continue;
+		}
+		if (c === 96) {
+			out[i++] = ' ';
+			let closed = false;
+			while (i < n) {
+				const d = src.charCodeAt(i);
+				if (d === 92 && i + 1 < n) { out[i++] = ' '; out[i++] = src.charCodeAt(i) === 10 ? '\n' : ' '; continue; }
+				if (d === 36 && i + 1 < n && src.charCodeAt(i + 1) === 123) {
+					out[i++] = ' '; out[i++] = ' ';
+					tplDepth.push(braceDepth);
+					braceDepth++;
+					lastNonWs = 123; prevWord = '';
+					closed = true;
+					break;
+				}
+				out[i++] = d === 10 ? '\n' : ' ';
+				if (d === 96) { closed = true; lastNonWs = 41; prevWord = ''; break; }
+			}
+			if (!closed) return null;
+			continue;
+		}
+		if (c === 123) { braceDepth++; out[i++] = '{'; lastNonWs = 123; prevWord = ''; continue; }
+		if (c === 125) {
+			braceDepth--;
+			if (tplDepth.length > 0 && braceDepth === tplDepth[tplDepth.length - 1]) {
+				tplDepth.pop();
+				out[i++] = ' ';
+				let closed = false;
+				while (i < n) {
+					const d = src.charCodeAt(i);
+					if (d === 92 && i + 1 < n) { out[i++] = ' '; out[i++] = src.charCodeAt(i) === 10 ? '\n' : ' '; continue; }
+					if (d === 36 && i + 1 < n && src.charCodeAt(i + 1) === 123) {
+						out[i++] = ' '; out[i++] = ' ';
+						tplDepth.push(braceDepth);
+						braceDepth++;
+						lastNonWs = 123; prevWord = '';
+						closed = true;
+						break;
+					}
+					out[i++] = d === 10 ? '\n' : ' ';
+					if (d === 96) { closed = true; lastNonWs = 41; prevWord = ''; break; }
+				}
+				if (!closed) return null;
+				continue;
+			}
+			out[i++] = '}'; lastNonWs = 125; prevWord = ''; continue;
+		}
+		if (c < 128 && IDENT_START[c]) {
+			const start = i;
+			out[i] = src[i]; i++;
+			while (i < n) {
+				const d = src.charCodeAt(i);
+				if (d < 128 && IDENT_CHAR[d]) { out[i] = src[i]; i++; } else break;
+			}
+			prevWord = i - start <= 8 ? src.slice(start, i) : '';
+			lastNonWs = 65;
+			continue;
+		}
+		out[i] = src[i];
+		if (c !== 32 && c !== 9 && c !== 13) {
+			lastNonWs = c;
+			prevWord = '';
+		}
+		i++;
+	}
+	return out.join('');
+}
+
 // Check 13: no shipped script, export or function that nothing uses, and no branch a literal has switched off. A cheap
 // read of the raw text picks the candidates; each is confirmed on the lexed code, so a name in a string or a comment
 // raises no finding.
@@ -878,6 +1015,9 @@ function deadSurfaceAudit(t, fault) {
 		const text = t.read(file);
 		const fnNames = [];
 		for (const m of text.matchAll(LOCAL_FN)) fnNames.push(m[1]);
+		let fast = undefined;
+		let code = null;
+		const getFast = () => { if (fast === undefined) fast = fastStripJs(text); return fast; };
 		if (fnNames.length) {
 			const fnSet = new Set(fnNames);
 			const counts = new Map();
@@ -887,14 +1027,20 @@ function deadSurfaceAudit(t, fault) {
 			} finally {
 				clearIdentFilter(fnFilter);
 			}
-			let code = null;
 			for (const name of fnNames) {
 				if ((counts.get(name) || 0) > 2) continue;
+				const fCode = getFast();
+				if (fCode !== null && countIdentUpTo(fCode, name, 1) > 1) continue;
 				if (code === null) code = t.code(file);
 				if (new RegExp(`^[ \\t]*(?:async\\s+)?function\\s*\\*?\\s*${esc(name)}\\s*\\(`, 'm').test(code) && countIdentUpTo(code, name, 1) <= 1) report(file, name, `${name} is never called`);
 			}
 		}
-		if (DEAD_BRANCH.test(text) && DEAD_BRANCH.test(t.code(file))) report(file, 'branch', 'a literal switches a branch off or on for good');
+		if (DEAD_BRANCH.test(text)) {
+			const fCode = getFast();
+			if ((fCode === null || DEAD_BRANCH.test(fCode)) && DEAD_BRANCH.test(code ?? (code = t.code(file)))) {
+				report(file, 'branch', 'a literal switches a branch off or on for good');
+			}
+		}
 	}
 }
 
