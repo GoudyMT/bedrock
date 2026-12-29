@@ -80,6 +80,13 @@ function resolveCanonical(targetPath) {
 	}
 }
 
+function isInsideCanonical(realParent, realChild) {
+	const p = foldCase(realParent);
+	const c = foldCase(realChild);
+	const rel = path.relative(p, c);
+	return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+}
+
 export function isInside(parentDir, childPath) {
 	if (typeof parentDir !== 'string' || typeof childPath !== 'string') return false;
 	if (parentDir.trim() === '' || childPath.trim() === '') return false;
@@ -87,10 +94,7 @@ export function isInside(parentDir, childPath) {
 	const normParent = stripWinExtendedDrive(parentDir);
 	const normChild = stripWinExtendedDrive(childPath);
 	if (/^(?:\\\\|\/\/)/.test(normParent) || /^(?:\\\\|\/\/)/.test(normChild)) return false;
-	const p = foldCase(resolveCanonical(normParent));
-	const c = foldCase(resolveCanonical(normChild));
-	const rel = path.relative(p, c);
-	return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+	return isInsideCanonical(resolveCanonical(normParent), resolveCanonical(normChild));
 }
 
 function assertNoSymlinkFrom(anchorDir, targetDir, mustExist = false) {
@@ -259,11 +263,16 @@ export function isSandboxEnvActive(env = process.env, opts = {}) {
 	const root = readEnvValue(env, 'KIT_TEST_SANDBOX_ROOT');
 	if (typeof root !== 'string' || root.trim() === '') return false;
 	try {
+		const realRoot = resolveCanonical(root);
 		const realHome = resolveCanonical(opts.realHome !== undefined ? opts.realHome : defaultRealHome());
-		if (isInside(root, realHome)) return false;
+		if (isInsideCanonical(realRoot, realHome)) return false;
+		const checked = new Set([root, realRoot]);
 		for (const key of SANDBOX_ENV_KEYS) {
 			const val = readEnvValue(env, key);
-			if (typeof val !== 'string' || val.trim() === '' || !isInside(root, val)) return false;
+			if (typeof val !== 'string' || val.trim() === '') return false;
+			if (checked.has(val)) continue;
+			if (!isInsideCanonical(realRoot, resolveCanonical(val))) return false;
+			checked.add(val);
 		}
 		return true;
 	} catch {
@@ -285,14 +294,16 @@ export function assertTestWriteSafe(targetPath, opts = {}) {
 
 	if (sandboxRootEnv) {
 		const allowed = [sandboxRootEnv, ...(opts.allowedRoots || [])];
+		let inSandbox = false;
 		for (const root of allowed) {
-			if (isInside(root, realHome)) {
+			const realAllowed = resolveCanonical(root);
+			if (isInsideCanonical(realAllowed, realHome)) {
 				throw new Error('Held: test-mode write blocked: sandbox root cannot contain real user home');
 			}
+			if (!inSandbox && isInsideCanonical(realAllowed, resolvedTarget)) inSandbox = true;
 		}
-		const inSandbox = allowed.some((root) => isInside(root, resolvedTarget));
 		if (!inSandbox) {
-			if (isInside(realHome, resolvedTarget)) {
+			if (isInsideCanonical(realHome, resolvedTarget)) {
 				throw new Error(`Held: test-mode write blocked to real user home (outside KIT_TEST_SANDBOX_ROOT): ${resolvedTarget}`);
 			}
 			throw new Error(`Held: test-mode write escaped KIT_TEST_SANDBOX_ROOT: ${resolvedTarget}`);
@@ -300,7 +311,7 @@ export function assertTestWriteSafe(targetPath, opts = {}) {
 		return { checked: true, allowed: true };
 	}
 
-	if (isInside(realHome, resolvedTarget)) {
+	if (isInsideCanonical(realHome, resolvedTarget)) {
 		const platform = opts.platform || process.platform;
 		const tmpRoot = opts.tmpRoot !== undefined
 			? opts.tmpRoot
