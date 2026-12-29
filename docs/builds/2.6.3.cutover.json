@@ -1,0 +1,13 @@
+{
+  "version": "2.6.3",
+  "defaultFlips": [
+    "Broad curated memory classes (owner-pref, mk-record, mk-locked-intake, bus-c1) auto-scope to class:id in memory-core.mjs and memory-curator.mjs while preserving strict 1/class for L1, L2, and non-broad classes, L1/L2 precedence, and ABSTAIN_THRESHOLD = 4.0",
+    "Bounded proportional direct title-match boost activates strictly post hard-key gate in memory-core.mjs with separator/multi-token guard and broad_class_collision rejection in writeCuratedCard",
+    "Two-layer vendor-neutral test environment sandbox (scripts/test-env-sandbox.mjs) activates across scripts/test-run.mjs, tests/harness.mjs, and scripts/kit-agy-install.mjs with zero hardcoded vendor dotdirs, canonical tmpDir/symlink/junction checks, and rollbackLatchPath: null"
+  ],
+  "deprecatedFlags": [],
+  "requiredCmdUpdates": [
+    "Run install user from the tagged v2.6.3 release copy first, then install project in each project to pick up updated memory-core.mjs and memory-curator.mjs tools alongside the hardened test sandbox"
+  ],
+  "noDefaultFlipReason": ""
+}
