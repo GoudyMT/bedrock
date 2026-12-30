@@ -8,7 +8,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { activeLeases, EVENT_KINDS } from './contracts.mjs';
-import { MAX_LANES, STATE_MAX_BYTES } from './lane-ctl.mjs';
 import { LEDGER_FILES, ROW_MAX_BYTES, validateLedgerRow } from './ledger.mjs';
 import {
 	REDACTED_PATH,
@@ -37,6 +36,8 @@ export const STREAM_READERS_ROLLBACK_CONFIG = Object.freeze({
 	rollbackLatchPath: null,
 });
 
+const MAX_LANES = 4;
+const STATE_MAX_BYTES = 16384;
 const GUARD_OPEN_LOG = 'kit-guard-open.log';
 const LANE_STATE_FILE = 'kit-lane-state.json';
 const NON_ACTIVE_VERDICTS = new Set(['refuted', 'duplicate', 'out-of-scope', 'false-positive']);
