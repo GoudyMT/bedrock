@@ -37,9 +37,9 @@ export const STREAM_READERS_ROLLBACK_CONFIG = Object.freeze({
 	rollbackLatchPath: null,
 });
 
-const SWEEP_RULES_FILE = 'kit-sweep-rules.json';
 const GUARD_OPEN_LOG = 'kit-guard-open.log';
 const LANE_STATE_FILE = 'kit-lane-state.json';
+const NON_ACTIVE_VERDICTS = new Set(['refuted', 'duplicate', 'out-of-scope', 'false-positive']);
 
 const BUILD_EVENT_KINDS = new Set(
 	['build-stage', 'unit-close', 'phase-handoff', 'phase-ack', 'plan-lock'].filter((k) => EVENT_KINDS.includes(k)),
@@ -160,6 +160,7 @@ function safeVersionString(raw) {
 }
 
 function readRepoVersion(root, opts = {}) {
+	if (opts && opts._repoVersion) return opts._repoVersion;
 	if (!root || typeof root !== 'string' || !root.trim() || root.includes('\0')) {
 		return { version: null, symlinkBlocked: false, readError: null };
 	}
@@ -211,7 +212,7 @@ function readKitConfig(root, maxBytes, opts = {}) {
  * cap aligned with U2 drift-detail.mjs). Splits symlinkBlocked vs readError and validates every
  * row against ledger.mjs validateLedgerRow + ROW_MAX_BYTES.
  */
-function readLedgerSafe(root, kind, maxBytes = MAX_STREAM_LOG_BYTES, opts = {}) {
+export function readLedgerSafe(root, kind, maxBytes = MAX_STREAM_LOG_BYTES, opts = {}) {
 	if (!root || typeof root !== 'string' || !root.trim() || root.includes('\0') || !Object.hasOwn(LEDGER_FILES, kind)) {
 		return { rows: [], skippedLines: 0, truncated: false, symlinkBlocked: false, readError: null };
 	}
@@ -254,7 +255,10 @@ function readLedgerSafe(root, kind, maxBytes = MAX_STREAM_LOG_BYTES, opts = {}) 
 		}
 	}
 
-	const lines = text.split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => l.trim() !== '');
+	// Only parse newline-terminated lines so an in-progress torn trailing write is safely ignored.
+	const lastNl = text.lastIndexOf('\n');
+	const complete = lastNl >= 0 ? text.slice(0, lastNl) : '';
+	const lines = complete ? complete.split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => l.trim() !== '') : [];
 	const rows = [];
 	let skippedLines = 0;
 	for (const line of lines) {
@@ -391,11 +395,10 @@ export function readAgentsStream(opts = {}) {
 			: a.id.localeCompare(b.id)))
 		.slice(0, MAX_RECENT_ROWS);
 
-	const envFence = env && env.KIT_LEAD_EDIT_FENCE === 'enforce';
-	const cfgFence = cfgRes.data && typeof cfgRes.data.leadEditFence === 'string'
-		? sanitizeStreamText(cfgRes.data.leadEditFence, 24)
-		: 'shadow';
+	const envFence = Boolean(env && env.KIT_LEAD_EDIT_FENCE === 'enforce');
+	const cfgFence = cfgRes.data && cfgRes.data.leadEditFence === 'enforce' ? 'enforce' : 'shadow';
 	const leadEditFence = envFence ? 'enforce' : cfgFence;
+	const leadEditFenceSource = envFence ? 'env' : 'worktree';
 
 	const spendDoc = spendRes.data || {};
 	const heads = Object.create(null);
@@ -426,6 +429,7 @@ export function readAgentsStream(opts = {}) {
 		rollbackLatchPath: null,
 		leadViewOnly: leadEditFence === 'enforce',
 		leadEditFence,
+		leadEditFenceSource,
 		activeLeaseCount: liveLeases.length,
 		activeLeases: liveLeases,
 		agents,
@@ -530,7 +534,7 @@ export function readBuildStream(opts = {}) {
 	};
 }
 
-/** 3. Sweep stream reader: kit-sweep-approvals.jsonl (via live-snapshot) + kit-sweep-rules.json (via safe-read). */
+/** 3. Sweep stream reader: kit-sweep-approvals.jsonl (via live-snapshot). Never reads K218 canary files. */
 export function readSweepStream(opts = {}) {
 	const cfg = isObject(opts) ? opts : {};
 	const common = commonDirOf(cfg);
@@ -545,14 +549,6 @@ export function readSweepStream(opts = {}) {
 	});
 
 	const log = snap.logs.sweepApprovals;
-	const rules = common && !log.symlinkBlocked
-		? readSafeJson(path.join(path.resolve(common), SWEEP_RULES_FILE), {
-			maxBytes: cap,
-			stopAt: path.resolve(common),
-			platform: cfg.platform || process.platform,
-			fs: cfg.fs || fs,
-		})
-		: { data: null, truncated: false, symlinkBlocked: false, readError: null };
 
 	let latestDecision = null;
 	let latestOutcome = null;
@@ -587,6 +583,12 @@ export function readSweepStream(opts = {}) {
 		recent.push(item);
 	}
 
+	const logUnreliable = Boolean(log.truncated || log.readError || log.symlinkBlocked);
+	const pausedUnknown = logUnreliable && !paused;
+	if (pausedUnknown) {
+		paused = null;
+	}
+
 	return {
 		schemaVersion: STREAM_READERS_SCHEMA_VERSION,
 		tab: 'sweep',
@@ -597,14 +599,13 @@ export function readSweepStream(opts = {}) {
 		latestOutcome,
 		paused,
 		pauseReason,
-		rulesPresent: Boolean(rules.data),
 		// Honest [GAP]: RO reader does not verify sweep approval hash-chain breaks or resumeHolds tap.
-		gaps: { pauseIntegrity: true },
+		gaps: { pauseIntegrity: true, pausedUnknown },
 		recent: recent.slice(-MAX_RECENT_ROWS).reverse(),
 		skippedLines: log.skippedLines,
-		truncated: log.truncated || rules.truncated,
-		symlinkBlocked: log.symlinkBlocked || rules.symlinkBlocked,
-		readError: firstError(log.readError, rules.readError),
+		truncated: log.truncated,
+		symlinkBlocked: log.symlinkBlocked,
+		readError: firstError(log.readError),
 	};
 }
 
@@ -844,15 +845,24 @@ export function readDriftStream(opts = {}) {
 		snapshot: cfg.snapshot,
 	});
 	const ev = snap.logs.events;
-	const guard = common && !ev.symlinkBlocked
-		? readSafeJsonl(path.join(path.resolve(common), GUARD_OPEN_LOG), {
-			maxBytes: cap,
-			stopAt: path.resolve(common),
-			tailOnOversize: true,
-			platform,
-			fs: fsImpl,
-		})
-		: { rows: [], skippedLines: 0, truncated: false, symlinkBlocked: false, readError: null };
+	const normalizePreRead = (res) => ({
+		rows: res.rows,
+		skippedLines: Number.isInteger(res.skippedLines) ? res.skippedLines : 0,
+		truncated: Boolean(res.truncated),
+		symlinkBlocked: Boolean(res.symlinkBlocked),
+		readError: res.readError || null,
+	});
+	const guard = isObject(cfg.guardLog) && Array.isArray(cfg.guardLog.rows)
+		? normalizePreRead(cfg.guardLog)
+		: (common
+			? readSafeJsonl(path.join(path.resolve(common), GUARD_OPEN_LOG), {
+				maxBytes: cap,
+				stopAt: path.resolve(common),
+				tailOnOversize: true,
+				platform,
+				fs: fsImpl,
+			})
+			: { rows: [], skippedLines: 0, truncated: false, symlinkBlocked: false, readError: null });
 
 	const expandedSet = new Set();
 	for (const row of ev.rows) {
@@ -873,13 +883,29 @@ export function readDriftStream(opts = {}) {
 		});
 	}
 
-	const fRes = Array.isArray(cfg.findings)
-		? { rows: cfg.findings, skippedLines: 0, truncated: false, symlinkBlocked: false, readError: null }
-		: readLedgerSafe(root, 'findings', cap, { platform, fs: fsImpl });
-	const aRes = Array.isArray(cfg.asks)
-		? { rows: cfg.asks, skippedLines: 0, truncated: false, symlinkBlocked: false, readError: null }
-		: readLedgerSafe(root, 'asks', cap, { platform, fs: fsImpl });
-	const countRows = (rows) => rows.reduce((n, r) => n + (Number.isInteger(r && r.count) ? r.count : 1), 0);
+	const fRes = isObject(cfg.findingsRes) && Array.isArray(cfg.findingsRes.rows)
+		? normalizePreRead(cfg.findingsRes)
+		: (Array.isArray(cfg.findings)
+			? { rows: cfg.findings, skippedLines: 0, truncated: false, symlinkBlocked: false, readError: null }
+			: readLedgerSafe(root, 'findings', cap, { platform, fs: fsImpl }));
+	const aRes = isObject(cfg.asksRes) && Array.isArray(cfg.asksRes.rows)
+		? normalizePreRead(cfg.asksRes)
+		: (Array.isArray(cfg.asks)
+			? { rows: cfg.asks, skippedLines: 0, truncated: false, symlinkBlocked: false, readError: null }
+			: readLedgerSafe(root, 'asks', cap, { platform, fs: fsImpl }));
+	const isActiveLedgerRow = (r) => {
+		if (!isObject(r) || r.kind === 'verify') return false;
+		const verdict = typeof r.verdict === 'string' ? r.verdict.trim().toLowerCase() : '';
+		return !(verdict && NON_ACTIVE_VERDICTS.has(verdict));
+	};
+	const countRows = (rows) => rows.reduce(
+		(n, r) => (isActiveLedgerRow(r) ? n + (Number.isInteger(r.count) && r.count >= 1 ? r.count : 1) : n),
+		0,
+	);
+	const hasSlippedThrough = Boolean(
+		cfg.driftDetail && isObject(cfg.driftDetail.findings) && Number.isInteger(cfg.driftDetail.findings.recurringCount),
+	);
+	const slippedThrough = hasSlippedThrough ? cfg.driftDetail.findings.recurringCount : null;
 
 	return {
 		schemaVersion: STREAM_READERS_SCHEMA_VERSION,
@@ -899,9 +925,9 @@ export function readDriftStream(opts = {}) {
 			findings: countRows(fRes.rows),
 			asks: countRows(aRes.rows),
 		},
-		// Honest [GAP]: slippedThrough recurrence lives in U2 drift-detail.mjs (driftDetail).
-		slippedThrough: null,
-		gaps: { slippedThrough: true },
+		// Honest [GAP] unless caller passes driftDetail from U2 drift-detail.mjs.
+		slippedThrough,
+		gaps: { slippedThrough: !hasSlippedThrough },
 		skippedLines: ev.skippedLines + guard.skippedLines + fRes.skippedLines + aRes.skippedLines,
 		truncated: ev.truncated || guard.truncated || fRes.truncated || aRes.truncated,
 		symlinkBlocked: ev.symlinkBlocked || guard.symlinkBlocked || fRes.symlinkBlocked || aRes.symlinkBlocked,
@@ -940,7 +966,12 @@ export function readScorecardStream(opts = {}) {
 	// Honest [GAP] unless caller passes live shadowRows.
 	let shadowTrial = null;
 	if (Array.isArray(cfg.shadowRows) && cfg.shadowRows.length > 0) {
-		const evalRes = evaluateShadowWindow(cfg.shadowRows, { minRuns: GRADUATION_MIN_RUNS });
+		const normalizedShadowRows = cfg.shadowRows.map((row) => (
+			isObject(row) && (row.hookFault === true || row.canary === true)
+				? { ...row, clean: false }
+				: row
+		));
+		const evalRes = evaluateShadowWindow(normalizedShadowRows, { minRuns: GRADUATION_MIN_RUNS });
 		shadowTrial = {
 			gap: false,
 			active: true,
@@ -953,20 +984,22 @@ export function readScorecardStream(opts = {}) {
 		};
 	}
 
+	const runsUnreadable = Boolean(rRes.readError || rRes.symlinkBlocked);
+
 	return {
 		schemaVersion: STREAM_READERS_SCHEMA_VERSION,
 		tab: 'scorecard',
 		readOnly: true,
 		rollbackLatchPath: null,
-		totalRuns: runRows.length,
+		totalRuns: runsUnreadable ? null : runRows.length,
 		cleanRun: latest ? Boolean(latest.cleanRun) : null,
-		streak: latest && Number.isInteger(latest.streak) ? latest.streak : 0,
+		streak: runsUnreadable ? null : (latest && Number.isInteger(latest.streak) ? latest.streak : 0),
 		streakTarget,
 		recentBuilds,
 		shadowTrial,
 		// Honest [GAP]: stageGrades stay null until stage-grade aggregation is wired.
 		stageGrades: null,
-		gaps: { shadowTrial: shadowTrial === null, stageGrades: true },
+		gaps: { shadowTrial: shadowTrial === null, stageGrades: true, runsLedger: runsUnreadable },
 		skippedLines: rRes.skippedLines,
 		truncated: rRes.truncated || cfgRes.truncated,
 		symlinkBlocked: rRes.symlinkBlocked || cfgRes.symlinkBlocked,
@@ -1003,7 +1036,7 @@ export const STREAM_READER_DESCRIPTORS = Object.freeze([
 		schemaVersion: STREAM_READERS_SCHEMA_VERSION,
 		readOnly: true,
 		rollbackLatchPath: null,
-		sources: Object.freeze(['<git-common>/kit-sweep-approvals.jsonl', '<git-common>/kit-sweep-rules.json']),
+		sources: Object.freeze(['<git-common>/kit-sweep-approvals.jsonl']),
 		build: readSweepStream,
 	}),
 	Object.freeze({
@@ -1071,6 +1104,10 @@ export function buildStreamReadersSnapshot(opts = {}) {
 		snapshot: cfg.snapshot,
 	});
 	const kitConfig = readKitConfig(root, cap, cfg);
+	const hasExplicitVer = cfg.version !== undefined && cfg.version !== null;
+	const repoVersion = hasExplicitVer
+		? { version: safeVersionString(String(cfg.version)), symlinkBlocked: false, readError: null }
+		: readRepoVersion(root, cfg);
 	const sharedOpts = {
 		...cfg,
 		root,
@@ -1078,6 +1115,7 @@ export function buildStreamReadersSnapshot(opts = {}) {
 		snapshot: snap,
 		nowMs: Number.isFinite(cfg.nowMs) ? cfg.nowMs : (Number.isFinite(cfg.now) ? cfg.now : snap.capturedAtMs),
 		_kitConfig: kitConfig,
+		_repoVersion: repoVersion,
 	};
 	const streams = {};
 	for (const desc of STREAM_READER_DESCRIPTORS) {
@@ -1116,9 +1154,23 @@ export function main(argv = process.argv.slice(2)) {
 	let asJson = false;
 	for (let i = 0; i < argv.length; i += 1) {
 		const a = argv[i];
-		if (a === '--root' && argv[i + 1]) { root = path.resolve(argv[i + 1]); i += 1; }
-		else if (a === '--stream' && argv[i + 1]) { streamId = argv[i + 1]; i += 1; }
-		else if (a === '--json') asJson = true;
+		if (a === '--root') {
+			if (!argv[i + 1] || argv[i + 1].startsWith('--')) {
+				process.stderr.write('missing value for --root\n');
+				return 2;
+			}
+			root = path.resolve(argv[i + 1]);
+			i += 1;
+		} else if (a === '--stream') {
+			if (!argv[i + 1] || argv[i + 1].startsWith('--')) {
+				process.stderr.write('missing value for --stream\n');
+				return 2;
+			}
+			streamId = argv[i + 1];
+			i += 1;
+		} else if (a === '--json') {
+			asJson = true;
+		}
 	}
 	const common = resolveCommonDir(root);
 	if (streamId !== null) {
