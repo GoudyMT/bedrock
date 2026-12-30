@@ -440,3 +440,253 @@ test('owner-act passkey URL validation accepts localhost:47831 and *.ts.net and 
 		rmSafe(ws.dir);
 	}
 });
+
+
+// why: catches path/docs leaks in error JSON, missing Allow: GET on 405, or unrejected edge input shapes on /api/visuals
+test('GET /api/visuals/<path> enforces static opaque error codes, Allow: GET on 405, and rejects edge input shapes', async () => {
+	const ws = makeWorkspace('board-vis-shapes-');
+	const prDir = 'pr-229';
+	const ctrl = createBoardServer(ws.root, {
+		common: ws.common,
+		kitToolsDir: path.join(ws.dir, 'kit-tools'),
+		homeDir: ws.dir,
+		pollMs: 0,
+		pingMs: 0,
+		currentPrDir: prDir,
+	});
+	try {
+		writeVisual(ws.root, [prDir, 'clean.svg'], VALID_SVG);
+		writeVisual(ws.root, [prDir, 'empty.svg'], '');
+		fs.writeFileSync(path.join(ws.root, 'docs', 'visuals', prDir, 'bad-utf8.svg'), Buffer.from([0x3c, 0x73, 0x76, 0x67, 0xff, 0xfe, 0x3e]));
+		fs.mkdirSync(path.join(ws.root, 'docs', 'visuals', prDir, 'dir.svg'), { recursive: true });
+
+		const { port } = await listenLoopback(ctrl);
+		const good = await httpRequest({ port, reqPath: `/api/visuals/${prDir}/clean.svg`, headers: { Host: `127.0.0.1:${port}` } });
+		assert.equal(good.status, 200);
+		assert.equal(good.body, VALID_SVG);
+
+		const assertNoPathLeak = (res, label) => {
+			const raw = res.body;
+			const doc = JSON.parse(raw);
+			const normRoot = ws.root.replace(/\\/g, '/');
+			assert.equal(doc.ok, false, `${label}: ok must be false`);
+			assert.equal(doc.schemaVersion, BOARD_SCHEMA_VERSION, `${label}: schemaVersion`);
+			assert.match(String(doc.error || ''), /^[A-Z][A-Z0-9_]{2,48}$/, `${label}: opaque static code, got ${doc.error}`);
+			assert.equal(raw.includes(ws.root), false, `${label}: raw body leaked ws.root`);
+			assert.equal(raw.includes(normRoot), false, `${label}: raw body leaked forward-slash ws.root`);
+			assert.equal(JSON.stringify(doc).includes(ws.root), false, `${label}: doc leaked ws.root`);
+			assert.equal(JSON.stringify(doc).includes(normRoot), false, `${label}: doc leaked forward-slash ws.root`);
+			assert.equal(raw.toLowerCase().includes('docs/visuals'), false, `${label}: leaked docs/visuals`);
+		};
+
+		const cases = [
+			{ reqPath: `/api/visuals/${prDir}/bad%00.svg`, status: 400, code: 'INVALID_VISUAL_PATH' },
+			{ reqPath: `/api/visuals/${prDir}/%252e%252e.svg`, status: 400, code: 'INVALID_VISUAL_PATH' },
+			{ reqPath: `/api/visuals/${prDir}/clean.svg?x=1`, status: 400, code: 'INVALID_VISUAL_PATH' },
+			{ reqPath: `/api/visuals/${prDir}/clean.SVG`, status: 400, code: 'INVALID_VISUAL_PATH' },
+			{ reqPath: `/api/visuals/${prDir}/`, status: 400, code: 'INVALID_VISUAL_PATH' },
+			{ reqPath: `/api/visuals/${prDir}/sub/x.svg`, status: 404, code: 'VISUAL_NOT_FOUND' },
+			{ reqPath: `/api/visuals/${prDir}/dir.svg`, status: 403, code: 'VISUAL_LINK_REJECTED' },
+			{ reqPath: `/api/visuals/${prDir}/empty.svg`, status: 415, code: 'VISUAL_NOT_SVG' },
+			{ reqPath: `/api/visuals/${prDir}/bad-utf8.svg`, status: 403, code: 'VISUAL_ACTIVE_CONTENT_BLOCKED' },
+		];
+		for (const tc of cases) {
+			const res = await httpRequest({ port, reqPath: tc.reqPath, headers: { Host: `127.0.0.1:${port}` } });
+			assert.equal(res.status, tc.status, `${tc.reqPath}: expected ${tc.status}, got ${res.status}`);
+			assertNoPathLeak(res, tc.reqPath);
+			assert.equal(JSON.parse(res.body).error, tc.code, `${tc.reqPath}: error code`);
+		}
+
+		// Method rails: HEAD, OPTIONS, PATCH, POST, PUT, DELETE all return 405 with Allow: GET.
+		for (const method of ['HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT', 'DELETE']) {
+			const res = await httpRequest({
+				port,
+				method,
+				reqPath: `/api/visuals/${prDir}/clean.svg`,
+				headers: { Host: `127.0.0.1:${port}` },
+			});
+			assert.equal(res.status, 405, `${method} must return 405`);
+			assert.equal(res.headers.allow, 'GET', `${method} 405 must include Allow: GET`);
+		}
+
+		// Host rails: localhost:<port> allowed, missing/wrong-port/look-alike Host rejected 403.
+		const okLocalhost = await httpRequest({ port, reqPath: `/api/visuals/${prDir}/clean.svg`, headers: { Host: `localhost:${port}` } });
+		assert.equal(okLocalhost.status, 200);
+		for (const badHost of [`127.0.0.1.evil.example:${port}`, `127.0.0.1:${port + 1}`, '']) {
+			const res = await httpRequest({ port, reqPath: `/api/visuals/${prDir}/clean.svg`, headers: { Host: badHost } });
+			assert.equal(res.status, 403, `bad Host ${JSON.stringify(badHost)} must return 403`);
+		}
+	} finally {
+		await closeCtrl(ctrl);
+		rmSafe(ws.dir);
+	}
+});
+
+// why: catches extended active SVG vectors (case-folded tags/attrs, CSS @import/url, data/use href, BOMs, ns:script, oversize)
+test('GET /api/visuals/<path> blocks extended active SVG vectors and oversized SVGs without echoing payload', async () => {
+	const ws = makeWorkspace('board-vis-extxss-');
+	const prDir = 'pr-229';
+	const ctrl = createBoardServer(ws.root, {
+		common: ws.common,
+		kitToolsDir: path.join(ws.dir, 'kit-tools'),
+		homeDir: ws.dir,
+		pollMs: 0,
+		pingMs: 0,
+		currentPrDir: prDir,
+	});
+	try {
+		writeVisual(ws.root, [prDir, 'clean.svg'], VALID_SVG);
+		const vectors = {
+			'upper-script.svg': '<svg xmlns="http://www.w3.org/2000/svg"><SCRIPT>alert("UPPER_MARKER")</SCRIPT></svg>',
+			'upper-onload.svg': '<svg xmlns="http://www.w3.org/2000/svg" ONLOAD="alert(1)"><rect width="10" height="10"/></svg>',
+			'xlink-js.svg': '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="javascript:alert(1)"><rect width="10" height="10"/></a></svg>',
+			'style-import.svg': '<svg xmlns="http://www.w3.org/2000/svg"><style>@import url("https://evil.example/a.css");</style><rect width="10" height="10"/></svg>',
+			'style-url.svg': '<svg xmlns="http://www.w3.org/2000/svg"><style>rect{fill:url(http://evil.example/p.png)}</style><rect width="10" height="10"/></svg>',
+			'data-href.svg': '<svg xmlns="http://www.w3.org/2000/svg"><a href="data:text/html,<script>alert(1)</script>"><rect width="10" height="10"/></a></svg>',
+			'use-ext.svg': '<svg xmlns="http://www.w3.org/2000/svg"><use href="http://evil.example/s.svg#x"/></svg>',
+			'bom-entity.svg': '\uFEFF<!DOCTYPE svg [<!ENTITY xxe "BOM_XXE">]><svg xmlns="http://www.w3.org/2000/svg"><text>&xxe;</text></svg>',
+			'ns-script.svg': '<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg"><s:script>alert("NS_MARKER")</s:script></svg>',
+		};
+		for (const [name, body] of Object.entries(vectors)) {
+			writeVisual(ws.root, [prDir, name], body);
+		}
+		// UTF-16LE BOM SVG
+		fs.writeFileSync(
+			path.join(ws.root, 'docs', 'visuals', prDir, 'utf16-bom.svg'),
+			Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>', 'utf16le')]),
+		);
+		// Oversized SVG (> 512 KiB)
+		const bigBody = `<svg xmlns="http://www.w3.org/2000/svg"><text>${'A'.repeat(530 * 1024)}</text></svg>`;
+		writeVisual(ws.root, [prDir, 'oversize.svg'], bigBody);
+
+		const { port } = await listenLoopback(ctrl);
+		const ok = await httpRequest({ port, reqPath: `/api/visuals/${prDir}/clean.svg`, headers: { Host: `127.0.0.1:${port}` } });
+		assert.equal(ok.status, 200);
+
+		for (const name of [...Object.keys(vectors), 'utf16-bom.svg']) {
+			const res = await httpRequest({ port, reqPath: `/api/visuals/${prDir}/${name}`, headers: { Host: `127.0.0.1:${port}` } });
+			assert.equal(res.status, 403, `${name} must return 403, got ${res.status}`);
+			const doc = JSON.parse(res.body);
+			assert.equal(doc.ok, false);
+			assert.equal(doc.error, 'VISUAL_ACTIVE_CONTENT_BLOCKED');
+			assert.equal(res.body.includes('UPPER_MARKER'), false);
+			assert.equal(res.body.includes('BOM_XXE'), false);
+			assert.equal(res.body.includes('NS_MARKER'), false);
+			assert.equal(res.body.includes('evil.example'), false);
+		}
+
+		const over = await httpRequest({ port, reqPath: `/api/visuals/${prDir}/oversize.svg`, headers: { Host: `127.0.0.1:${port}` } });
+		assert.equal(over.status, 413);
+		assert.equal(JSON.parse(over.body).error, 'VISUAL_TOO_LARGE');
+	} finally {
+		await closeCtrl(ctrl);
+		rmSafe(ws.dir);
+	}
+});
+
+// why: catches invalid explicit ownerActUrl falling back to localhost in gapTelemetry or missing kit.config.json tailscaleHost
+test('owner-act passkey URL validation rejects look-alike hosts, propagates invalid ownerActUrl to gapTelemetry, and forwards config tailscaleHost', async () => {
+	const ws = makeWorkspace('board-vis-owneract2-');
+	try {
+		const lookAlikes = [
+			'https://evil.ts.net.attacker.com',
+			'https://ts.net',
+			'http://devbox.tail9a2b.ts.net',
+			'https://x.ts.net/path?q=1',
+			'http://localhost:47831/path',
+			'https://devbox.tail9a2b.ts.net@evil.example',
+		];
+		for (const badUrl of lookAlikes) {
+			const snap = buildBoardSnapshot(ws.root, {
+				common: ws.common,
+				kitToolsDir: path.join(ws.dir, 'kit-tools'),
+				homeDir: ws.dir,
+				ownerActUrl: badUrl,
+				needsYou: {
+					pendingRequests: [{ id: 'req-1', kind: 'owner-act', cmd: 'ci-fix gate-yes PR1' }],
+				},
+			});
+			assert.equal(snap.ownerAct.ok, false, `must reject look-alike ${badUrl}`);
+			assert.equal(snap.ownerAct.url, null);
+			assert.equal(snap.gapTelemetry.needsYouPasskey.ownerActUrl, null, `gapTelemetry must not fall back to localhost for ${badUrl}`);
+			assert.equal(snap.gapTelemetry.needsYouPasskey.passkeyLinks[0].eligible, false);
+			assert.equal(snap.gapTelemetry.needsYouPasskey.passkeyLinks[0].mode, 'pc-only');
+			assert.ok(snap.gapTelemetry.needsYouPasskey.gapReason.includes('[GAP]'));
+		}
+
+		// Config board.tailscaleHost must reach gapTelemetry.needsYouPasskey.passkeyOrigins.
+		fs.writeFileSync(path.join(ws.root, 'kit.config.json'), JSON.stringify({
+			board: { tailscaleHost: 'cfgbox.tail7777.ts.net' },
+		}) + '\n', 'utf8');
+		const snapCfgTs = buildBoardSnapshot(ws.root, {
+			common: ws.common,
+			kitToolsDir: path.join(ws.dir, 'kit-tools'),
+			homeDir: ws.dir,
+		});
+		assert.equal(snapCfgTs.ownerAct.ok, true);
+		assert.equal(snapCfgTs.ownerAct.url, 'https://cfgbox.tail7777.ts.net');
+		assert.ok(snapCfgTs.gapTelemetry.needsYouPasskey.passkeyOrigins.includes('https://cfgbox.tail7777.ts.net'));
+
+		// Live /api/snapshot with invalid tailscaleHost: 'evil.example' must never expose evil.example.
+		const ctrl = createBoardServer(ws.root, {
+			common: ws.common,
+			kitToolsDir: path.join(ws.dir, 'kit-tools'),
+			homeDir: ws.dir,
+			pollMs: 0,
+			pingMs: 0,
+			tailscaleHost: 'evil.example',
+		});
+		try {
+			const { port } = await listenLoopback(ctrl);
+			const res = await httpRequest({ port, reqPath: '/api/snapshot', headers: { Host: `127.0.0.1:${port}` } });
+			assert.equal(res.status, 200);
+			const snap = JSON.parse(res.body);
+			assert.equal(res.body.includes('evil.example'), false);
+			assert.equal(snap.ownerAct.tailscaleOrigin, null);
+			assert.equal(snap.gapTelemetry.needsYouPasskey.tailscaleOrigin, null);
+		} finally {
+			await closeCtrl(ctrl);
+		}
+	} finally {
+		rmSafe(ws.dir);
+	}
+});
+
+
+// why: catches repeated git rev-parse spawns per request/poll or stale visuals scope cache after VERSION changes
+test('createBoardServer caches visuals scope across requests and polls and invalidates on VERSION change', async () => {
+	const ws = makeWorkspace('board-vis-cache-');
+	const ctrl = createBoardServer(ws.root, {
+		common: ws.common,
+		kitToolsDir: path.join(ws.dir, 'kit-tools'),
+		homeDir: ws.dir,
+		pollMs: 0,
+		pingMs: 0,
+	});
+	try {
+		writeVisual(ws.root, ['v2.6.6', 'chart.svg'], VALID_SVG);
+		const { port } = await listenLoopback(ctrl);
+		assert.equal(typeof ctrl.getVisualsScopeResolves, 'function');
+
+		// 3 requests + 2 polls with unchanged VERSION/HEAD must resolve visuals scope only once.
+		for (let i = 0; i < 3; i += 1) {
+			const r = await httpRequest({ port, reqPath: '/api/visuals/v2.6.6/chart.svg', headers: { Host: `127.0.0.1:${port}` } });
+			assert.equal(r.status, 403);
+			assert.equal(JSON.parse(r.body).error, 'VISUALS_SCOPE_UNSET');
+		}
+		ctrl.pollOnce();
+		ctrl.pollOnce();
+		assert.equal(ctrl.getVisualsScopeResolves(), 1, 'visuals scope must be cached across repeated requests and polls');
+
+		// Writing VERSION invalidates cache; next request succeeds with 200 and caches the new scope.
+		fs.writeFileSync(path.join(ws.root, 'VERSION'), '2.6.6\n', 'utf8');
+		const ok1 = await httpRequest({ port, reqPath: '/api/visuals/v2.6.6/chart.svg', headers: { Host: `127.0.0.1:${port}` } });
+		assert.equal(ok1.status, 200);
+		const ok2 = await httpRequest({ port, reqPath: '/api/visuals/v2.6.6/chart.svg', headers: { Host: `127.0.0.1:${port}` } });
+		assert.equal(ok2.status, 200);
+		assert.equal(ctrl.getVisualsScopeResolves(), 2, 'cache must invalidate once on VERSION write and stay cached');
+	} finally {
+		await closeCtrl(ctrl);
+		rmSafe(ws.dir);
+	}
+});

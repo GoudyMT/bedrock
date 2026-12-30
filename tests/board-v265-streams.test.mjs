@@ -514,3 +514,283 @@ test('v2.6.6 streams scrub secrets and host paths across /api/snapshot and SSE /
 		rmSafe(ws.dir);
 	}
 });
+
+
+// why: catches SSE dedupe drift when nowMs advances or broadcast storms when a 2nd SSE client connects
+test('pollOnce SSE dedupe holds across advancing nowMs and 2nd client connect does not re-broadcast unchanged streams', async () => {
+	const ws = makeWorkspace('board-v265-dedupe-');
+	const nowMs = Date.parse('2026-12-30T12:10:00.000Z');
+	seedLiveLogs(ws, nowMs);
+
+	const ctrl = createBoardServer(ws.root, {
+		common: ws.common,
+		kitToolsDir: path.join(ws.dir, 'kit-tools'),
+		homeDir: ws.dir,
+		pollMs: 0,
+		pingMs: 0,
+		nowMs,
+		currentPrDir: 'v2.6.6',
+	});
+	let c1 = null;
+	let c2 = null;
+	try {
+		const { port } = await listenLoopback(ctrl);
+		c1 = await openSseClient({ port, reqPath: '/api/stream', headers: { Host: `127.0.0.1:${port}` } });
+		assert.equal(c1.status, 200);
+		assert.equal(ctrl.registry.getStats().activeClients, 1);
+
+		const p1 = ctrl.pollOnce({ nowMs });
+		assert.ok(p1.streamsSent > 0);
+		await c1.waitFor((s) => ALL_V266_STREAMS.every((id) => s.includes(`event: stream:${id}`)));
+		const c1FramesAfterP1 = parseSseFrames(c1.getBuffer()).length;
+
+		// Advancing nowMs without file changes must emit 0 duplicate SSE frames (R5.F1).
+		const pAdvance = ctrl.pollOnce({ nowMs: nowMs + 15000 });
+		assert.equal(pAdvance.streamsSent, 0, 'advancing nowMs with unchanged files must produce 0 SSE broadcasts');
+
+		// Connecting a 2nd SSE client must send initial frames ONLY to c2, NOT re-broadcast to c1 (R5.F7).
+		c2 = await openSseClient({ port, reqPath: '/api/stream?streams=agents,drift', headers: { Host: `127.0.0.1:${port}` } });
+		assert.equal(c2.status, 200);
+		assert.equal(ctrl.registry.getStats().activeClients, 2);
+
+		const p2 = ctrl.pollOnce({ nowMs: nowMs + 20000 });
+		assert.equal(p2.streamsSent, 2, 'only the 2 filtered initial frames for c2 should be sent');
+		await c2.waitFor((s) => s.includes('event: stream:agents') && s.includes('event: stream:drift'));
+
+		// Trigger a real change on ci so c1 flushes; verify c1 never received duplicate agents/drift frames.
+		fs.appendFileSync(path.join(ws.common, 'kit-merge-gate.log'), `${new Date(nowMs + 25000).toISOString()} DISARMED 124\n`, 'utf8');
+		ctrl.pollOnce({ nowMs: nowMs + 25000 });
+		await c1.waitFor((s) => s.includes('"armedPrs":[]'));
+
+		const c1Frames = parseSseFrames(c1.getBuffer());
+		const c1AgentsCount = c1Frames.filter((f) => f.payload.stream === 'agents').length;
+		assert.equal(c1AgentsCount, 1, 'c1 must not receive duplicate agents frame when c2 connects');
+		assert.ok(c1Frames.length === c1FramesAfterP1 + 1, 'c1 should only receive the single mutated ci stream');
+	} finally {
+		if (c1) c1.close();
+		if (c2) c2.close();
+		await closeCtrl(ctrl);
+		rmSafe(ws.dir);
+	}
+});
+
+// why: catches unset visuals scope leaking into gapTelemetry or buildV266Streams exceptions crashing /api/snapshot
+test('buildBoardSnapshot propagates unset visualsScope fail-closed and catches buildV266Streams faults with v266Fault', () => {
+	const ws = makeWorkspace('board-v265-fault-');
+	const nowMs = Date.parse('2026-12-30T12:10:00.000Z');
+	try {
+		// Unset visuals scope (no VERSION, no currentPrDir): gapTelemetry.prVisuals must fail closed with visuals: [].
+		const visFile = path.join(ws.root, 'docs', 'visuals', 'v2.6.6', 'chart.svg');
+		fs.mkdirSync(path.dirname(visFile), { recursive: true });
+		fs.writeFileSync(visFile, '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>', 'utf8');
+
+		const snapUnset = buildBoardSnapshot(ws.root, {
+			common: ws.common,
+			kitToolsDir: path.join(ws.dir, 'kit-tools'),
+			homeDir: ws.dir,
+			nowMs,
+		});
+		assert.equal(snapUnset.visualsScope, null);
+		assert.deepEqual(snapUnset.gapTelemetry.prVisuals.visuals, []);
+		assert.equal(snapUnset.gapTelemetry.prVisuals.scopeUnset, true);
+		assert.ok(snapUnset.gapTelemetry.prVisuals.gapReason.includes('[GAP]'));
+
+		// Fault inside buildV266Streams must be caught with static v266Fault while preserving summary/idle/memory/stream/dashboardSurface.
+		const faultOpts = {
+			common: ws.common,
+			kitToolsDir: path.join(ws.dir, 'kit-tools'),
+			homeDir: ws.dir,
+			nowMs,
+		};
+		Object.defineProperty(faultOpts, 'visuals', {
+			enumerable: true,
+			get() { throw new Error('injected v266 fault'); },
+		});
+		const snapFault = buildBoardSnapshot(ws.root, faultOpts);
+		assert.equal(snapFault.ok, true);
+		assert.equal(snapFault.v266Fault, 'V266_STREAMS_FAULT');
+		assert.deepEqual(snapFault.streams, {});
+		assert.equal(snapFault.streamReaders, null);
+		assert.equal(snapFault.gapTelemetry, null);
+		assert.equal(snapFault.driftDetail, null);
+		assert.equal(snapFault.ownerAct, null);
+		assert.equal(snapFault.visualsScope, null);
+		assert.ok(snapFault.summary && typeof snapFault.summary === 'object');
+		assert.ok(snapFault.stream && typeof snapFault.stream === 'object');
+		assert.ok(snapFault.dashboardSurface && typeof snapFault.dashboardSurface === 'object');
+	} finally {
+		rmSafe(ws.dir);
+	}
+});
+
+// why: catches duplicate disk reads of guard log / ledgers or unclosed drift.slippedThrough in buildV266Streams
+test('buildV266Streams reads guard log and ledgers single-pass and closes drift.slippedThrough from driftDetail', () => {
+	const ws = makeWorkspace('board-v265-singlepass-');
+	const nowMs = Date.parse('2026-12-30T12:10:00.000Z');
+	seedLiveLogs(ws, nowMs);
+	try {
+		const byPath = Object.create(null);
+		const track = (target) => {
+			const k = path.resolve(String(target));
+			byPath[k] = (byPath[k] || 0) + 1;
+		};
+		const countingFs = {
+			lstatSync: (...a) => fs.lstatSync(...a),
+			statSync: (...a) => fs.statSync(...a),
+			readlinkSync: (...a) => fs.readlinkSync(...a),
+			realpathSync: fs.realpathSync,
+			openSync: (target, ...rest) => { track(target); return fs.openSync(target, ...rest); },
+			readFileSync: (target, ...rest) => { track(target); return fs.readFileSync(target, ...rest); },
+			fstatSync: (...a) => fs.fstatSync(...a),
+			readSync: (...a) => fs.readSync(...a),
+			closeSync: (...a) => fs.closeSync(...a),
+		};
+
+		const snap = buildBoardSnapshot(ws.root, {
+			common: ws.common,
+			kitToolsDir: path.join(ws.dir, 'kit-tools'),
+			homeDir: ws.dir,
+			nowMs,
+			fs: countingFs,
+		});
+
+		const expectedOnce = [
+			...LIVE_LOG_BASENAMES.map((f) => path.resolve(ws.common, f)),
+			path.resolve(ws.common, 'kit-guard-open.log'),
+			path.resolve(ws.root, 'docs', 'ledger', 'findings.jsonl'),
+			path.resolve(ws.root, 'docs', 'ledger', 'asks.jsonl'),
+			path.resolve(ws.root, 'docs', 'ledger', 'runs.jsonl'),
+		];
+		for (const full of expectedOnce) {
+			assert.equal(byPath[full], 1, `expected exactly 1 read of ${full}, got ${byPath[full]}`);
+		}
+		const obsPath = path.resolve(ws.common, 'kit-drift-observations.jsonl');
+		assert.ok((byPath[obsPath] || 0) <= 1, `expected <= 1 read of ${obsPath}, got ${byPath[obsPath]}`);
+
+		// drift.slippedThrough must be closed from driftDetail.findings.recurringCount.
+		assert.equal(snap.streams.drift.slippedThrough, snap.driftDetail.findings.recurringCount);
+		assert.equal(snap.streams.drift.slippedThrough, 1);
+		assert.equal(snap.streams.drift.gaps.slippedThrough, false);
+
+		// Cross-unit parity directly comparing streamReaders vs gapTelemetry and driftDetail.
+		assert.equal(snap.streamReaders.streams.agents.activeLeaseCount, snap.gapTelemetry.blindReviewers.activeReviewerLeases);
+		assert.equal(snap.streamReaders.streams.build.activeLaneCount, snap.gapTelemetry.dagRollover.activeLanes.length);
+		assert.equal(snap.streamReaders.streams.sweep.totalEntries, snap.gapTelemetry.blindReviewers.approvalCount);
+		assert.equal(snap.streamReaders.streams.drift.stoppedAutomatically.totalRows, snap.driftDetail.guardOpen.totalRows);
+		assert.equal(snap.streamReaders.streams.drift.ledgerCounts.asks, snap.gapTelemetry.needsYouPasskey.totalAsks);
+	} finally {
+		rmSafe(ws.dir);
+	}
+});
+
+// why: catches invalid SSE stream queries (unknown slug, empty, duplicates, over-long) or foreign Host acceptance
+test('SSE /api/stream rejects unknown, empty, duplicate, and over-long stream queries and foreign Host', async () => {
+	const ws = makeWorkspace('board-v265-ssequeries-');
+	const ctrl = createBoardServer(ws.root, {
+		common: ws.common,
+		kitToolsDir: path.join(ws.dir, 'kit-tools'),
+		homeDir: ws.dir,
+		pollMs: 0,
+		pingMs: 0,
+	});
+	try {
+		const { port } = await listenLoopback(ctrl);
+		const longList = Array.from({ length: 21 }, (_, i) => `agents`).join(',');
+		const badQueries = [
+			'/api/stream?streams=notARealStream',
+			'/api/stream?streams=',
+			'/api/stream?stream=',
+			'/api/stream?streams=agents,agents',
+			`/api/stream?streams=${longList}`,
+			'/api/stream?streams=agents,bad/slug',
+		];
+		for (const reqPath of badQueries) {
+			const res = await httpRequest({ port, reqPath, headers: { Host: `127.0.0.1:${port}` } });
+			assert.equal(res.status, 400, `${reqPath} must return 400, got ${res.status}`);
+			assert.equal(JSON.parse(res.body).error, 'INVALID_STREAM', `${reqPath} error code`);
+		}
+
+		const foreign = await httpRequest({ port, reqPath: '/api/stream', headers: { Host: 'evil.example:4718' } });
+		assert.equal(foreign.status, 403);
+	} finally {
+		await closeCtrl(ctrl);
+		rmSafe(ws.dir);
+	}
+});
+
+// why: catches crashes on empty workspace, corrupt JSONL, symlinked/hardlinked logs, oversize logs, or stuck gap fields
+test('v2.6.6 streams handle empty workspace, corrupt JSONL, symlink/hardlink, oversize logs, and gap flip cleanly', () => {
+	const ws = makeWorkspace('board-v265-failmodes-');
+	const nowMs = Date.parse('2026-12-30T12:10:00.000Z');
+	try {
+		// 1. Empty workspace: no throw, schemaVersion 1, documented gaps.
+		const emptySnap = buildBoardSnapshot(ws.root, {
+			common: ws.common,
+			kitToolsDir: path.join(ws.dir, 'kit-tools'),
+			homeDir: ws.dir,
+			nowMs,
+		});
+		assert.equal(emptySnap.ok, true);
+		assert.equal(emptySnap.schemaVersion, BOARD_SCHEMA_VERSION);
+		assert.equal(emptySnap.streams.scorecard.totalRuns, 0);
+		assert.equal(emptySnap.streams.scorecard.shadowTrial, null);
+		assert.equal(emptySnap.streams.scorecard.gaps.shadowTrial, true);
+
+		// 2. Corrupt JSONL line is skipped/counted non-fatally.
+		fs.writeFileSync(
+			path.join(ws.common, 'kit-events.jsonl'),
+			'{not-json\n' + JSON.stringify({ kind: 'fence-expand', at: new Date(nowMs - 1000).toISOString(), file: 'user/kit-tools/board.mjs' }) + '\n',
+			'utf8',
+		);
+		const corruptSnap = buildBoardSnapshot(ws.root, {
+			common: ws.common,
+			kitToolsDir: path.join(ws.dir, 'kit-tools'),
+			homeDir: ws.dir,
+			nowMs,
+		});
+		assert.equal(corruptSnap.ok, true);
+		assert.equal(corruptSnap.streams.drift.planExpansions.count, 1);
+		assert.ok(corruptSnap.streams.drift.skippedLines >= 1);
+
+		// 3. Hardlinked log is refused fail-closed.
+		const evPath = path.join(ws.common, 'kit-events.jsonl');
+		const hardAlias = path.join(ws.dir, 'events-hardlink.jsonl');
+		fs.linkSync(evPath, hardAlias);
+		const hardSnap = buildBoardSnapshot(ws.root, {
+			common: ws.common,
+			kitToolsDir: path.join(ws.dir, 'kit-tools'),
+			homeDir: ws.dir,
+			nowMs,
+		});
+		assert.equal(hardSnap.ok, true);
+		assert.equal(hardSnap.streams.drift.symlinkBlocked, true);
+		fs.unlinkSync(hardAlias);
+
+		// 4. Oversize log is capped/truncated cleanly.
+		const bigLine = JSON.stringify({ kind: 'build-stage', at: new Date(nowMs - 1000).toISOString(), detail: 'x'.repeat(200) }) + '\n';
+		fs.writeFileSync(evPath, bigLine.repeat(3000), 'utf8');
+		const overSnap = buildBoardSnapshot(ws.root, {
+			common: ws.common,
+			kitToolsDir: path.join(ws.dir, 'kit-tools'),
+			homeDir: ws.dir,
+			nowMs,
+		});
+		assert.equal(overSnap.ok, true);
+		assert.equal(overSnap.streams.build.truncated, true);
+
+		// 5. Gap field flips non-null once source data (shadowRows) exists.
+		const flipSnap = buildBoardSnapshot(ws.root, {
+			common: ws.common,
+			kitToolsDir: path.join(ws.dir, 'kit-tools'),
+			homeDir: ws.dir,
+			nowMs,
+			streamReadersOpts: {
+				shadowRows: [{ run: 'v2.6.6', clean: true, hookFault: false, canary: false }],
+			},
+		});
+		assert.ok(flipSnap.streams.scorecard.shadowTrial !== null);
+		assert.equal(flipSnap.streams.scorecard.gaps.shadowTrial, false);
+	} finally {
+		rmSafe(ws.dir);
+	}
+});
