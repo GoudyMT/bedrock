@@ -655,6 +655,7 @@
     "tests/doc-freshness.test.mjs",
     "tests/drift-emit.test.mjs",
     "tests/event-log.test.mjs",
+    "tests/gap-telemetry.test.mjs",
     "tests/guards-hold.test.mjs",
     "tests/guards-outside.test.mjs",
     "tests/harvest-fleet-evals.test.mjs",
