@@ -126,16 +126,25 @@ function runCli(args, env = process.env) {
 test('clean control fixture exits 0 with ok true, hookFault false, and 0 prompts', () => {
 	const dir = makeTempDir();
 	try {
-		makeFixture(dir);
-		const res = runCli(['--root', dir, '--json']);
-		assert.equal(res.status, 0, res.stderr);
-		const data = JSON.parse(res.stdout);
+		const fx = makeFixture(dir);
+		const out = [];
+		const err = [];
+		const status = main(['--root', dir, '--json'], {
+			slopScript: fx.slopScript,
+			coherenceScript: fx.coherenceScript,
+			latencyScript: fx.latencyScript,
+			stdout: (s) => out.push(s),
+			stderr: (s) => err.push(s),
+		});
+		assert.equal(status, 0, err.join(''));
+		const data = JSON.parse(out.join(''));
 		assert.equal(data.ok, true);
 		assert.equal(data.advisory, true);
 		assert.equal(data.hookFault, false);
 		assert.equal(data.rollbackLatchPath, null);
 		assert.equal(data.fleetSkippedLines, 0);
 		assert.equal(data.sources.fleet.present, false);
+		assert.equal(data.sources.fleet.gap, true);
 		assert.deepEqual(data.prompts, []);
 		assert.deepEqual(data.items, []);
 		assert.deepEqual(data.sourceFaults, []);
@@ -221,7 +230,7 @@ test('unifies slop, exit-1 coherence JSON, latency, and 30% corrupt fleet log in
 			'{"id":"FC-GUARD-PARITY","stage":"prevention","occurrences":1}',
 		].join('\n') + '\n';
 
-		makeFixture(dir, {
+		const fx = makeFixture(dir, {
 			twinsContent: twins,
 			slopPayload,
 			coherencePayload,
@@ -230,9 +239,17 @@ test('unifies slop, exit-1 coherence JSON, latency, and 30% corrupt fleet log in
 			fleetContent: fleetLines,
 		});
 
-		const res = runCli(['--root', dir, '--json', '--limit', '5']);
-		assert.equal(res.status, 0, res.stderr);
-		const data = JSON.parse(res.stdout);
+		const out = [];
+		const err = [];
+		const status = main(['--root', dir, '--json', '--limit', '5'], {
+			slopScript: fx.slopScript,
+			coherenceScript: fx.coherenceScript,
+			latencyScript: fx.latencyScript,
+			stdout: (s) => out.push(s),
+			stderr: (s) => err.push(s),
+		});
+		assert.equal(status, 0, err.join(''));
+		const data = JSON.parse(out.join(''));
 		assert.equal(data.ok, true);
 		assert.equal(data.hookFault, false);
 		assert.equal(data.rollbackLatchPath, null);
@@ -243,6 +260,7 @@ test('unifies slop, exit-1 coherence JSON, latency, and 30% corrupt fleet log in
 
 		const allIds = data.items.map((item) => item.id);
 		assert.ok(!allIds.includes('SLOP-mirroredOnlyHelper'), 'mirror-only slop group must be deduped');
+		assert.ok(!allIds.includes('FLEET-CTL-01'), 'control fleet row must be excluded');
 		assert.ok(allIds.includes('LAT-slow-hook-demo.cjs'));
 		assert.ok(allIds.includes('COH-FAULT-doc-code-drift'));
 		assert.ok(allIds.includes('SLOP-readShadowRows'));
@@ -284,27 +302,48 @@ test('fails closed with exit 1 and hookFault true on missing or malformed reject
 	const dirBad = makeTempDir('wa-bad-');
 	const dirEmpty = makeTempDir('wa-empty-');
 	try {
-		makeFixture(dirMissing, { rejectedContent: null });
-		const r1 = runCli(['--root', dirMissing, '--json']);
-		assert.equal(r1.status, 1);
-		const d1 = JSON.parse(r1.stdout);
+		const fx1 = makeFixture(dirMissing, { rejectedContent: null });
+		const out1 = [];
+		const s1 = main(['--root', dirMissing, '--json'], {
+			slopScript: fx1.slopScript,
+			coherenceScript: fx1.coherenceScript,
+			latencyScript: fx1.latencyScript,
+			stdout: (s) => out1.push(s),
+		});
+		assert.equal(s1, 1);
+		const d1 = JSON.parse(out1.join(''));
 		assert.equal(d1.ok, false);
 		assert.equal(d1.hookFault, true);
 		assert.ok(d1.sourceFaults.length > 0);
+		assert.ok(d1.sourceFaults.some((f) => f.includes('rejected')));
 
-		makeFixture(dirBad, { rejectedContent: '{"id":"S1"}\n{broken-json\n' });
-		const r2 = runCli(['--root', dirBad, '--json']);
-		assert.equal(r2.status, 1);
-		const d2 = JSON.parse(r2.stdout);
+		const fx2 = makeFixture(dirBad, { rejectedContent: '{"id":"S1"}\n{broken-json\n' });
+		const out2 = [];
+		const s2 = main(['--root', dirBad, '--json'], {
+			slopScript: fx2.slopScript,
+			coherenceScript: fx2.coherenceScript,
+			latencyScript: fx2.latencyScript,
+			stdout: (s) => out2.push(s),
+		});
+		assert.equal(s2, 1);
+		const d2 = JSON.parse(out2.join(''));
 		assert.equal(d2.ok, false);
 		assert.equal(d2.hookFault, true);
+		assert.ok(d2.sourceFaults.some((f) => f.includes('rejected')));
 
-		makeFixture(dirEmpty, { rejectedContent: '\n   \n' });
-		const r3 = runCli(['--root', dirEmpty, '--json']);
-		assert.equal(r3.status, 1);
-		const d3 = JSON.parse(r3.stdout);
+		const fx3 = makeFixture(dirEmpty, { rejectedContent: '\n   \n' });
+		const out3 = [];
+		const s3 = main(['--root', dirEmpty, '--json'], {
+			slopScript: fx3.slopScript,
+			coherenceScript: fx3.coherenceScript,
+			latencyScript: fx3.latencyScript,
+			stdout: (s) => out3.push(s),
+		});
+		assert.equal(s3, 1);
+		const d3 = JSON.parse(out3.join(''));
 		assert.equal(d3.ok, false);
 		assert.equal(d3.hookFault, true);
+		assert.ok(d3.sourceFaults.some((f) => f.includes('rejected')));
 	} finally {
 		fs.rmSync(dirMissing, { recursive: true, force: true });
 		fs.rmSync(dirBad, { recursive: true, force: true });
@@ -351,18 +390,25 @@ test('rejects symlink or directory junction with exit 1 and hookFault true', () 
 		const realTarget = path.join(base, 'real-docs');
 		writeFile(path.join(realTarget, 'rejected-' + 'ideas.jsonl'), '{"id":"S1","title":"t","reason":"r"}\n');
 		const root = path.join(base, 'repo');
-		makeFixture(root, { rejectedContent: null });
+		const fx = makeFixture(root, { rejectedContent: null });
 		const evalsParent = path.join(root, 'docs');
 		fs.mkdirSync(evalsParent, { recursive: true });
 		const linkPath = path.join(evalsParent, 'evals');
 		fs.symlinkSync(realTarget, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
 
-		const res = runCli(['--root', root, '--json']);
-		assert.equal(res.status, 1);
-		const data = JSON.parse(res.stdout);
+		const out = [];
+		const status = main(['--root', root, '--json'], {
+			slopScript: fx.slopScript,
+			coherenceScript: fx.coherenceScript,
+			latencyScript: fx.latencyScript,
+			stdout: (s) => out.push(s),
+		});
+		assert.equal(status, 1);
+		const data = JSON.parse(out.join(''));
 		assert.equal(data.ok, false);
 		assert.equal(data.hookFault, true);
 		assert.ok(data.sourceFaults.length > 0);
+		assert.ok(data.sourceFaults.some((f) => /symlink|junction/i.test(f)));
 	} finally {
 		fs.rmSync(base, { recursive: true, force: true });
 	}
@@ -375,24 +421,39 @@ test('scrubs secrets and host paths from --cid, briefs, and sourceFaults', () =>
 	const fakeTok = 'ghp_' + 'A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8';
 	const fakeHostPath = 'C:\\Users\\Alice\\secret-repo\\key.pem';
 	try {
-		makeFixture(dirFault, {
+		const fxFault = makeFixture(dirFault, {
 			coherenceCode: `process.stderr.write(${JSON.stringify(`boom ${fakeTok} at ${fakeHostPath}\n`)}); process.exit(2);\n`,
 		});
-		const res = runCli(['--root', dirFault, '--json', '--cid', `cid-${fakeTok}-${fakeHostPath}`]);
-		assert.equal(res.status, 1);
-		assert.ok(!res.stdout.includes(fakeTok), 'stdout leaked token');
-		assert.ok(!res.stdout.includes('Users\\Alice'), 'stdout leaked host path');
-		assert.ok(!res.stderr.includes(fakeTok), 'stderr leaked token');
-		const data = JSON.parse(res.stdout);
+		const outFault = [];
+		const errFault = [];
+		const statusFault = main(['--root', dirFault, '--json', '--cid', `cid-${fakeTok}-${fakeHostPath}`], {
+			slopScript: fxFault.slopScript,
+			coherenceScript: fxFault.coherenceScript,
+			latencyScript: fxFault.latencyScript,
+			stdout: (s) => outFault.push(s),
+			stderr: (s) => errFault.push(s),
+		});
+		const rawFaultOut = outFault.join('');
+		const rawFaultErr = errFault.join('');
+		assert.equal(statusFault, 1);
+		const data = JSON.parse(rawFaultOut);
+		assert.ok(!JSON.stringify(data).includes('Alice'), 'parsed JSON leaked Alice');
+		assert.ok(!JSON.stringify(data).includes('secret-repo'), 'parsed JSON leaked secret-repo');
+		assert.ok(!rawFaultOut.includes(fakeTok), 'stdout leaked token');
+		assert.ok(!rawFaultOut.includes('Users\\Alice'), 'stdout leaked host path');
+		assert.ok(!rawFaultErr.includes(fakeTok), 'stderr leaked token');
 		assert.equal(data.hookFault, true);
 		assert.ok(typeof data.cid === 'string' && !data.cid.includes(fakeTok));
+		assert.ok(!data.cid.includes('Alice'), 'cid leaked Alice');
+		assert.ok(!data.cid.includes('secret-repo'), 'cid leaked secret-repo');
 		assert.ok(data.sourceFaults.length > 0);
 		for (const f of data.sourceFaults) {
 			assert.ok(!f.includes(fakeTok), 'sourceFault leaked token');
 			assert.ok(!f.includes('Users\\Alice'), 'sourceFault leaked host path');
+			assert.ok(!f.includes('Alice'), 'sourceFault leaked Alice');
 		}
 
-		makeFixture(dirBrief, {
+		const fxBrief = makeFixture(dirBrief, {
 			coherencePayload: {
 				ok: false,
 				elapsedMs: 10,
@@ -403,11 +464,21 @@ test('scrubs secrets and host paths from --cid, briefs, and sourceFaults', () =>
 			},
 			coherenceExit: 1,
 		});
-		const resBrief = runCli(['--root', dirBrief, '--json', '--cid', `ok-${fakeTok}`]);
-		assert.equal(resBrief.status, 0, resBrief.stderr);
-		assert.ok(!resBrief.stdout.includes(fakeTok), 'brief stdout leaked token');
-		assert.ok(!resBrief.stdout.includes('Users\\Alice'), 'brief stdout leaked host path');
-		const dataBrief = JSON.parse(resBrief.stdout);
+		const outBrief = [];
+		const errBrief = [];
+		const statusBrief = main(['--root', dirBrief, '--json', '--cid', `ok-${fakeTok}`], {
+			slopScript: fxBrief.slopScript,
+			coherenceScript: fxBrief.coherenceScript,
+			latencyScript: fxBrief.latencyScript,
+			stdout: (s) => outBrief.push(s),
+			stderr: (s) => errBrief.push(s),
+		});
+		const rawBriefOut = outBrief.join('');
+		assert.equal(statusBrief, 0, errBrief.join(''));
+		const dataBrief = JSON.parse(rawBriefOut);
+		assert.ok(!JSON.stringify(dataBrief).includes('Alice'), 'brief parsed JSON leaked Alice');
+		assert.ok(!rawBriefOut.includes(fakeTok), 'brief stdout leaked token');
+		assert.ok(!rawBriefOut.includes('Users\\Alice'), 'brief stdout leaked host path');
 		assert.equal(dataBrief.prompts.length, 1);
 		assert.ok(!dataBrief.prompts[0].brief.includes(fakeTok));
 		assert.ok(!dataBrief.prompts[0].brief.includes('Users\\Alice'));
@@ -422,18 +493,30 @@ test('fails closed with exit 1 and hookFault true when a sub-auditor is missing 
 	const dirMissing = makeTempDir('wa-noaud-');
 	const dirCrash = makeTempDir('wa-crash-');
 	try {
-		makeFixture(dirMissing, { latencyCode: null });
-		const r1 = runCli(['--root', dirMissing, '--json']);
-		assert.equal(r1.status, 1);
-		const d1 = JSON.parse(r1.stdout);
+		const fxMissing = makeFixture(dirMissing, { latencyCode: null });
+		const out1 = [];
+		const s1 = main(['--root', dirMissing, '--json'], {
+			slopScript: fxMissing.slopScript,
+			coherenceScript: fxMissing.coherenceScript,
+			latencyScript: fxMissing.latencyScript,
+			stdout: (s) => out1.push(s),
+		});
+		assert.equal(s1, 1);
+		const d1 = JSON.parse(out1.join(''));
 		assert.equal(d1.ok, false);
 		assert.equal(d1.hookFault, true);
 		assert.ok(d1.sourceFaults.some((s) => s.includes('latency')));
 
-		makeFixture(dirCrash, { slopCode: 'throw new Error("slop boom");\n' });
-		const r2 = runCli(['--root', dirCrash, '--json']);
-		assert.equal(r2.status, 1);
-		const d2 = JSON.parse(r2.stdout);
+		const fxCrash = makeFixture(dirCrash, { slopCode: 'throw new Error("slop boom");\n' });
+		const out2 = [];
+		const s2 = main(['--root', dirCrash, '--json'], {
+			slopScript: fxCrash.slopScript,
+			coherenceScript: fxCrash.coherenceScript,
+			latencyScript: fxCrash.latencyScript,
+			stdout: (s) => out2.push(s),
+		});
+		assert.equal(s2, 1);
+		const d2 = JSON.parse(out2.join(''));
 		assert.equal(d2.ok, false);
 		assert.equal(d2.hookFault, true);
 		assert.ok(d2.sourceFaults.some((s) => s.includes('slop')));
@@ -447,7 +530,12 @@ test('fails closed with exit 1 and hookFault true when a sub-auditor is missing 
 test('optional --ci-audit ingests findings and fails closed when missing', () => {
 	const dir = makeTempDir('wa-ci-');
 	try {
-		makeFixture(dir);
+		const fx = makeFixture(dir);
+		const stubs = {
+			slopScript: fx.slopScript,
+			coherenceScript: fx.coherenceScript,
+			latencyScript: fx.latencyScript,
+		};
 		const ciFile = path.join(dir, 'ci-report.json');
 		writeFile(
 			ciFile,
@@ -459,13 +547,20 @@ test('optional --ci-audit ingests findings and fails closed when missing', () =>
 				}) +
 				'\n',
 		);
-		const okRes = runWeakAreasAudit({ root: dir, ciAudit: ciFile, limit: 5 });
+		const okRes = runWeakAreasAudit({ root: dir, ciAudit: ciFile, limit: 5, ...stubs });
 		assert.equal(okRes.exitCode, 0);
 		assert.equal(okRes.report.ok, true);
 		assert.equal(okRes.report.sources.ciAudit.present, true);
 		assert.ok(okRes.report.items.some((x) => x.source === 'ci-audit'));
+		assert.deepEqual(
+			okRes.report.items.map((x) => ({ id: x.id, score: x.score })),
+			[
+				{ id: 'CI-test_flake', score: 80 },
+				{ id: 'CI-pr_base_moved', score: 74 },
+			],
+		);
 
-		const badRes = runWeakAreasAudit({ root: dir, ciAudit: path.join(dir, 'missing-ci.json'), limit: 5 });
+		const badRes = runWeakAreasAudit({ root: dir, ciAudit: path.join(dir, 'missing-ci.json'), limit: 5, ...stubs });
 		assert.equal(badRes.exitCode, 1);
 		assert.equal(badRes.report.hookFault, true);
 	} finally {
@@ -475,18 +570,42 @@ test('optional --ci-audit ingests findings and fails closed when missing', () =>
 
 // why: catches programmatic main() failing on a clean fixture or honoring env bypass variables (NG #506).
 test('main() returns 0 on clean fixture and ignores bypass env variables', () => {
-	const dir = makeTempDir('wa-main-');
+	const dirFault = makeTempDir('wa-main-f-');
+	const dirClean = makeTempDir('wa-main-ok-');
+	const prevSkip = process.env.KIT_SKIP_WEAK_AREAS;
+	const prevBypass = process.env.WEAK_AREAS_BYPASS;
 	try {
-		makeFixture(dir, { rejectedContent: null });
-		const res = runCli(['--root', dir, '--json'], {
+		makeFixture(dirFault, { rejectedContent: null });
+		const res = runCli(['--root', dirFault, '--json'], {
 			...process.env,
 			KIT_SKIP_WEAK_AREAS: '1',
 			WEAK_AREAS_BYPASS: '1',
 		});
 		assert.equal(res.status, 1, 'env bypass must not disable fail-closed check');
-		assert.equal(typeof main, 'function');
+
+		const fxClean = makeFixture(dirClean);
+		process.env.KIT_SKIP_WEAK_AREAS = '1';
+		process.env.WEAK_AREAS_BYPASS = '1';
+		const outClean = [];
+		const errClean = [];
+		const cleanCode = main(['--root', dirClean, '--json'], {
+			slopScript: fxClean.slopScript,
+			coherenceScript: fxClean.coherenceScript,
+			latencyScript: fxClean.latencyScript,
+			stdout: (s) => outClean.push(s),
+			stderr: (s) => errClean.push(s),
+		});
+		assert.equal(cleanCode, 0, errClean.join(''));
+		const cleanData = JSON.parse(outClean.join(''));
+		assert.equal(cleanData.ok, true);
+		assert.equal(cleanData.hookFault, false);
 	} finally {
-		fs.rmSync(dir, { recursive: true, force: true });
+		if (prevSkip === undefined) delete process.env.KIT_SKIP_WEAK_AREAS;
+		else process.env.KIT_SKIP_WEAK_AREAS = prevSkip;
+		if (prevBypass === undefined) delete process.env.WEAK_AREAS_BYPASS;
+		else process.env.WEAK_AREAS_BYPASS = prevBypass;
+		fs.rmSync(dirFault, { recursive: true, force: true });
+		fs.rmSync(dirClean, { recursive: true, force: true });
 	}
 });
 
