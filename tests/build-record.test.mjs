@@ -95,11 +95,9 @@ test('CI checks the build record on every PR that moves VERSION', () => {
 	// The build 17 sweep: the base commit's copy of the record check runs, reading this PR's tree.
 	assert.match(step, /if git diff --quiet "\$PR_BASE" HEAD -- VERSION; then .*; else KIT_RECORD_ROOT=\. node "\$B" check; fi/); // pin: 1
 	assert.match(step, /B="\$RUNNER_TEMP\/base\/scripts\/build-record\.mjs"/);
-	// The build 14 sweep: a PR that left VERSION alone had no fix ledger read, so a guard fix could ship with no row. A
-	// change install reads now owes the bump, by the base's own rule.
-	// pin: 1 (GitHub runs these lines)
-	assert.match(step, /git show "\$PR_BASE:scripts\/pr-scope\.mjs" > "\$RUNNER_TEMP\/pr-scope\.mjs"/);
-	assert.match(step, /node "\$RUNNER_TEMP\/pr-scope\.mjs" --install "\$PR_BASE"[^\n]*install=false[^\n]*exit 1/);
+	// v2.6.5 U6: hotfix/patch PRs with unchanged VERSION are decoupled from build-record owed bumps; moved VERSION still checks.
+	assert.match(step, /VERSION unchanged: hotfix\/patch PR - no build record owed/);
+	assert.doesNotMatch(step, /pr-scope\.mjs/);
 	// K105: the same PR's fix ledger is read by the test check, which states each named test's verdict.
 	const check = ci.split('- name: Test check\n')[1].split('- name:')[0];
 	assert.match(check, /if ! git diff --quiet "\$BASE_SHA" HEAD -- VERSION; then record=\(--record "docs\/builds\/\$\(tr -d '\\r\\n' < VERSION\)\.json"\); fi/); // pin: 1
@@ -1140,6 +1138,7 @@ test('U1 Intake #50 choice B: rec.visuals.itemIds binds a folded multi-image gal
 //   release: { brand, headline, visualCaption, items: [string], safety }
 //   metric lines carry no ASCII bars; the PR H1 of a dual body is "## <buildTitle> (v<version>)"
 test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', async (t) => {
+	assert.doesNotMatch(fs.readFileSync(path.resolve('user/kit-tools/audits/pr-body-audit.mjs'), 'utf8'), /every retest: commit of the PR is named in the body/, 'v2.6.5 U6 moved K367 retest visibility to CI step summary');
 	assert.equal(JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8')).cardFormat, 'dual', 'kit.config.json uses cardFormat "dual" for PR Body v4');
 	assert.match(fs.readFileSync(path.resolve('scripts/build-record.mjs'), 'utf8'), /export function buildTitleFaults/);
 	const br = await import('../scripts/build-record.mjs');
@@ -1432,15 +1431,17 @@ test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', 
 		const rec = V4();
 		const body = prBody(rec);
 		const dir = recDir(rec);
-		// With PR_BASE set in a non-git temp dir, pr-body-audit fails the PR_BASE row (exit 1); if lean continued past import,
-		// lean would run a second gitRead + rows pass and could clobber exitCode or print a second verdict.
-		fs.writeFileSync(path.join(dir, 'body.md'), body);
-		const badEnv = { ...process.env, PR_BASE: 'origin/no-such-base-ref' };
-		const rFail = spawnSync(process.execPath, [path.resolve(lean), path.join(dir, 'body.md'), rec.title, '31'], { cwd: dir, encoding: 'utf8', env: badEnv });
+		// With a DUAL body missing the required Safety checks section, pr-body-audit fails (exit 1); if lean continued past import,
+		// lean would run a second audit pass and could clobber exitCode or print a second verdict.
+		const badBody = body.replace('## Safety checks and rollback', '## Omitted section');
+		assert.notEqual(badBody, body, 'fixture must drop Safety checks heading');
+		fs.writeFileSync(path.join(dir, 'body.md'), badBody);
+		const rFail = spawnSync(process.execPath, [path.resolve(lean), path.join(dir, 'body.md'), rec.title, '31'], { cwd: dir, encoding: 'utf8' });
 		assert.equal(rFail.status, 1, rFail.stdout + rFail.stderr);
 		assert.equal((rFail.stdout.match(/AUDIT (?:PASSED|FAILED)/g) || []).length, 1, `lean ran past DUAL delegation:\n${rFail.stdout}`);
-		assert.equal((rFail.stdout.match(/every retest: commit of the PR is named in the body/g) || []).length, 1, 'PR_BASE check ran twice');
-		const rOk = runAudit(lean, dir, rec, body);
+		assert.equal((rFail.stdout.match(/FAIL\s+human half:/g) || []).length, 1, 'DUAL audit check ran twice');
+		fs.writeFileSync(path.join(dir, 'body.md'), body);
+		const rOk = spawnSync(process.execPath, [path.resolve(lean), path.join(dir, 'body.md'), rec.title, '31'], { cwd: dir, encoding: 'utf8', env: { ...process.env, PR_BASE: 'origin/no-such-base-ref' } });
 		assert.equal(rOk.status, 0, failed(rOk));
 		assert.equal((rOk.stdout.match(/AUDIT PASSED/g) || []).length, 1);
 		// A Lean body quoting boundary markers in inline code or a fenced block stays Lean (not DUAL).
@@ -2830,24 +2831,23 @@ test('R1 Build record step defers owed bump on Draft PR, fails on non-Draft, and
 		},
 	});
 
-	// 1. Draft PR with unchanged VERSION and install=true -> owed message + exit 0.
+	// 1. Draft PR with unchanged VERSION -> hotfix/patch decoupled, exit 0.
 	const draftOwed = runStep({ PR_DRAFT: 'true', STUB_INSTALL: 'true' });
-	assert.equal(draftOwed.status, 0, `Draft PR with owed build record must exit 0: ${draftOwed.stdout}${draftOwed.stderr}`);
-	// pin: 4 owner-locked words
-	assert.match(draftOwed.stdout, /owed: move VERSION and add its build record before Ready/);
-	assert.doesNotMatch(draftOwed.stdout, /VERSION unchanged: no build record owed/);
+	assert.equal(draftOwed.status, 0, `Draft PR with unchanged VERSION must exit 0: ${draftOwed.stdout}${draftOwed.stderr}`);
+	assert.match(draftOwed.stdout, /VERSION unchanged: hotfix\/patch PR - no build record owed/);
+	assert.doesNotMatch(draftOwed.stdout, /BUILD_RECORD_CHECK_RAN/);
 
-	// 2. Non-Draft PR (PR_DRAFT=false and empty) with unchanged VERSION and install=true -> exit 1.
+	// 2. Non-Draft PR (PR_DRAFT=false and empty) with unchanged VERSION -> hotfix/patch decoupled, exit 0.
 	for (const val of ['false', '']) {
-		const readyFail = runStep({ PR_DRAFT: val, STUB_INSTALL: 'true' });
-		assert.equal(readyFail.status, 1, `Non-Draft PR (PR_DRAFT=${JSON.stringify(val)}) must exit 1: ${readyFail.stdout}${readyFail.stderr}`);
-		assert.match(readyFail.stdout, /move VERSION and add its build record/);
+		const readyUnchanged = runStep({ PR_DRAFT: val, STUB_INSTALL: 'true' });
+		assert.equal(readyUnchanged.status, 0, `Non-Draft PR (PR_DRAFT=${JSON.stringify(val)}) must exit 0: ${readyUnchanged.stdout}${readyUnchanged.stderr}`);
+		assert.match(readyUnchanged.stdout, /VERSION unchanged: hotfix\/patch PR - no build record owed/);
 	}
 
 	// 3. Unchanged VERSION with install=false -> passes on both Draft and Ready.
 	const nonInstall = runStep({ PR_DRAFT: 'false', STUB_INSTALL: 'false' });
 	assert.equal(nonInstall.status, 0, nonInstall.stdout + nonInstall.stderr);
-	assert.match(nonInstall.stdout, /VERSION unchanged: no build record owed/);
+	assert.match(nonInstall.stdout, /VERSION unchanged: hotfix\/patch PR - no build record owed/);
 
 	// 4. Moved VERSION on Draft PR -> still runs build-record check (does NOT skip on Draft).
 	fs.writeFileSync(path.join(repo, 'VERSION'), '2.5.1\n');

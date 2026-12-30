@@ -158,3 +158,66 @@ test('pr-scope: RISKY matches the 4 gate scripts, red at base', async () => {
 	assert.equal(RISKY.test('scripts/other.mjs'), false, 'unrelated scripts remain non-RISKY');
 	assert.equal(RISKY.test('project/.claude/other-check.cjs'), false, 'unrelated .claude scripts remain non-RISKY');
 });
+
+// why: guards rule:ci-gate - 3-lane S/M/L classifier routes small/medium/large accurately and keeps installLane decoupled from VERSION
+test('U4 classifyLane routes small, medium, and large PRs and exposes --lane CLI', async () => {
+	const mod = await import('../scripts/pr-scope.mjs');
+	assert.equal(typeof mod.classifyLane, 'function', 'pr-scope.mjs must export classifyLane');
+	const { classifyLane } = mod;
+
+	const dir = kitTemp.makeTemp('pr-lane-');
+	sh(dir, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+	fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'VERSION'), '2.6.4\n');
+	fs.writeFileSync(path.join(dir, 'docs', 'a.md'), 'hi\n');
+	sh(dir, 'add', '.');
+	sh(dir, 'commit', '-qm', 'base');
+	const base = sh(dir, 'rev-parse', 'HEAD');
+
+	const runLane = (fn) => {
+		sh(dir, 'checkout', '-q', base);
+		sh(dir, 'checkout', '-q', '-B', 'pr');
+		fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+		fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+		fn();
+		sh(dir, 'add', '-A');
+		sh(dir, 'commit', '-qm', 'change');
+		return classifyLane(dir, base);
+	};
+
+	// Small lane: <=3 changed code files (docs/tests excluded), VERSION unchanged, 0 Tier-0 security files.
+	assert.equal(runLane(() => {
+		fs.writeFileSync(path.join(dir, 'scripts', 'a.mjs'), 'export const a = 1;\n');
+		fs.writeFileSync(path.join(dir, 'scripts', 'b.mjs'), 'export const b = 2;\n');
+		fs.writeFileSync(path.join(dir, 'tests', 'a.test.mjs'), '// test\n');
+		fs.writeFileSync(path.join(dir, 'docs', 'a.md'), 'updated\n');
+	}).lane, 'small');
+
+	// Medium lane: 4-25 changed code files, VERSION unchanged, 0 Tier-0 security files.
+	assert.equal(runLane(() => {
+		for (let i = 0; i < 5; i++) fs.writeFileSync(path.join(dir, 'scripts', `m${i}.mjs`), `export const m = ${i};\n`);
+	}).lane, 'medium');
+
+	// Large lane: >25 changed code files.
+	assert.equal(runLane(() => {
+		for (let i = 0; i < 26; i++) fs.writeFileSync(path.join(dir, 'scripts', `l${i}.mjs`), `export const l = ${i};\n`);
+	}).lane, 'large');
+
+	// Large lane: VERSION bump escalates even with 1 file.
+	assert.equal(runLane(() => {
+		fs.writeFileSync(path.join(dir, 'VERSION'), '2.6.5\n');
+	}).lane, 'large');
+
+	// Large lane: Tier-0 security-surface file (e.g. .github/workflows/ci.yml) escalates even with 1 file.
+	assert.equal(runLane(() => {
+		fs.mkdirSync(path.join(dir, '.github', 'workflows'), { recursive: true });
+		fs.writeFileSync(path.join(dir, '.github', 'workflows', 'ci.yml'), 'name: ci\n');
+	}).lane, 'large');
+
+	// CLI --lane outputs lane=<small|medium|large>.
+	const cli = spawnSync(process.execPath, [path.resolve('scripts/pr-scope.mjs'), '--lane', base], { cwd: dir, encoding: 'utf8' });
+	assert.equal(cli.status, 0, cli.stderr);
+	assert.match(cli.stdout, /^lane=large\b/m);
+});

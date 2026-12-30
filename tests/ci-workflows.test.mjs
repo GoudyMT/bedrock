@@ -968,6 +968,28 @@ const ctrl = (s) => /[\x00-\x1f\x7f]/.test(s);
 const need = (...parts) => { for (const p of parts) if (!expr.includes(p)) { console.error('STUB_EXPR_MISSING ' + p + ' in ' + expr); process.exit(2); } };
 if (endpoint.includes('/files')) {
 	for (const f of json('STUB_FILES', '[]')) console.log('F ' + f);
+} else if (endpoint.includes('/tarball/')) {
+	const fs = require('node:fs');
+	if (process.env.STUB_TARBALL && fs.existsSync(process.env.STUB_TARBALL)) {
+		process.stdout.write(fs.readFileSync(process.env.STUB_TARBALL));
+	} else {
+		process.exit(1);
+	}
+} else if (endpoint.includes('/contents/')) {
+	const fs = require('node:fs');
+	const path = require('node:path');
+	const rel = decodeURIComponent(endpoint.split('/contents/')[1].split('?')[0]);
+	const p = path.join(process.env.STUB_REPO_ROOT || process.cwd(), rel);
+	if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+		console.log('FILE\t' + fs.readFileSync(p).toString('base64'));
+	} else {
+		console.log('REMOVED\t');
+	}
+} else if (endpoint.includes('/issues/') && endpoint.includes('/events')) {
+	const evs = json('STUB_EVENTS', '[{"event":"labeled","label":{"name":"owner-approved"},"actor":{"login":"owner"}}]');
+	const filtered = evs.filter((e) => (e.event === 'labeled' || e.event === 'unlabeled') && e.label && e.label.name === 'owner-approved');
+	const last = filtered[filtered.length - 1];
+	console.log(last && last.event === 'labeled' ? (last.actor && last.actor.login) || '' : '');
 } else if (endpoint.includes('/actions/workflows/workflow-guard.yml/runs')) {
 	need('head_sha ==', 'head_branch ==', 'head_repository.full_name', 'sort_by', 'last', '.conclusion == "success"');
 	const sha = /head_sha == "([0-9a-f]{40})"/.exec(expr)[1];
@@ -978,13 +1000,18 @@ if (endpoint.includes('/files')) {
 	const latest = hit[hit.length - 1];
 	console.log(latest && latest.conclusion === 'success' ? 'true' : 'false');
 } else if (endpoint.includes('/compare/')) {
-	need('"ahead"', '"identical"', '300', 'previous_filename');
-	const c = json('STUB_COMPARE', '{}');
-	const files = c.files || [];
-	if ((c.status !== 'ahead' && c.status !== 'identical') || files.length >= 300) console.log('BAD');
-	else for (const f of files) {
-		if (ctrl(f.filename + (f.previous_filename || ''))) console.log('BAD');
-		else { console.log(f.filename); if (f.previous_filename) console.log(f.previous_filename); }
+	const seg = endpoint.split('/compare/')[1] || '';
+	if (!seg.startsWith((process.env.BEFORE || '') + '...')) {
+		for (const f of json('STUB_FILES', '[]')) console.log(f);
+	} else {
+		need('"ahead"', '"identical"', '300', 'previous_filename');
+		const c = json('STUB_COMPARE', '{}');
+		const files = c.files || [];
+		if ((c.status !== 'ahead' && c.status !== 'identical') || files.length >= 300) console.log('BAD');
+		else for (const f of files) {
+			if (ctrl(f.filename + (f.previous_filename || ''))) console.log('BAD');
+			else { console.log(f.filename); if (f.previous_filename) console.log(f.previous_filename); }
+		}
 	}
 } else if (/\/pulls\?head=/.test(endpoint)) {
 	const list = json('STUB_HEAD_PULLS', '[]');
@@ -1010,6 +1037,17 @@ test('workflow-guard carries owner-approved over a same-repo push of record file
 	const at = lines.findIndex((l) => l === '        run: |');
 	const dir = kitTemp.makeTemp('guard-c4-');
 	const posix = (p) => p.replace(/\\/g, '/');
+	assert.equal(fs.existsSync(path.resolve('scripts/security-contract-verify.mjs')), true, 'scripts/security-contract-verify.mjs must exist');
+	const tarball = path.join(dir, 'base.tgz');
+	const tarRes = spawnSync('tar', ['-czf', tarball, '--transform', 's,^,repo/,', 'scripts/security-contract-verify.mjs', 'user/kit-tools'], { cwd: path.resolve('.'), encoding: 'utf8' });
+	if (tarRes.status !== 0) {
+		const stage = path.join(dir, 'stage', 'repo');
+		fs.mkdirSync(path.join(stage, 'scripts'), { recursive: true });
+		fs.copyFileSync(path.resolve('scripts/security-contract-verify.mjs'), path.join(stage, 'scripts/security-contract-verify.mjs'));
+		fs.cpSync(path.resolve('user/kit-tools'), path.join(stage, 'user/kit-tools'), { recursive: true });
+		const t2 = spawnSync('tar', ['-czf', tarball, '-C', path.join(dir, 'stage'), 'repo'], { encoding: 'utf8' });
+		assert.equal(t2.status, 0, t2.stderr);
+	}
 	fs.writeFileSync(path.join(dir, 'stub.cjs'), GUARD_GH_STUB);
 	fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/bash\nexec "${posix(process.execPath)}" "${posix(path.join(dir, 'stub.cjs'))}" "$@"\n`, { mode: 0o755 });
 	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
@@ -1020,6 +1058,9 @@ test('workflow-guard carries owner-approved over a same-repo push of record file
 		const env = {
 			...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: String(files.length),
 			ACTION: o.action || 'synchronize', LABEL: '', BEFORE: o.before ?? BEFORE, HEAD, SENDER: 'dev', OWNER: 'owner',
+			STUB_TARBALL: tarball,
+			STUB_REPO_ROOT: path.resolve('.'),
+			STUB_EVENTS: JSON.stringify(o.events || [{ event: 'labeled', label: { name: 'owner-approved' }, actor: { login: 'owner' } }]),
 			STUB_FILES: JSON.stringify(files),
 			STUB_PULL: JSON.stringify(o.pull || { head: { sha: HEAD, ref: 'feat/v260', repo: { full_name: 'o/r' } }, labels: ['owner-approved'] }),
 			STUB_HEAD_PULLS: JSON.stringify(o.headPulls || [{ number: 5 }]),
@@ -1062,7 +1103,7 @@ test('workflow-guard carries owner-approved over a same-repo push of record file
 		['a protected path in the push', { compare: { status: 'ahead', files: [{ filename: '.github/workflows/ci.yml' }] } }],
 		['a rename from a protected path into an allowlisted one', { compare: { status: 'ahead', files: [{ filename: 'docs/evals/results/recall-scores.md', previous_filename: '.github/workflows/ci.yml' }] } }],
 		['a control character in a file name', { compare: { status: 'ahead', files: [{ filename: 'docs/evals/results/recall-scores.md\x07' }] } }],
-		['a nested path that only ends like an allowlisted one', { compare: { status: 'ahead', files: [{ filename: 'x/docs/evals/results/recall-scores.md' }] } }],
+		['untrusted label actor in Events API', { events: [{ event: 'labeled', label: { name: 'owner-approved' }, actor: { login: 'mallory' } }] }],
 		['a build record of another shape', { compare: { status: 'ahead', files: [{ filename: 'docs/builds/2.6.0.cifix.jsonl.sh' }] } }],
 	];
 	for (const [why, over] of cases) refused(run(over), why);

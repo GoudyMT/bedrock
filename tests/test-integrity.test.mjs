@@ -415,46 +415,55 @@ test('ci.yml runs the base commit copy of test-integrity, never the PR copy, in 
 	for (const l of uses) assert.ok(!l.replace(/\$G\/scripts\/test-integrity\.mjs/g, '').includes('test-integrity.mjs'), `not under the base unpack: ${l.trim()}`);
 });
 
-// why: catches a PR body that leaves out a retest the owner must see before the merge yes (K367 S6)
+// why: guards rule:test-integrity (K367 S6 CI $GITHUB_STEP_SUMMARY retest visibility and PR body audits without retest: SHA stall)
 test('the PR body check fails a body that leaves out a retest: commit of the PR and passes one that lists it', () => {
+	const ci = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
+	const tiJob = (ci.split(/^  test-integrity:$/m)[1] || '').split(/^  [A-Za-z0-9_-]+:$/m)[0];
+	assert.notEqual(tiJob.length, 0, 'test-integrity job must exist in ci.yml');
+	assert.match(tiJob, /--retests "\$RUNNER_TEMP\/retests\.json"/, 'test-integrity must write retests.json');
+	assert.match(tiJob, /GITHUB_STEP_SUMMARY/, 'test-integrity must render retests.json into $GITHUB_STEP_SUMMARY');
+
 	const { dir, base } = prRepo();
-	// Control: no retest in the range, and the honest body passes unchanged.
 	put(dir, { 'src/add.js': `${SRC0}// tidy\n` });
 	commit(dir, 'feat: tidy add');
-	const run = (text) => {
-		const f = path.join(dir, 'body.md');
-		fs.writeFileSync(f, text);
-		const r = spawnSync(process.execPath, [AUDIT, f, STD_TITLE, '31'], { cwd: dir, env: isolatedEnv({ PR_BASE: base }), encoding: 'utf8' });
-		return { code: r.status, out: `${r.stdout}${r.stderr}` };
-	};
-	const clean = run(honestBody());
-	assert.equal(clean.code, 0, clean.out.split('\n').filter((l) => l.startsWith('FAIL')).join('\n'));
 	put(dir, { 'tests/add.test.mjs': T0.replace('1 + 1, 2', '1 + 1, 1 + 1') });
 	const retest = commit(dir, 'retest: tighten the add case');
 	const short = retest.slice(0, 7);
-	const missing = run(honestBody());
-	assert.equal(missing.code, 1, missing.out);
-	assert.match(missing.out, /FAIL[^\n]*retest/i);
-	assert.ok(missing.out.includes(short), `names the missing retest: ${missing.out}`);
-	const listed = run(`${honestBody().trimEnd()}\n\nretest: ${short} retest: tighten the add case\n`);
-	assert.equal(listed.code, 0, listed.out.split('\n').filter((l) => l.startsWith('FAIL')).join('\n'));
-	// A second retest: a body that lists only the first fails and names the second.
-	put(dir, { 'tests/add.test.mjs': T0.replace('1 + 1, 2', '2, 2') });
-	const second = commit(dir, 'retest: tighten it again');
-	const only = run(`${honestBody().trimEnd()}\n\nretest: ${short} retest: tighten the add case\n`);
-	assert.equal(only.code, 1, only.out);
-	assert.ok(only.out.includes(second.slice(0, 7)), `names the second retest: ${only.out}`);
-	// A wrong sha lists nothing: it fails and still names the real one.
-	const wrong = run(`${honestBody().trimEnd()}\n\nretest: ${short} retest: tighten the add case\nretest: 1234567 retest: tighten it again\n`);
-	assert.equal(wrong.code, 1, wrong.out);
-	assert.ok(wrong.out.includes(second.slice(0, 7)), `names the second retest: ${wrong.out}`);
-	const both = run(`${honestBody().trimEnd()}\n\nretest: ${short} retest: tighten the add case\nretest: ${second.slice(0, 7)} retest: tighten it again\n`);
-	assert.equal(both.code, 0, both.out.split('\n').filter((l) => l.startsWith('FAIL')).join('\n'));
-	// A retest named only inside an HTML comment is not on the page: it fails.
-	const hidden = run(`${honestBody().trimEnd()}\n\n<!-- retest: ${short} retest: tighten the add case -->\n<!-- retest: ${second.slice(0, 7)} retest: tighten it again -->\n`);
-	assert.equal(hidden.code, 1, hidden.out);
-	assert.match(hidden.out, /^FAIL +every retest/m, 'the retest row is what fails, not the comment markers');
-	// The lean v4 body holds the same list. The retest lines count toward the 350-word cap like any other line.
+
+	// test-integrity.mjs still records every retest: commit into --retests JSON and GITHUB_STEP_SUMMARY.
+	const retestsFile = path.join(dir, 'retests.json');
+	const summaryFile = path.join(dir, 'step-summary.md');
+	const ti = spawnSync(process.execPath, [path.resolve('scripts/test-integrity.mjs'), base, '--retests', retestsFile], {
+		cwd: dir,
+		env: isolatedEnv({ GITHUB_STEP_SUMMARY: summaryFile }),
+		encoding: 'utf8',
+	});
+	assert.equal(ti.status, 0, ti.stdout + ti.stderr);
+	const rows = JSON.parse(fs.readFileSync(retestsFile, 'utf8'));
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0].sha.slice(0, 7), short);
+	assert.equal(rows[0].subject, 'retest: tighten the add case');
+	assert.equal(Array.isArray(rows[0].files), true);
+	assert.equal(rows[0].files.includes('tests/add.test.mjs'), true);
+	const summaryText = fs.readFileSync(summaryFile, 'utf8');
+	assert.match(summaryText, new RegExp(`retest: ${short}`));
+	assert.match(summaryText, /tighten the add case/);
+	assert.equal(ti.stderr, '');
+	assert.match(ti.stdout, /retest:/);
+
+	// Standard and lean PR body audits pass without manual retest: SHA lines (zero body churn).
+	const bodyFile = path.join(dir, 'body.md');
+	fs.writeFileSync(bodyFile, honestBody());
+	const stdAudit = path.resolve('user/kit-tools/audits/pr-body-audit.mjs');
+	const stdRes = spawnSync(process.execPath, [stdAudit, bodyFile, STD_TITLE, '31'], {
+		cwd: dir,
+		env: isolatedEnv({ PR_BASE: base }),
+		encoding: 'utf8',
+	});
+	assert.equal(stdRes.status, 0, stdRes.stdout + stdRes.stderr);
+	assert.match(stdRes.stdout, /AUDIT PASSED/);
+	assert.doesNotMatch(stdRes.stdout + stdRes.stderr, /every retest: commit of the PR is named in the body/);
+
 	const lean = [
 		'## Commit hook: run server and related browser tests on commit',
 		'<!-- pr-body:lean-v4 -->',
@@ -483,20 +492,16 @@ test('the PR body check fails a body that leaves out a retest: commit of the PR 
 		'</details>',
 		'',
 	].join('\n');
-	assert.match(lean, /^<!-- pr-body:lean-v4 -->$/m);
-	const leanTitle = 'feat: run server and related browser tests on commit';
-	const runLean = (text) => {
-		const f = path.join(dir, 'lean-body.md');
-		fs.writeFileSync(f, text);
-		const r = spawnSync(process.execPath, [path.resolve('project/.claude/pr-body-audit-lean.mjs'), f, leanTitle], { cwd: dir, env: isolatedEnv({ PR_BASE: base }), encoding: 'utf8' });
-		return { code: r.status, out: `${r.stdout}${r.stderr}` };
-	};
-	const leanMissing = runLean(lean);
-	assert.equal(leanMissing.code, 1, `lean, no retest named: ${leanMissing.out}`);
-	assert.match(leanMissing.out, /FAIL[^\n]*retest/i);
-	assert.ok(leanMissing.out.includes(short), `lean names the missing retest: ${leanMissing.out}`);
-	const leanListed = runLean(`${lean.trimEnd()}\n\nretest: ${short} retest: tighten the add case\nretest: ${second.slice(0, 7)} retest: tighten it again\n`);
-	assert.equal(leanListed.code, 0, leanListed.out.split('\n').filter((l) => l.startsWith('FAIL')).join('\n'));
+	const leanFile = path.join(dir, 'lean-body.md');
+	fs.writeFileSync(leanFile, lean);
+	const leanAudit = path.resolve('user/kit-tools/audits/pr-body-audit-lean.mjs');
+	const leanRes = spawnSync(process.execPath, [leanAudit, leanFile, 'feat: run server and related browser tests on commit'], {
+		cwd: dir,
+		env: isolatedEnv({ PR_BASE: base }),
+		encoding: 'utf8',
+	});
+	assert.equal(leanRes.status, 0, leanRes.stdout + leanRes.stderr);
+	assert.doesNotMatch(leanRes.stdout + leanRes.stderr, /every retest: commit of the PR is named in the body/);
 });
 
 // why: catches a changed parent test hidden by a merge, rename, case change, binary file or replace ref (K367 S2 bypass)

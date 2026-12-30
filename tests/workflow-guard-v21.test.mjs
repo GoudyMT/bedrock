@@ -10,7 +10,7 @@ const CI_YML = path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml');
 const WG_YML = path.join(REPO_ROOT, '.github', 'workflows', 'workflow-guard.yml');
 const PR_BODY_YML = path.join(REPO_ROOT, '.github', 'workflows', 'pr-body.yml');
 
-// why: catches workflow-guard.yml regressions in runner regex, always-on origin/main security-contract-verify, fail-closed bootstrap, or 4-condition carry-over
+// why: guards rule:outward-acts (workflow-guard.yml runner regex, always-on origin/main security-contract-verify, fail-closed bootstrap, and 4-condition carry-over)
 test('workflow-guard.yml enforces runner regex, always-on security-contract-verify, fail-closed bootstrap, and 4-condition carry-over', () => {
 	const wg = fs.readFileSync(WG_YML, 'utf8');
 
@@ -71,7 +71,7 @@ test('ci.yml enforces PR=main --map parity, overlay merge, single test-check bud
 	assert.equal(secRes.status, 0, `security-contract-verify must pass on live repo: ${secRes.stdout}${secRes.stderr}`);
 });
 
-// why: catches pr-body.yml regressions in base build-record check or single base-by-default/HEAD-on-edit audit pass
+// why: guards rule:post-merge-check (pr-body.yml keeps base build-record check and runs a single base-by-default/HEAD-on-edit audit pass)
 test('pr-body.yml keeps base build-record check and runs a single base-by-default/HEAD-on-edit audit pass', () => {
 	const prBody = fs.readFileSync(PR_BODY_YML, 'utf8');
 	assert.match(prBody, /if git diff --quiet "origin\/\$BASE_REF" HEAD -- VERSION; then [^\n]*; else B="\$RUNNER_TEMP\/base\/scripts\/build-record\.mjs"; [^\n]*KIT_RECORD_ROOT=\. node "\$B" body "\$RUNNER_TEMP\/pr-body\.md"; fi/);

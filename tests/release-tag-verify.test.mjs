@@ -113,17 +113,38 @@ test('release-tag-verify enforces first-parent VERSION bump on tag, watches rele
 		assert.equal(tagBad.ok, false);
 		assert.match(tagBad.faults.join('\n'), /first-parent VERSION bump|did not bump VERSION/);
 
-		// PR mode skips when no watched file changed, and runs when docs/untagged-allowlist.json changes.
+		// PR mode skips when VERSION is unchanged even if another WATCHED_PATH changes (U4 hotfix decoupling),
+		// while --always and explicit VERSION bumps stay 100% hard-blocking.
 		const prSkip = verifyReleaseTag({ mode: 'pr', base: sha245, head: 'HEAD', root: dir });
 		assert.equal(prSkip.ok, true);
 		assert.equal(prSkip.skipped, true);
 
+		fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'scripts', 'release-tag-verify.mjs'), '// hotfix touch\n');
+		sh(dir, 'add', 'scripts/release-tag-verify.mjs');
+		sh(dir, 'commit', '-qm', 'hotfix watched path without VERSION bump');
+		const prHotfix = verifyReleaseTag({ mode: 'pr', base: sha245, head: 'HEAD', root: dir });
+		assert.equal(prHotfix.ok, true, `hotfix without VERSION bump must skip tagParity: ${JSON.stringify(prHotfix)}`);
+		assert.equal(prHotfix.skipped, true);
+
+		const pushHotfix = verifyReleaseTag({ mode: 'push', before: sha245, head: 'HEAD', root: dir });
+		assert.equal(pushHotfix.ok, true, `push hotfix without VERSION bump must skip tagParity: ${JSON.stringify(pushHotfix)}`);
+		assert.equal(pushHotfix.skipped, true);
+
 		fs.writeFileSync(path.join(dir, 'docs', 'untagged-allowlist.json'), '{bad json\n');
 		sh(dir, 'commit', '-qam', 'corrupt allowlist');
-		const prWatch = verifyReleaseTag({ mode: 'pr', base: sha245, head: 'HEAD', root: dir });
-		assert.equal(prWatch.ok, false);
-		assert.equal(prWatch.skipped, false);
-		assert.match(prWatch.faults.join('\n'), /corrupt JSON/);
+		const prAlways = verifyReleaseTag({ mode: 'pr', base: sha245, head: 'HEAD', always: true, root: dir });
+		assert.equal(prAlways.ok, false);
+		assert.equal(prAlways.skipped, false);
+		assert.match(prAlways.faults.join('\n'), /corrupt JSON/);
+
+		// Explicit VERSION bump remains 100% hard-blocking.
+		fs.writeFileSync(path.join(dir, 'VERSION'), '2.4.6\n');
+		sh(dir, 'commit', '-qam', 'bump VERSION with corrupt allowlist');
+		const prBump = verifyReleaseTag({ mode: 'pr', base: sha245, head: 'HEAD', root: dir });
+		assert.equal(prBump.ok, false);
+		assert.equal(prBump.skipped, false);
+		assert.match(prBump.faults.join('\n'), /corrupt JSON/);
 	} finally {
 		kitTemp.removeTemp(dir);
 	}

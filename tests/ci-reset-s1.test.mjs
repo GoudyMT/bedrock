@@ -75,19 +75,19 @@ test('S1 ci-attempt allows reruns on push to refs/heads/main while keeping pull_
 			assert.match(mainRun.stdout, /retry allowed on main push/);
 		}
 
-		// Without explicit --allow-main-push, ambient main-push env must still fail closed (K380).
+		// Without explicit --allow-main-push, ambient main-push env must fail closed at attempt >=4 (v2.6.5 U4 bounded rerun <=3).
 		const ambientMainRun = spawnSync(process.execPath, [CI_ATTEMPT, jobsFile], {
 			encoding: 'utf8',
-			env: { ...process.env, GITHUB_RUN_ATTEMPT: '2', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' },
+			env: { ...process.env, GITHUB_RUN_ATTEMPT: '4', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' },
 		});
-		assert.equal(ambientMainRun.status, 1, `main push without --allow-main-push must fail closed: ${ambientMainRun.stdout}${ambientMainRun.stderr}`);
+		assert.equal(ambientMainRun.status, 1, `main push without --allow-main-push must fail closed at attempt 4: ${ambientMainRun.stdout}${ambientMainRun.stderr}`);
 
-		// Pull request attempt 2 after a failed code step still fails closed (K380).
+		// Pull request attempt 4 after a failed code step fails closed (v2.6.5 U4 bounded rerun <=3).
 		const prRun = spawnSync(process.execPath, [CI_ATTEMPT, jobsFile], {
 			encoding: 'utf8',
-			env: { ...process.env, GITHUB_RUN_ATTEMPT: '2', GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/106/merge' },
+			env: { ...process.env, GITHUB_RUN_ATTEMPT: '4', GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/106/merge' },
 		});
-		assert.equal(prRun.status, 1, `PR attempt 2 must still fail closed: ${prRun.stdout}${prRun.stderr}`);
+		assert.equal(prRun.status, 1, `PR attempt 4 must fail closed: ${prRun.stdout}${prRun.stderr}`);
 	} finally {
 		kitTemp.removeTemp(dir);
 	}
@@ -130,7 +130,8 @@ test('S1 release-tag-install enforces tag-parity and ci.yml wires PR --map repor
 	assert.match(rti, /KIT_RECORD_ROOT=\. node scripts\/release-tag-verify\.mjs --mode tag --tag "\$GITHUB_REF_NAME" --check-tag-head/); // pin: 1
 
 	const ci = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
-	assert.match(ci, /map_args\+=\(--map-report-only\)/);
+	assert.doesNotMatch(ci, /--map-report-only/);
+	assert.match(ci, /--overlay-base/);
 	assert.match(ci, /tag-parity: VERSION unchanged on routine PR/); // pin: 1
 	assert.match(ci, /NG-R2: recall is non-blocking\/async on PRs/); // pin: 1
 });

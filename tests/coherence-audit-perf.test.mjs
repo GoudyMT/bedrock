@@ -176,3 +176,39 @@ test('U3 coherence-audit preserves exact substring mention semantics and overlay
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
 });
+
+// why: guards rule:ci-gate (coherence-audit skips >=1 MB tests/.map-part-0.json artifacts and stays within latency budget, #249 T5-Bedrock)
+// planted: {"file":"scripts/coherence-audit.mjs","was":"const SKIP_MAP_PART = /^tests\\/\\.map-part-\\d+\\.json$/;","to":"const SKIP_MAP_PART = /^$/;"}
+test('coherence-audit skips >=1 MB tests/.map-part-0.json and stays within latency budget', async () => {
+	const tmp = kitTemp.makeTemp('u5-map-part-perf-');
+	try {
+		copyTree(ROOT, tmp);
+		const baseCount = countScannedFiles(tmp);
+		// Prime OS/AV file cache on the freshly copied temp tree before adding the >=1 MB map part.
+		await runAudit(tmp);
+
+		const mapPartPath = path.join(tmp, 'tests', '.map-part-0.json');
+		const payload = `${JSON.stringify({ sha: '0'.repeat(40), tests: { 'tests/x.test.mjs::t': { ms: 1, pad: 'x'.repeat(1024 * 1024) } } })}\n`;
+		assert.ok(Buffer.byteLength(payload, 'utf8') >= 1024 * 1024, 'fixture must be >= 1 MB');
+		fs.writeFileSync(mapPartPath, payload, 'utf8');
+		assert.equal(countScannedFiles(tmp), baseCount, 'countScannedFiles must skip tests/.map-part-0.json');
+
+		const mapScale = process.env.KIT_MAP_DIR ? 4 : 1;
+		const coldLimit = 2000 * mapScale;
+		const warmLimit = 500 * mapScale;
+
+		const cold = await runAudit(tmp);
+		assert.equal(cold.summary.includes(`${baseCount} files`), true, `runAudit must skip tests/.map-part-0.json and report ${baseCount} files, got: ${cold.summary}`);
+		assert.ok(cold.elapsedMs < coldLimit, `cold elapsedMs with >=1MB .map-part-0.json ${cold.elapsedMs}ms >= ${coldLimit}ms`);
+		assert.equal(
+			cold.faults.some((f) => String(f.file || '').includes('.map-part-0.json')),
+			false,
+			`must skip tests/.map-part-0.json: ${JSON.stringify(cold.faults)}`,
+		);
+
+		const warm = await runAudit(tmp);
+		assert.ok(warm.elapsedMs < warmLimit, `warm elapsedMs with >=1MB .map-part-0.json ${warm.elapsedMs}ms >= ${warmLimit}ms`);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+});
