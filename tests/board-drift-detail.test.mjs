@@ -596,3 +596,343 @@ test('U2 standalone CLI emits valid driftDetail JSON, enforces 512 KiB and link 
 		rmSafe(overRepo);
 	}
 });
+
+// why: catches UNC SMB network leak via fs.realpathSync/native and missing POSIX or forward-slash UNC host-path scrubbing across logs and findings
+test('U2 rejects UNC paths without calling fs.realpathSync and scrubs POSIX and UNC host paths across logs and findings', { windows: 'also' }, () => {
+	const root = fs.realpathSync.native(makeTempDir('drift-unc-'));
+	const origRealpath = fs.realpathSync;
+	const origNative = fs.realpathSync.native;
+	const realpathCalls = [];
+	try {
+		git(root, 'init', '-q', '-b', 'main');
+		const common = path.join(root, '.git');
+		const uncWin = ['\\\\probe-host.invalid', 'share', 'x.md'].join('\\');
+		const uncPosix = '//probe-host2.invalid/s/y.md';
+		const uncGuardWin = ['\\\\srv', 'share', 'f.txt'].join('\\');
+		const uncGuardPosix = '//srv2/share/g.txt';
+		const posixHome = '/home/alice/secret.txt';
+		const posixUsers = '/Users/bob/x';
+		const posixMacTmp = '/private/var/folders/ab/cd/T/x';
+
+		fs.writeFileSync(path.join(common, 'kit-guard-open.log'), jsonl([
+			{ at: '2026-12-25T05:00:00Z', hook: 'path-guard', cause: `blocked at ${posixHome}`, file: posixHome },
+			{ at: '2026-12-25T05:01:00Z', hook: 'path-guard', cause: `blocked at ${posixUsers}`, file: posixUsers },
+			{ at: '2026-12-25T05:02:00Z', hook: 'path-guard', cause: `blocked at ${posixMacTmp}`, file: posixMacTmp },
+			{ at: '2026-12-25T05:03:00Z', hook: 'path-guard', cause: `blocked at ${uncGuardWin}`, file: uncGuardWin },
+			{ at: '2026-12-25T05:04:00Z', hook: 'path-guard', cause: `blocked at ${uncGuardPosix}`, file: uncGuardPosix },
+			{ at: '2026-12-25T05:05:00Z', hook: 'edit-fence', cause: 'kept repo relative tests/tmp/x', file: 'tests/tmp/x' },
+		]), 'utf8');
+
+		fs.writeFileSync(path.join(common, 'kit-drift-observations.jsonl'), jsonl([
+			{ at: '2026-12-25T05:10:00Z', mode: 'observe', path: uncWin, staleSha: false, dupRead: true, rotate: false },
+			{ at: '2026-12-25T05:11:00Z', mode: 'observe', path: uncPosix, staleSha: false, dupRead: true, rotate: false },
+			{ at: '2026-12-25T05:12:00Z', mode: 'observe', path: uncGuardWin, staleSha: false, dupRead: false, rotate: false },
+			{ at: '2026-12-25T05:13:00Z', mode: 'observe', path: uncGuardPosix, staleSha: false, dupRead: false, rotate: false },
+			{ at: '2026-12-25T05:14:00Z', mode: 'observe', path: posixHome, staleSha: false, dupRead: false, rotate: false },
+			{ at: '2026-12-25T05:15:00Z', mode: 'observe', path: posixUsers, staleSha: false, dupRead: false, rotate: false },
+			{ at: '2026-12-25T05:16:00Z', mode: 'observe', path: posixMacTmp, staleSha: false, dupRead: false, rotate: false },
+			{ at: '2026-12-25T05:17:00Z', mode: 'observe', path: 'tests/tmp/x', staleSha: true, dupRead: false, rotate: false },
+		]), 'utf8');
+
+		const spyNative = function spiedRealpathNative(p, ...rest) {
+			realpathCalls.push(String(p));
+			return origNative.call(this, p, ...rest);
+		};
+		const spyRealpath = function spiedRealpath(p, ...rest) {
+			realpathCalls.push(String(p));
+			return origRealpath.call(this, p, ...rest);
+		};
+		spyRealpath.native = spyNative;
+		fs.realpathSync = spyRealpath;
+
+		assert.equal(mod.normalizeLoggedPath(uncWin, root), '[outside-repo]/x.md');
+		assert.equal(mod.normalizeLoggedPath(uncPosix, root), '[outside-repo]/y.md');
+		assert.equal(mod.normalizeLoggedPath(posixHome, root), '[outside-repo]/secret.txt');
+		assert.equal(mod.normalizeLoggedPath(posixUsers, root), '[outside-repo]/x');
+		assert.equal(mod.normalizeLoggedPath(posixMacTmp, root), '[outside-repo]/x');
+		assert.equal(mod.normalizeLoggedPath('tests/tmp/x', root), 'tests/tmp/x');
+
+		const findings = [
+			{ id: 'F-u1', build: 'v2.6.6', ts: '2026-12-25T05:20:00Z', evRef: 'EVT-U1', stage: 'sweep', severity: 'high', verdict: 'confirmed', rootId: `posix-${posixHome}`, fixToPrevent: `guard ${posixUsers}`, count: 1 },
+			{ id: 'F-u2', build: 'v2.6.6', ts: '2026-12-25T05:21:00Z', evRef: 'EVT-U2', stage: 'sweep', severity: 'high', verdict: 'confirmed', rootId: `mac-${posixMacTmp}`, fixToPrevent: `guard ${uncGuardWin}`, count: 1 },
+			{ id: 'F-u3', build: 'v2.6.6', ts: '2026-12-25T05:22:00Z', evRef: 'EVT-U3', stage: 'sweep', severity: 'high', verdict: 'confirmed', rootId: `unc-${uncGuardPosix}`, fixToPrevent: `guard ${uncGuardPosix}`, count: 1 },
+		];
+		const detail = mod.buildDriftDetail({ root, common, findings, asks: [] });
+
+		const uncProbes = realpathCalls.filter((c) => /probe-host|srv2?\\share|srv2?\/share|^\\\\|^\/\//i.test(c));
+		assert.deepEqual(uncProbes, [], 'zero realpathSync/native calls may touch UNC paths');
+
+		const serialized = JSON.stringify(detail);
+		assert.ok(!serialized.includes('alice'), 'POSIX /home username must not leak');
+		assert.ok(!serialized.includes('bob'), 'POSIX /Users username must not leak');
+		assert.ok(!serialized.includes('private/var/folders'), 'macOS temp path must not leak');
+		assert.ok(!serialized.includes('probe-host'), 'UNC probe host must not leak');
+		assert.ok(!serialized.includes('srv'), 'UNC host must not leak');
+		assert.ok(serialized.includes('<path>'), 'scrubbed host paths emit <path> placeholder');
+		assert.equal(detail.guardOpen.recent.find((r) => r.hook === 'edit-fence').file, 'tests/tmp/x');
+		assert.equal(detail.driftObservations.recent[0].path, 'tests/tmp/x');
+		assert.equal(detail.driftObservations.recent[6].path, '[outside-repo]/y.md');
+		assert.equal(detail.driftObservations.recent[7].path, '[outside-repo]/x.md');
+		for (const row of detail.guardOpen.recent.filter((r) => r.hook === 'path-guard')) {
+			assert.equal(row.file, '<path>');
+			assert.equal(row.cause, 'blocked at <path>');
+		}
+		for (const g of detail.findings.groups) {
+			assert.ok(g.rootId.includes('<path>'), `finding rootId must contain <path>: ${g.rootId}`);
+			assert.equal(g.fixToPrevent, 'guard <path>');
+		}
+	} finally {
+		fs.realpathSync = origRealpath;
+		fs.realpathSync.native = origNative;
+		rmSafe(root);
+	}
+});
+
+// why: catches sibling worktree paths being mislabeled [outside-repo]/<basename> or triggering per-row realpathSync calls
+test('U2 resolves sibling worktree and main repo logged paths via git common dir without per-row fs calls', { windows: 'also' }, () => {
+	const mainRepo = fs.realpathSync.native(makeTempDir('drift-wt-main-'));
+	const sibBase = fs.realpathSync.native(makeTempDir('drift-wt-sib-'));
+	const sibWt = path.join(sibBase, 'wt-a');
+	const outsideDir = fs.realpathSync.native(makeTempDir('drift-wt-out-'));
+	const origRealpath = fs.realpathSync;
+	const origNative = fs.realpathSync.native;
+	const realpathCalls = [];
+	try {
+		git(mainRepo, 'init', '-q', '-b', 'main');
+		writeParts(mainRepo, ['README.md'], 'hello\n');
+		git(mainRepo, 'add', 'README.md');
+		git(mainRepo, 'commit', '-q', '-m', 'init');
+		git(mainRepo, 'worktree', 'add', '-q', '-b', 'wt-a', sibWt);
+		const realSibWt = fs.realpathSync.native(sibWt);
+		const common = path.join(mainRepo, '.git');
+
+		// Plant a malicious UNC gitdir entry to ensure worktree discovery never calls realpathSync on it.
+		writeParts(common, ['worktrees', 'evil-unc', 'gitdir'], '\\\\evil-wt.invalid\\share\\.git\n');
+
+		const sibFile = path.join(realSibWt, 'src', 'a.mjs');
+		const mainFile = path.join(mainRepo, 'lib', 'b.mjs');
+		const outFile = path.join(outsideDir, 'c.mjs');
+		const uncFile = '\\\\probe-wt.invalid\\share\\d.mjs';
+		fs.writeFileSync(path.join(common, 'kit-drift-observations.jsonl'), jsonl([
+			{ at: '2026-12-25T06:00:00Z', mode: 'observe', path: sibFile, staleSha: true, dupRead: false, rotate: false },
+			{ at: '2026-12-25T06:01:00Z', mode: 'observe', path: mainFile, staleSha: false, dupRead: true, rotate: false },
+			{ at: '2026-12-25T06:02:00Z', mode: 'observe', path: outFile, staleSha: false, dupRead: false, rotate: false },
+			{ at: '2026-12-25T06:03:00Z', mode: 'observe', path: uncFile, staleSha: false, dupRead: false, rotate: false },
+		]), 'utf8');
+
+		const spyNative = function spiedNative(p, ...rest) {
+			realpathCalls.push(String(p));
+			return origNative.call(this, p, ...rest);
+		};
+		const spyRealpath = function spiedRealpath(p, ...rest) {
+			realpathCalls.push(String(p));
+			return origRealpath.call(this, p, ...rest);
+		};
+		spyRealpath.native = spyNative;
+		fs.realpathSync = spyRealpath;
+
+		const fromMain = mod.buildDriftDetail({ root: mainRepo, common, findings: [], asks: [] });
+		const fromSib = mod.buildDriftDetail({ root: realSibWt, common, findings: [], asks: [] });
+
+		assert.deepEqual(
+			fromMain.driftObservations.recent.map((r) => r.path),
+			['[outside-repo]/d.mjs', '[outside-repo]/c.mjs', 'lib/b.mjs', 'src/a.mjs'],
+		);
+		assert.deepEqual(
+			fromSib.driftObservations.recent.map((r) => r.path),
+			['[outside-repo]/d.mjs', '[outside-repo]/c.mjs', 'lib/b.mjs', 'src/a.mjs'],
+		);
+		const perRowCalls = realpathCalls.filter((c) => /a\.mjs|b\.mjs|c\.mjs|d\.mjs|evil-wt|probe-wt/i.test(c));
+		assert.deepEqual(perRowCalls, [], 'no logged file path or UNC gitdir may be passed to realpathSync');
+	} finally {
+		fs.realpathSync = origRealpath;
+		fs.realpathSync.native = origNative;
+		rmSafe(sibBase);
+		rmSafe(mainRepo);
+		rmSafe(outsideDir);
+	}
+});
+
+// why: catches 512 KiB boundary off-by-one, oversize tail loss on guard-open/observations, or inability to reuse pre-read guardOpen
+test('U2 enforces exact 512 KiB boundary for ledgers and tail-on-oversize for common logs plus shared pre-read guardOpen', { windows: 'also' }, () => {
+	const root = fs.realpathSync.native(makeTempDir('drift-cap-'));
+	try {
+		git(root, 'init', '-q', '-b', 'main');
+		const common = path.join(root, '.git');
+
+		// Build a ledger file of exact CANONICAL_CAP bytes.
+		const baseFinding = { id: 'F-cap', build: 'v2.6.6', ts: '2026-12-25T07:00:00Z', evRef: 'EVT-CAP', stage: 'sweep', severity: 'low', verdict: 'confirmed', rootId: 'cap-root', count: 1 };
+		const unitLine = `${JSON.stringify(baseFinding)}\n`;
+		const unitLen = Buffer.byteLength(unitLine, 'utf8');
+		const baseCount = Math.floor(CANONICAL_CAP / unitLen) - 1;
+		const rem = CANONICAL_CAP - (baseCount * unitLen);
+		const padTemplate = { ...baseFinding, id: 'F-pad', rootId: '' };
+		const padOverhead = Buffer.byteLength(`${JSON.stringify(padTemplate)}\n`, 'utf8');
+		const exactLedger = unitLine.repeat(baseCount) + `${JSON.stringify({ ...padTemplate, rootId: 'r'.repeat(rem - padOverhead) })}\n`;
+		assert.equal(Buffer.byteLength(exactLedger, 'utf8'), CANONICAL_CAP);
+
+		const ledgerPath = writeParts(root, ['docs', 'ledger', 'findings.jsonl'], exactLedger);
+		const atCapLedger = mod.readLedgerSafe(root, 'findings');
+		assert.equal(atCapLedger.rows.length, baseCount + 1);
+		assert.equal(atCapLedger.ledgerErrors, 0);
+		assert.equal(atCapLedger.truncated, false);
+		assert.equal(atCapLedger.symlinkBlocked, false);
+		assert.equal(atCapLedger.readError, null);
+
+		fs.writeFileSync(ledgerPath, `${exactLedger}\n`, 'utf8');
+		assert.equal(fs.statSync(ledgerPath).size, CANONICAL_CAP + 1);
+		const overCapLedger = mod.readLedgerSafe(root, 'findings');
+		assert.deepEqual(overCapLedger, {
+			rows: [],
+			ledgerErrors: 1,
+			truncated: true,
+			symlinkBlocked: false,
+			readError: 'FILE_OVERSIZE',
+		});
+		const overDetail = mod.buildDriftDetail({ root, common });
+		assert.equal(overDetail.findings.ledgerErrors, 1);
+		assert.equal(overDetail.findings.truncated, true);
+		assert.equal(overDetail.findings.symlinkBlocked, false);
+		assert.equal(overDetail.findings.readError, 'FILE_OVERSIZE');
+
+		// Guard-open exact CANONICAL_CAP vs CANONICAL_CAP + 1 (tail-on-oversize).
+		const gTailRow = `${JSON.stringify({ at: '2026-12-25T07:59:00Z', hook: 'tail-winner-hook', cause: 'newest' })}\n`;
+		const gUnit = `${JSON.stringify({ at: '2026-12-25T07:00:00Z', hook: 'pad-hook', cause: 'a'.repeat(120) })}\n`;
+		const gTailLen = Buffer.byteLength(gTailRow, 'utf8');
+		const gUnitLen = Buffer.byteLength(gUnit, 'utf8');
+		const gCount = Math.floor((CANONICAL_CAP - gTailLen) / gUnitLen) - 1;
+		const gRem = CANONICAL_CAP - gTailLen - (gCount * gUnitLen);
+		const gPadBase = { at: '2026-12-25T07:00:00Z', hook: 'pad-hook', cause: '' };
+		const gPadOver = Buffer.byteLength(`${JSON.stringify(gPadBase)}\n`, 'utf8');
+		const exactGuard = gUnit.repeat(gCount) + `${JSON.stringify({ ...gPadBase, cause: 'p'.repeat(gRem - gPadOver) })}\n` + gTailRow;
+		assert.equal(Buffer.byteLength(exactGuard, 'utf8'), CANONICAL_CAP);
+
+		const guardPath = path.join(common, 'kit-guard-open.log');
+		fs.writeFileSync(guardPath, exactGuard, 'utf8');
+		const gAtCap = mod.readGuardOpenLog(common);
+		assert.equal(gAtCap.truncated, false);
+		assert.equal(gAtCap.readError, null);
+		assert.equal(gAtCap.bytes, CANONICAL_CAP);
+		assert.equal(gAtCap.totalRows, gCount + 2);
+
+		fs.writeFileSync(guardPath, ` ${exactGuard}`, 'utf8');
+		assert.equal(fs.statSync(guardPath).size, CANONICAL_CAP + 1);
+		const gOverCap = mod.readGuardOpenLog(common);
+		assert.equal(gOverCap.truncated, true);
+		assert.equal(gOverCap.readError, null);
+		assert.equal(gOverCap.symlinkBlocked, false);
+		assert.ok(gOverCap.bytes <= CANONICAL_CAP);
+		assert.ok(gOverCap.totalRows > 0);
+		assert.equal(gOverCap.recent[0].hook, 'tail-winner-hook');
+
+		// Drift observations CANONICAL_CAP + 1 preserves newest tail row.
+		const oTailRow = `${JSON.stringify({ at: '2026-12-25T07:59:00Z', mode: 'observe', path: 'src/tail-winner.mjs', staleSha: true, dupRead: false, rotate: false })}\n`;
+		const oUnit = `${JSON.stringify({ at: '2026-12-25T07:00:00Z', mode: 'observe', path: 'src/pad.mjs', pad: 'z'.repeat(900) })}\n`;
+		const oCount = Math.ceil((CANONICAL_CAP + 1 - Buffer.byteLength(oTailRow, 'utf8')) / Buffer.byteLength(oUnit, 'utf8'));
+		fs.writeFileSync(path.join(common, 'kit-drift-observations.jsonl'), oUnit.repeat(oCount) + oTailRow, 'utf8');
+		const oOverCap = mod.readDriftObservationsDetail(common, { root });
+		assert.equal(oOverCap.truncated, true);
+		assert.equal(oOverCap.readError, null);
+		assert.equal(oOverCap.symlinkBlocked, false);
+		assert.ok(oOverCap.bytes <= CANONICAL_CAP);
+		assert.ok(oOverCap.totalRows > 0);
+		assert.equal(oOverCap.recent[0].path, 'src/tail-winner.mjs');
+
+		// Shared pre-read guardOpen passed into buildDriftDetail avoids re-reading disk and scrubs rows.
+		fs.rmSync(guardPath, { force: true });
+		const sharedDetail = mod.buildDriftDetail({
+			root,
+			common,
+			findings: [],
+			asks: [],
+			guardOpen: {
+				rows: [{ at: '2026-12-25T08:00:00Z', hook: 'shared-hook', cause: 'at /home/alice/secret.txt', file: '//srv/share/f.txt', wouldDeny: true }],
+				skippedLines: 2,
+				truncated: true,
+				symlinkBlocked: false,
+				readError: null,
+				bytes: 128,
+			},
+		});
+		assert.equal(sharedDetail.guardOpen.totalRows, 1);
+		assert.equal(sharedDetail.guardOpen.skippedLines, 2);
+		assert.equal(sharedDetail.guardOpen.truncated, true);
+		assert.equal(sharedDetail.guardOpen.bytes, 128);
+		assert.equal(sharedDetail.guardOpen.recent[0].hook, 'shared-hook');
+		assert.equal(sharedDetail.guardOpen.recent[0].cause, 'at <path>');
+		assert.equal(sharedDetail.guardOpen.recent[0].file, '<path>');
+	} finally {
+		rmSafe(root);
+	}
+});
+
+// why: catches torn trailing ledger lines causing false ledgerErrors, missing docs/ledger failing, non-ISO timestamp divergence, or ask closure parity drift
+test('U2 ignores torn trailing ledger line, returns clean zero errors when docs/ledger is absent, enforces strict ISO timestamps, and matches evaluateDriftClosure on asks', { windows: 'also' }, () => {
+	const emptyRepo = fs.realpathSync.native(makeTempDir('drift-noledger-'));
+	const tornRepo = fs.realpathSync.native(makeTempDir('drift-tornledger-'));
+	try {
+		git(emptyRepo, 'init', '-q', '-b', 'main');
+		const missingRes = mod.readLedgerSafe(emptyRepo, 'findings');
+		assert.deepEqual(missingRes, { rows: [], ledgerErrors: 0, truncated: false, symlinkBlocked: false, readError: null });
+		const missingDetail = mod.buildDriftDetail({ root: emptyRepo });
+		assert.equal(missingDetail.findings.ledgerErrors, 0);
+		assert.equal(missingDetail.findings.readError, null);
+		assert.equal(missingDetail.findings.truncated, false);
+		assert.equal(missingDetail.findings.symlinkBlocked, false);
+		assert.equal(missingDetail.asks.ledgerErrors, 0);
+		assert.equal(missingDetail.asks.readError, null);
+
+		git(tornRepo, 'init', '-q', '-b', 'main');
+		const validRows = [
+			{ id: 'F-t1', build: 'v2.6.5', ts: '2026-12-25T09:00:00Z', evRef: 'EVT-T1', stage: 'sweep', severity: 'high', verdict: 'confirmed', rootId: 'torn-root', count: 1 },
+			{ id: 'F-t2', build: 'v2.6.6', ts: '2026-12-25T09:01:00Z', evRef: 'EVT-T2', stage: 'ci', severity: 'medium', verdict: 'confirmed', rootId: 'torn-root', count: 1 },
+		];
+		writeParts(tornRepo, ['docs', 'ledger', 'findings.jsonl'], `${jsonl(validRows)}{"id":"F-torn-mid-write","build":"v2.6.6"`);
+		const tornRes = mod.readLedgerSafe(tornRepo, 'findings');
+		assert.equal(tornRes.rows.length, 2);
+		assert.equal(tornRes.ledgerErrors, 0);
+		assert.equal(tornRes.truncated, false);
+		assert.equal(tornRes.symlinkBlocked, false);
+		assert.equal(tornRes.readError, null);
+
+		// Strict ISO timestamp parity with ledger.mjs evaluateDriftClosure (non-ISO strings must yield NaN).
+		const nonIsoFindings = [
+			{ id: 'F-iso-1', build: 'v2.6.0', ts: 'Dec 26, 2026', evRef: 'EVT-ISO-1', stage: 'sweep', severity: 'high', verdict: 'fixed', rootId: 'R-non-iso', trackedIn: 'pr#1', verifiedInBuild: 'v2.6.0', count: 1 },
+			{ id: 'F-iso-2', build: 'non-semver-x', ts: 'Dec 25, 2026', evRef: 'EVT-ISO-2', stage: 'ci', severity: 'high', verdict: 'confirmed', rootId: 'R-non-iso', count: 1 },
+		];
+		const isoFg = mod.groupFindingsRecurrence(nonIsoFindings);
+		const isoEval = mod.evaluateDriftClosure(nonIsoFindings);
+		assert.equal(isoFg.groups[0].status, isoEval[0].status);
+		assert.equal(isoFg.groups[0].occurrences, isoEval[0].occurrences);
+		assert.equal(isoFg.byStage.sweep, 1);
+		assert.equal(isoFg.byStage.ci, 1);
+		assert.equal(isoFg.byStage.sweep + isoFg.byStage.ci, isoFg.totalCount);
+
+		// Single-pass parity loop between groupAsksRecurrence and evaluateDriftClosure plus verify-then-recur ask.
+		const parityAsks = [
+			{ id: 'AP-1', build: 'v2.6.0', ts: '2026-12-20T00:00:00Z', evRef: 'EVT-AP1', kind: 'correction', askSha256: sha256('ap1'), rootCause: 'initial failure before verification', guardTarget: 'app/g.mjs', rootId: 'ask-verify-recur' },
+			{ id: 'AP-2', build: 'v2.6.1', ts: '2026-12-21T00:00:00Z', evRef: 'EVT-AP2', kind: 'correction', askSha256: sha256('ap2'), rootCause: 'verified fix in build v2.6.1', guardTarget: 'app/g.mjs', rootId: 'ask-verify-recur', verdict: 'fixed', trackedIn: 'pr#301', verifiedInBuild: 'v2.6.1' },
+			{ id: 'AP-3', build: 'v2.6.2', ts: '2026-12-22T00:00:00Z', evRef: 'EVT-AP3', kind: 'correction', askSha256: sha256('ap3'), rootCause: 'recurred after verification in v2.6.2', guardTarget: 'app/g.mjs', rootId: 'ask-verify-recur' },
+			{ id: 'AP-4', build: 'v2.6.0', ts: '2026-12-20T01:00:00Z', evRef: 'EVT-AP4', kind: 'ruling', askSha256: sha256('ap4'), rootCause: 'tracked ask in single build', guardTarget: 'app/h.mjs', rootId: 'ask-tracked', trackedIn: 'intake#226' },
+			{ id: 'AP-5', build: 'v2.6.1', ts: '2026-12-21T01:00:00Z', evRef: 'EVT-AP5', kind: 'ruling', askSha256: sha256('ap5'), rootCause: 'verified ask staying closed', guardTarget: 'app/h.mjs', rootId: 'ask-verified', verdict: 'fixed', trackedIn: 'pr#302', verifiedInBuild: 'v2.6.1' },
+			{ id: 'AP-6', build: 'v2.6.2', ts: '2026-12-22T01:00:00Z', evRef: 'EVT-AP6', kind: 'correction', askSha256: sha256('ap6'), rootCause: 'ungrouped ask without rootId', guardTarget: 'app/u.mjs' },
+		];
+		const ag = mod.groupAsksRecurrence(parityAsks);
+		const evalA = new Map(mod.evaluateDriftClosure(parityAsks).map((g) => [g.key, g]));
+		const groupedAsks = new Map(ag.groups.filter((g) => g.grouped).map((g) => [g.groupKey, g]));
+		assert.deepEqual([...groupedAsks.keys()].sort(), [...evalA.keys()].sort());
+		for (const [k, expected] of evalA.entries()) {
+			const actual = groupedAsks.get(k);
+			assert.equal(actual.status, expected.status, `ask status mismatch on ${k}`);
+			assert.equal(actual.occurrences, expected.occurrences, `ask occurrences mismatch on ${k}`);
+			assert.equal(actual.totalCount, expected.occurrences, `ask totalCount mismatch on ${k}`);
+			assert.deepEqual(actual.builds, expected.seenInBuilds, `ask builds mismatch on ${k}`);
+		}
+		assert.equal(groupedAsks.get('root:ask-verify-recur').status, 'regressed');
+		assert.equal(groupedAsks.get('root:ask-verify-recur').occurrences, 2);
+		assert.deepEqual(groupedAsks.get('root:ask-verify-recur').builds, ['v2.6.0', 'v2.6.2']);
+	} finally {
+		rmSafe(emptyRepo);
+		rmSafe(tornRepo);
+	}
+});
