@@ -118,16 +118,31 @@ export function scrubValue(value, opts = {}, depth = 0) {
 	if (typeof value === 'object') {
 		const out = {};
 		const keepContract = Boolean(opts && opts.preserveContractBasename === true);
+		let contractIdVal = null;
 		for (const k of Object.keys(value)) {
 			if (isProtoKey(k)) continue;
 			const cleanKey = scrubLiveText(k);
 			if (!cleanKey || isProtoKey(cleanKey)) continue;
 			const rawVal = value[k];
-			const cleanVal = keepContract && cleanKey === 'contract' && typeof rawVal === 'string'
-				? scrubContractBasename(rawVal, opts)
-				: scrubValue(rawVal, opts, depth + 1);
+			let cleanVal;
+			if (keepContract && cleanKey === 'contract' && typeof rawVal === 'string') {
+				cleanVal = scrubContractBasename(rawVal, opts);
+				if (rawVal.trim().length > 0) {
+					contractIdVal = sha16(rawVal);
+				}
+			} else {
+				cleanVal = scrubValue(rawVal, opts, depth + 1);
+			}
 			Object.defineProperty(out, cleanKey, {
 				value: cleanVal,
+				enumerable: true,
+				writable: true,
+				configurable: true,
+			});
+		}
+		if (contractIdVal !== null) {
+			Object.defineProperty(out, 'contractId', {
+				value: contractIdVal,
 				enumerable: true,
 				writable: true,
 				configurable: true,
@@ -208,6 +223,12 @@ function readSafeTailBytes(abs, maxBytes, opts) {
 		const readLen = Math.min(fst.size, maxBytes);
 		const offset = fst.size - readLen;
 		const truncated = offset > 0;
+		let startsAtLineBoundary = !truncated;
+		if (truncated) {
+			const peek = Buffer.allocUnsafe(1);
+			const pn = fsImpl.readSync(fd, peek, 0, 1, offset - 1);
+			startsAtLineBoundary = pn === 1 && peek[0] === 0x0a;
+		}
 		const buf = Buffer.allocUnsafe(readLen);
 		let off = 0;
 		while (off < readLen) {
@@ -216,7 +237,17 @@ function readSafeTailBytes(abs, maxBytes, opts) {
 			off += n;
 		}
 		const text = buf.subarray(0, off).toString('utf8');
-		return { ok: true, missing: false, present: true, symlinkBlocked: false, readError: null, truncated, bytes: off, text };
+		return {
+			ok: true,
+			missing: false,
+			present: true,
+			symlinkBlocked: false,
+			readError: null,
+			truncated,
+			startsAtLineBoundary,
+			bytes: off,
+			text,
+		};
 	} catch (err) {
 		if (err && err.code === 'ENOENT') {
 			return { ok: false, missing: true, present: false, symlinkBlocked: false, readError: null, truncated: false, bytes: 0, text: '' };
@@ -264,6 +295,7 @@ function readSafeRaw(filePath, opts = {}, allowTail = false) {
 			symlinkBlocked: false,
 			readError: null,
 			truncated: false,
+			startsAtLineBoundary: true,
 			bytes: buf.length,
 			text: buf.toString('utf8'),
 		};
@@ -279,10 +311,10 @@ function readSafeRaw(filePath, opts = {}, allowTail = false) {
 				if (allowTail) return readSafeTailBytes(abs, maxBytes, readOpts);
 				return { ok: false, missing: false, present: true, symlinkBlocked: false, readError: 'FILE_OVERSIZE', truncated: true, bytes: 0, text: '' };
 			}
-			return { ok: false, missing: false, present: false, symlinkBlocked: false, readError: err.code, truncated: false, bytes: 0, text: '' };
+			const safeCode = scrubLiveText(err.code || 'READ_FAULT', { maxLength: 48 }) || 'READ_FAULT';
+			return { ok: false, missing: false, present: false, symlinkBlocked: false, readError: safeCode, truncated: false, bytes: 0, text: '' };
 		}
-		const code = scrubLiveText(err && err.code ? err.code : 'READ_FAULT', 48) || 'READ_FAULT';
-		return { ok: false, missing: false, present: false, symlinkBlocked: false, readError: code, truncated: false, bytes: 0, text: '' };
+		return { ok: false, missing: false, present: false, symlinkBlocked: false, readError: 'READ_FAULT', truncated: false, bytes: 0, text: '' };
 	}
 }
 
@@ -317,7 +349,7 @@ export function readSafeJsonl(filePath, opts = {}) {
 	}
 
 	let text = raw.text;
-	if (raw.truncated) {
+	if (raw.truncated && !raw.startsAtLineBoundary) {
 		const firstNl = text.indexOf('\n');
 		text = firstNl >= 0 ? text.slice(firstNl + 1) : '';
 	}
@@ -334,13 +366,14 @@ export function readSafeJsonl(filePath, opts = {}) {
 	const completeCount = endsWithNewline ? parts.length : Math.max(0, parts.length - 1);
 
 	for (let i = 0; i < completeCount; i += 1) {
-		const rawLine = parts[i].endsWith('\r') ? parts[i].slice(0, -1) : parts[i];
-		const trimmed = rawLine.trim();
+		const exactLine = parts[i];
+		const parseLine = exactLine.endsWith('\r') ? exactLine.slice(0, -1) : exactLine;
+		const trimmed = parseLine.trim();
 		if (!trimmed) continue;
 		try {
 			const parsed = JSON.parse(trimmed);
 			if (isPlainObject(parsed)) {
-				lineSha16s.push(sha16(rawLine));
+				lineSha16s.push(sha16(exactLine));
 				rows.push(doScrub ? scrubValue(parsed, scrubOpts) : parsed);
 			} else {
 				skippedLines += 1;
@@ -351,24 +384,9 @@ export function readSafeJsonl(filePath, opts = {}) {
 	}
 
 	if (!endsWithNewline && parts.length > 0) {
-		const rawLast = parts[parts.length - 1].endsWith('\r')
-			? parts[parts.length - 1].slice(0, -1)
-			: parts[parts.length - 1];
-		const trimmedLast = rawLast.trim();
-		if (trimmedLast) {
-			try {
-				const parsed = JSON.parse(trimmedLast);
-				if (isPlainObject(parsed)) {
-					lineSha16s.push(sha16(rawLast));
-					rows.push(doScrub ? scrubValue(parsed, scrubOpts) : parsed);
-				} else {
-					tornTail = true;
-					skippedLines += 1;
-				}
-			} catch {
-				tornTail = true;
-				skippedLines += 1;
-			}
+		const rawLast = parts[parts.length - 1];
+		if (rawLast.replace(/\r$/, '').trim().length > 0) {
+			tornTail = true;
 		}
 	}
 
@@ -480,7 +498,7 @@ export function readSafeTextLog(filePath, opts = {}) {
 	}
 
 	let text = raw.text;
-	if (raw.truncated) {
+	if (raw.truncated && !raw.startsAtLineBoundary) {
 		const firstNl = text.indexOf('\n');
 		text = firstNl >= 0 ? text.slice(firstNl + 1) : '';
 	}
@@ -628,6 +646,7 @@ export function readLiveSnapshot(opts = {}) {
 			schemaVersion: LIVE_SNAPSHOT_SCHEMA_VERSION,
 			readOnly: true,
 			rollbackLatchPath: null,
+			commonSha16: null,
 			capturedAt,
 			capturedAtMs: nowMs,
 			maxBytes,
@@ -637,6 +656,7 @@ export function readLiveSnapshot(opts = {}) {
 	}
 
 	const absCommon = path.resolve(commonDir);
+	const commonSha16 = sha16(absCommon);
 	const dirState = checkCommonDir(absCommon, fsImpl, platform);
 	if (dirState.status !== 'ok') {
 		const overrides = dirState.status === 'missing'
@@ -651,6 +671,7 @@ export function readLiveSnapshot(opts = {}) {
 			schemaVersion: LIVE_SNAPSHOT_SCHEMA_VERSION,
 			readOnly: true,
 			rollbackLatchPath: null,
+			commonSha16,
 			capturedAt,
 			capturedAtMs: nowMs,
 			maxBytes,
@@ -689,6 +710,7 @@ export function readLiveSnapshot(opts = {}) {
 		schemaVersion: LIVE_SNAPSHOT_SCHEMA_VERSION,
 		readOnly: true,
 		rollbackLatchPath: null,
+		commonSha16,
 		capturedAt,
 		capturedAtMs: nowMs,
 		maxBytes,
@@ -701,15 +723,27 @@ export function readLiveSnapshot(opts = {}) {
 export function isLiveSnapshot(value) {
 	if (!isPlainObject(value)) return false;
 	if (value.schemaVersion !== LIVE_SNAPSHOT_SCHEMA_VERSION || value.readOnly !== true) return false;
+	if (value.commonSha16 !== null && (typeof value.commonSha16 !== 'string' || !/^[0-9a-f]{16}$/.test(value.commonSha16))) {
+		return false;
+	}
 	if (!isPlainObject(value.logs)) return false;
 	return LIVE_LOG_KEYS.every((k) => Object.hasOwn(value.logs, k) && isPlainObject(value.logs[k]));
 }
 
 /**
- * Reuse a pre-read snapshot when opts.snapshot is already a valid live snapshot, otherwise read once.
- * Enables Wave 2 stream-readers (U4) and gap-telemetry (U5) to share one single-pass snapshot.
+ * Reuse a pre-read snapshot when opts.snapshot is already a valid live snapshot matching commonDir provenance,
+ * otherwise read once. Enables Wave 2 stream-readers (U4) and gap-telemetry (U5) to share one single-pass snapshot.
  */
 export function resolveLiveSnapshot(opts = {}) {
-	if (opts && isLiveSnapshot(opts.snapshot)) return opts.snapshot;
-	return readLiveSnapshot(opts);
+	const cfg = opts && typeof opts === 'object' ? opts : {};
+	if (isLiveSnapshot(cfg.snapshot)) {
+		const commonDir = typeof cfg.commonDir === 'string'
+			? cfg.commonDir
+			: (typeof cfg.common === 'string' ? cfg.common : null);
+		const hasCommon = typeof commonDir === 'string' && commonDir.trim() !== '' && !commonDir.includes('\0');
+		if (!hasCommon || cfg.snapshot.commonSha16 === sha16(path.resolve(commonDir))) {
+			return cfg.snapshot;
+		}
+	}
+	return readLiveSnapshot(cfg);
 }
