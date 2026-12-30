@@ -39,7 +39,7 @@
   <line x1="504" y1="218" x2="676" y2="218" stroke="#dce4ee" stroke-width="1"/>
   <text x="504" y="240" fill="#1b6b50" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Now in v2.6.5:</text>
   <text x="504" y="258" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">Changes leaving version</text>
-  <text x="504" y="274" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">untouched skip version-tag</text>
+  <text x="504" y="274" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">untouched skip version</text>
   <text x="504" y="290" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">checks; 2 targeted reruns</text>
   <text x="504" y="306" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">(attempts 2-3; 4+ blocked).</text>
 
@@ -51,7 +51,7 @@
   <line x1="724" y1="218" x2="896" y2="218" stroke="#dce4ee" stroke-width="1"/>
   <text x="724" y="240" fill="#1b6b50" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Now in v2.6.5:</text>
   <text x="724" y="258" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">Runs 1-2 named test files</text>
-  <text x="724" y="274" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">in 1 lane while keeping</text>
+  <text x="724" y="274" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">in 1 group while keeping</text>
   <text x="724" y="290" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">full-suite splitting intact.</text>
 
   <!-- MEASURED METRICS BAR PANEL -->
@@ -70,5 +70,5 @@
   <rect x="670" y="443" width="80" height="16" rx="4" fill="#1e4976"/>
   <text x="758" y="455" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">25 now (4x smaller)</text>
 
-  <text x="70" y="486" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="11.8">Verified across 4,859 automated tests (11 new tests across 4 new suites) with zero new outside packages.</text>
+  <text x="70" y="486" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="11.8">Verified across 4,859 automated tests (11 new tests across 4 new test files) with zero new outside packages.</text>
 </svg>
