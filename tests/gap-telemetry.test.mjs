@@ -654,6 +654,7 @@ test('validateOwnerActUrl, resolveOwnerActUrl, and buildNeedsYouPasskeyLinks enf
 
 		assert.equal(links.passkeyLinks[0].mode, 'passkey-link');
 		assert.equal(links.passkeyLinks[0].mutatesBoard, false);
+		// pin: 1
 		assert.equal(links.passkeyLinks[0].cliCommand, `node ${approveTool} approve --kind run-script -- node tools/check-sample.mjs --quick`);
 		assert.equal(links.passkeyLinks[1].mode, 'passkey-link');
 		assert.equal(links.passkeyLinks[1].cliCommand, `node ${approveTool} approve --kind owner-act -- ci-fix gate-yes PR-124`);
@@ -953,6 +954,12 @@ test('resolveSafeLocalSvg rejects existing ../outside.svg, nested traversal, bac
 			assert.equal(res.ok, false, `expected ${p} to fail`);
 			assert.ok(res.status === 400 || res.status === 403, `expected 400/403 for ${p}, got ${res.status}`);
 		}
+
+		// 8018eab8 regression: embedded NUL byte inside SVG body must be rejected fail-closed with 403
+		fs.writeFileSync(path.join(prDir, 'nul-body.svg'), Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><rect\x00 width="5" height="5"/></svg>', 'latin1'));
+		const nulBodyRes = resolveSafeLocalSvg('v2.6.6/nul-body.svg', { root: dir, currentPrDir: 'v2.6.6' });
+		assert.equal(nulBodyRes.ok, false, 'expected embedded NUL byte SVG body to fail');
+		assert.equal(nulBodyRes.status, 403);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}

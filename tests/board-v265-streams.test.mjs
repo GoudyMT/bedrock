@@ -29,11 +29,7 @@ const LIVE_LOG_BASENAMES = Object.freeze([
 ]);
 
 function makeWorkspace(prefix = 'board-v265-') {
-	const rootEnv = process.env.KIT_TEST_SANDBOX_ROOT;
-	const rawDir = typeof rootEnv === 'string' && rootEnv.trim() !== ''
-		? (fs.mkdirSync(rootEnv, { recursive: true }), fs.mkdtempSync(path.join(rootEnv, prefix)))
-		: kitTemp.makeTemp(prefix);
-	const dir = fs.realpathSync.native(rawDir);
+	const dir = fs.realpathSync.native(kitTemp.makeTemp(prefix));
 	const root = path.join(dir, 'repo');
 	const common = path.join(dir, 'common');
 	fs.mkdirSync(path.join(root, 'docs', 'ledger'), { recursive: true });

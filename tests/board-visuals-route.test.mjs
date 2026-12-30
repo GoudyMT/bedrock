@@ -27,11 +27,7 @@ const VALID_SVG = [
 ].join('\n');
 
 function makeWorkspace(prefix = 'board-vis-') {
-	const rootEnv = process.env.KIT_TEST_SANDBOX_ROOT;
-	const rawDir = typeof rootEnv === 'string' && rootEnv.trim() !== ''
-		? (fs.mkdirSync(rootEnv, { recursive: true }), fs.mkdtempSync(path.join(rootEnv, prefix)))
-		: kitTemp.makeTemp(prefix);
-	const dir = fs.realpathSync.native(rawDir);
+	const dir = fs.realpathSync.native(kitTemp.makeTemp(prefix));
 	const root = path.join(dir, 'repo');
 	const common = path.join(dir, 'common');
 	fs.mkdirSync(root, { recursive: true });
@@ -709,7 +705,8 @@ test('owner-act passkey URL validation rejects look-alike hosts, propagates inva
 		});
 		assert.equal(snapCfgTs.ownerAct.ok, true);
 		assert.equal(snapCfgTs.ownerAct.url, 'https://cfgbox.tail7777.ts.net');
-		assert.ok(snapCfgTs.gapTelemetry.needsYouPasskey.passkeyOrigins.includes('https://cfgbox.tail7777.ts.net'));
+		assert.equal(Array.isArray(snapCfgTs.gapTelemetry.needsYouPasskey.passkeyOrigins), true);
+		assert.equal(snapCfgTs.gapTelemetry.needsYouPasskey.passkeyOrigins.some((o) => o === 'https://cfgbox.tail7777.ts.net'), true);
 
 		// Live /api/snapshot with invalid tailscaleHost: 'evil.example' must never expose evil.example.
 		const ctrl = createBoardServer(ws.root, {
