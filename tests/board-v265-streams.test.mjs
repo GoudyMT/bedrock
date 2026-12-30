@@ -2,7 +2,7 @@
 // for all 7 STREAM_READER_DESCRIPTORS (agents, build, sweep, ci, release, drift, scorecard),
 // gapTelemetry, and driftDetail: schemaVersion: 1, stream filtering, single-pass live-snapshot
 // parity, 0 'exploring', honest [GAP]s, secret/path scrubbing, and 0 leaked handles.
-// Pure ASCII, static ES imports only, loopback 127.0.0.1:0, KIT_TEST_SANDBOX_ROOT only.
+// Pure ASCII, static ES imports only, loopback 127.0.0.1:0, isolated workspace sandbox only.
 import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -128,16 +128,31 @@ function seedLiveLogs(ws, nowMs) {
 	fs.writeFileSync(path.join(ws.root, 'docs', 'ledger', 'runs.jsonl'), runs.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
 }
 
+function sandboxOpts(ws) {
+	return {
+		common: ws.common,
+		kitToolsDir: path.join(ws.dir, 'kit-tools'),
+		homeDir: ws.dir,
+	};
+}
+
 function makeCountingFs(counts) {
+	const track = (target) => {
+		const full = path.resolve(String(target));
+		counts[full] = (counts[full] || 0) + 1;
+	};
 	return {
 		lstatSync: (...args) => fs.lstatSync(...args),
 		statSync: (...args) => fs.statSync(...args),
 		readlinkSync: (...args) => fs.readlinkSync(...args),
 		realpathSync: fs.realpathSync,
 		openSync: (target, ...rest) => {
-			const base = path.basename(String(target));
-			counts[base] = (counts[base] || 0) + 1;
+			track(target);
 			return fs.openSync(target, ...rest);
+		},
+		readFileSync: (target, ...rest) => {
+			track(target);
+			return fs.readFileSync(target, ...rest);
 		},
 		fstatSync: (...args) => fs.fstatSync(...args),
 		readSync: (...args) => fs.readSync(...args),
@@ -216,7 +231,7 @@ function openSseClient({ port, reqPath = '/api/stream', headers = {} }) {
 			});
 			res.on('end', notify);
 			res.on('close', notify);
-			const waitFor = (pred, timeoutMs = 4000) => {
+			const waitFor = (pred, timeoutMs = 6000) => {
 				if (pred(buffer)) return Promise.resolve(buffer);
 				return new Promise((resW, rejW) => {
 					const timer = setTimeout(() => {
@@ -268,7 +283,7 @@ test('/api/snapshot exposes all 7 stream readers, gapTelemetry, and driftDetail 
 	seedLiveLogs(ws, nowMs);
 
 	const ctrl = createBoardServer(ws.root, {
-		common: ws.common,
+		...sandboxOpts(ws),
 		pollMs: 0,
 		pingMs: 0,
 		nowMs,
@@ -307,7 +322,9 @@ test('/api/snapshot exposes all 7 stream readers, gapTelemetry, and driftDetail 
 		assert.equal(snap.streams.sweep.gaps.pauseIntegrity, true);
 		assert.equal(snap.streams.release.postmerge, null);
 		assert.equal(snap.streams.release.recallStatus, null);
-		assert.equal(snap.streams.drift.slippedThrough, null);
+		assert.equal(snap.streams.drift.slippedThrough, snap.driftDetail.findings.recurringCount);
+		assert.equal(snap.streams.drift.slippedThrough, 1);
+		assert.equal(snap.streams.drift.gaps.slippedThrough, false);
 		assert.equal(snap.streams.scorecard.shadowTrial, null);
 		assert.equal(snap.streams.scorecard.stageGrades, null);
 		assert.equal(snap.gapTelemetry.readOnly, true);
@@ -331,35 +348,69 @@ test('/api/snapshot exposes all 7 stream readers, gapTelemetry, and driftDetail 
 });
 
 // why: catches duplicate disk reads of the 7 shared live logs or number drift between stream-readers and gap-telemetry
-test('buildBoardSnapshot reads the 7 shared live logs once (single-pass parity between streamReaders and gapTelemetry)', () => {
+test('buildBoardSnapshot reads the 7 shared live logs once (single-pass parity between streamReaders and gapTelemetry)', async () => {
 	const ws = makeWorkspace('board-v265-parity-');
 	const nowMs = Date.parse('2026-12-30T12:10:00.000Z');
 	seedLiveLogs(ws, nowMs);
+	let ctrl = null;
+	let sse = null;
 	try {
 		const openCounts = Object.create(null);
 		const snap = buildBoardSnapshot(ws.root, {
-			common: ws.common,
+			...sandboxOpts(ws),
 			nowMs,
 			fs: makeCountingFs(openCounts),
 		});
 
-		for (const file of LIVE_LOG_BASENAMES) {
-			assert.equal(openCounts[file], 1, `expected single-pass read (1 open) for ${file}, got ${openCounts[file]}`);
+		const expectedSinglePass = [
+			...LIVE_LOG_BASENAMES.map((file) => path.resolve(ws.common, file)),
+			path.resolve(ws.common, 'kit-guard-open.log'),
+			path.resolve(ws.root, 'docs', 'ledger', 'findings.jsonl'),
+			path.resolve(ws.root, 'docs', 'ledger', 'asks.jsonl'),
+			path.resolve(ws.root, 'docs', 'ledger', 'runs.jsonl'),
+		];
+		for (const full of expectedSinglePass) {
+			assert.equal(openCounts[full], 1, `expected single-pass read (1 open) for ${full}, got ${openCounts[full]}`);
 		}
+		assert.ok((openCounts[path.resolve(ws.common, 'kit-drift-observations.jsonl')] || 0) <= 1);
 
-		// Parity between streamReaders and gapTelemetry from the shared live-snapshot.
+		// Parity between streamReaders, gapTelemetry, and driftDetail from the shared live-snapshot.
 		assert.equal(snap.streams.agents.activeLeaseCount, 1);
 		assert.equal(snap.gapTelemetry.blindReviewers.activeReviewerLeases, 1);
+		assert.equal(snap.streamReaders.streams.agents.activeLeaseCount, snap.gapTelemetry.blindReviewers.activeReviewerLeases);
 		assert.equal(snap.streams.build.activeLaneCount, 1);
 		assert.equal(snap.gapTelemetry.dagRollover.activeLanes.length, 1);
+		assert.equal(snap.streamReaders.streams.build.activeLaneCount, snap.gapTelemetry.dagRollover.activeLanes.length);
 		assert.equal(snap.streams.sweep.totalEntries, 1);
 		assert.equal(snap.gapTelemetry.blindReviewers.approvalCount, 1);
+		assert.equal(snap.streamReaders.streams.sweep.totalEntries, snap.gapTelemetry.blindReviewers.approvalCount);
+		assert.equal(snap.streamReaders.streams.drift.stoppedAutomatically.totalRows, snap.driftDetail.guardOpen.totalRows);
+		assert.equal(snap.streamReaders.streams.drift.ledgerCounts.asks, snap.gapTelemetry.needsYouPasskey.totalAsks);
 		assert.deepEqual(snap.streams.ci.mergeGate.armedPrs, [124]);
 		assert.equal(snap.streams.ci.fixRounds.fixRoundCount, 1);
 		assert.equal(snap.streams.drift.planExpansions.count, 1);
 		assert.equal(snap.streams.scorecard.totalRuns, 1);
 		assert.equal(JSON.stringify(snap).toLowerCase().includes('exploring'), false);
+
+		// Verify single-pass holds on pollOnce() as well.
+		const pollCounts = Object.create(null);
+		ctrl = createBoardServer(ws.root, {
+			...sandboxOpts(ws),
+			pollMs: 0,
+			pingMs: 0,
+			nowMs,
+			fs: makeCountingFs(pollCounts),
+		});
+		const { port } = await listenLoopback(ctrl);
+		sse = await openSseClient({ port, reqPath: '/api/stream', headers: { Host: `127.0.0.1:${port}` } });
+		ctrl.pollOnce();
+		for (const full of expectedSinglePass) {
+			assert.equal(pollCounts[full], 1, `pollOnce expected single-pass read (1 open) for ${full}, got ${pollCounts[full]}`);
+		}
+		assert.ok((pollCounts[path.resolve(ws.common, 'kit-drift-observations.jsonl')] || 0) <= 1);
 	} finally {
+		if (sse) sse.close();
+		await closeCtrl(ctrl);
 		rmSafe(ws.dir);
 	}
 });
@@ -371,7 +422,7 @@ test('SSE /api/stream?streams=... publishes all 9 v2.6.6 streams with schemaVers
 	seedLiveLogs(ws, nowMs);
 
 	const ctrl = createBoardServer(ws.root, {
-		common: ws.common,
+		...sandboxOpts(ws),
 		pollMs: 0,
 		pingMs: 0,
 		nowMs,
@@ -411,6 +462,9 @@ test('SSE /api/stream?streams=... publishes all 9 v2.6.6 streams with schemaVers
 		assert.equal(cGapDrift.status, 200);
 		assert.equal(cAll.status, 200);
 		assert.equal(cReaders.headers['content-security-policy'], BOARD_CSP_HEADER);
+		assert.equal(cGapDrift.headers['content-security-policy'], BOARD_CSP_HEADER);
+		assert.equal(cAll.headers['content-security-policy'], BOARD_CSP_HEADER);
+		assert.equal(ctrl.registry.getStats().activeClients, 3, 'all 3 SSE clients must be active before first pollOnce');
 
 		const p1 = ctrl.pollOnce();
 		assert.ok(p1.streamsSent > 0, 'pollOnce must publish v2.6.6 streams to connected clients');
@@ -457,6 +511,29 @@ test('SSE /api/stream?streams=... publishes all 9 v2.6.6 streams with schemaVers
 		const pUpdate = ctrl.pollOnce();
 		assert.ok(pUpdate.streamsSent > 0);
 		await cAll.waitFor((s) => s.includes('"armedPrs":[]'));
+
+		// Re-check filtered buffers after cAll observed the new ci frame to prove zero leaked streams.
+		assert.deepEqual(
+			[...new Set(parseSseFrames(cReaders.getBuffer()).map((f) => f.payload.stream))].sort(),
+			['agents', 'drift'],
+		);
+		assert.deepEqual(
+			[...new Set(parseSseFrames(cGapDrift.getBuffer()).map((f) => f.payload.stream))].sort(),
+			['driftDetail', 'gapTelemetry'],
+		);
+
+		// Disconnect clients while server is still running and verify registry drops activeClients to 0.
+		assert.equal(ctrl.registry.getStats().activeClients, 3);
+		cReaders.close();
+		cGapDrift.close();
+		cAll.close();
+		cReaders = null;
+		cGapDrift = null;
+		cAll = null;
+		for (let i = 0; i < 40 && ctrl.registry.getStats().activeClients > 0; i += 1) {
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		assert.equal(ctrl.registry.getStats().activeClients, 0, 'disconnecting all SSE clients must drop activeClients to 0 while server runs');
 	} finally {
 		if (cReaders) cReaders.close();
 		if (cGapDrift) cGapDrift.close();
@@ -477,14 +554,28 @@ test('v2.6.6 streams scrub secrets and host paths across /api/snapshot and SSE /
 
 	const fakeSecret = ['ghp_', '9876543210', 'z'.repeat(26)].join('');
 	const fakeHostPath = ['C:', 'Users', 'secretuser', 'keys', 'private.pem'].join('\\');
+	const atLeak = new Date(nowMs - 5000).toISOString();
 	fs.appendFileSync(
 		path.join(ws.common, 'kit-events.jsonl'),
-		`${JSON.stringify({ kind: 'build-stage', at: new Date(nowMs - 5000).toISOString(), buildKey: 'v2.6.6', stage: 'W3', detail: `leak ${fakeSecret} ${fakeHostPath}` })}\n`,
+		[
+			JSON.stringify({ kind: 'build-stage', at: atLeak, buildKey: 'v2.6.6', stage: 'W3', detail: `leak-build ${fakeSecret} ${fakeHostPath}` }),
+			JSON.stringify({ kind: 'spawn', at: atLeak, unit: 'U6', role: 'builder', id: 'scrub-agent', msg: `leak-agent ${fakeSecret} ${fakeHostPath}` }),
+		].join('\n') + '\n',
+		'utf8',
+	);
+	fs.appendFileSync(
+		path.join(ws.common, 'kit-guard-open.log'),
+		`${JSON.stringify({ at: atLeak, hook: 'edit-fence', kind: 'deny', cause: `leak-guard ${fakeSecret} ${fakeHostPath}`, file: fakeHostPath, wouldDeny: true })}\n`,
+		'utf8',
+	);
+	fs.appendFileSync(
+		path.join(ws.common, 'kit-drift-observations.jsonl'),
+		`${JSON.stringify({ at: atLeak, mode: 'watch', path: fakeHostPath, staleSha: true, dupRead: false, rotate: false })}\n`,
 		'utf8',
 	);
 
 	const ctrl = createBoardServer(ws.root, {
-		common: ws.common,
+		...sandboxOpts(ws),
 		pollMs: 0,
 		pingMs: 0,
 		nowMs,
@@ -494,11 +585,16 @@ test('v2.6.6 streams scrub secrets and host paths across /api/snapshot and SSE /
 		const { port } = await listenLoopback(ctrl);
 		sse = await openSseClient({
 			port,
-			reqPath: '/api/stream?streams=build',
+			reqPath: '/api/stream?streams=build,agents,drift,driftDetail',
 			headers: { Host: `127.0.0.1:${port}` },
 		});
 		ctrl.pollOnce();
-		const sseBuf = await sse.waitFor((s) => s.includes('event: stream:build'));
+		const sseBuf = await sse.waitFor(
+			(s) => s.includes('event: stream:build')
+				&& s.includes('event: stream:agents')
+				&& s.includes('event: stream:drift')
+				&& s.includes('event: stream:driftDetail'),
+		);
 		assert.equal(sseBuf.includes(fakeSecret), false, 'raw secret must never appear on SSE stream');
 		assert.equal(sseBuf.includes('secretuser'), false, 'raw host path must never appear on SSE stream');
 
@@ -506,6 +602,18 @@ test('v2.6.6 streams scrub secrets and host paths across /api/snapshot and SSE /
 		assert.equal(snapRes.status, 200);
 		assert.equal(snapRes.body.includes(fakeSecret), false, 'raw secret must never appear on /api/snapshot');
 		assert.equal(snapRes.body.includes('secretuser'), false, 'raw host path must never appear on /api/snapshot');
+
+		// Positive scrub controls: planted rows were actually ingested and appear in scrubbed form across build, agents, drift, driftDetail.
+		const snap = JSON.parse(snapRes.body);
+		const buildJson = JSON.stringify(snap.streams.build);
+		const agentsJson = JSON.stringify(snap.streams.agents);
+		const driftJson = JSON.stringify(snap.streams.drift);
+		const driftDetailJson = JSON.stringify(snap.driftDetail);
+		assert.ok(buildJson.includes('leak-build'), 'planted build row must be ingested');
+		assert.ok(agentsJson.includes('leak-agent'), 'planted agents row must be ingested');
+		assert.ok(driftJson.includes('leak-guard'), 'planted drift guard row must be ingested');
+		assert.ok(driftDetailJson.includes('leak-guard'), 'planted driftDetail guard row must be ingested');
+		assert.ok(driftDetailJson.includes('[outside-repo]/private.pem'), 'planted driftDetail host path must be normalized to [outside-repo]/private.pem');
 	} finally {
 		if (sse) sse.close();
 		await closeCtrl(ctrl);
