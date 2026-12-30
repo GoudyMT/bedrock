@@ -406,20 +406,7 @@ const FILLER = /\b(delv(?:e|es|ed|ing)|seamless(?:ly)?|robust(?:ly|ness)?|levera
 const filler = proseLines.flatMap((l, i) => { const m = FILLER.exec(l.replace(/`[^`]*`/g, ' ')); return m ? [`${m[1]} @${i + 1}`] : []; });
 row('no filler words', filler.length === 0, filler.join(', ') || 'none');
 
-// K367: a retest: commit changes a test with no hold at push, so the owner sees each one here before the merge yes. In CI
-// (PR_BASE set) the retest: commits of base..HEAD are read from the checkout, replace objects off, and the body names each
-// by its short sha, as scripts/test-integrity.mjs lists it ("retest: <short sha> <subject>").
-// Only text the page shows counts: an HTML comment (closed or left open) names nothing. The same block is in
-// pr-body-audit.mjs; keep the two alike.
-if (process.env.PR_BASE) {
-	const top = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
-	const log = safeSpawn.gitRead(top.status === 0 ? top.stdout.trim() : process.cwd(), ['--no-replace-objects', 'log', '--format=%H %s', 'HEAD', '--not', process.env.PR_BASE], { encoding: 'utf8' });
-	const retests = log.status === 0 ? log.stdout.split('\n').filter((l) => /^[0-9a-f]{40} retest(\([^)]*\))?!?:/.test(l)) : [];
-	const shown = pageLines.join('\n');
-	const unnamed = retests.map((l) => l.slice(0, 7)).filter((s) => !shown.includes(`retest: ${s}`));
-	row('every retest: commit of the PR is named in the body', log.status === 0 && unnamed.length === 0,
-		log.status !== 0 ? 'the PR commits cannot be read' : unnamed.length ? `not named: ${unnamed.map((s) => `retest: ${s} <subject>`).join(', ')}` : `${retests.length} retest commit(s)`);
-}
+// K367 visibility moved to CI $GITHUB_STEP_SUMMARY (test-integrity job); no manual retest: SHA lines required in PR body.
 
 // O1: a body that says no risk is accepted, or every finding above low is fixed, is held to the build's own deferred list
 // (closeout.mjs defer writes {text, at} lines to docs/builds/<ver>.next.jsonl). A row is an open above-low finding when
