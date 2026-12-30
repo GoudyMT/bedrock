@@ -54,9 +54,10 @@ test('test-run clamps shards to 1 for 1-2 explicit files and preserves --shards 
 		assert.equal(r2.status, 0, r2.stderr || r2.stdout);
 		assert.match(r2.stdout, /test-run: 1 shards, pass \d+, fail 0/, r2.stdout);
 
+		// Explicit --shards overrides the default 1-2 file clamp (required by tests/harness.test.mjs shard-packing tests).
 		const r1Explicit = runTestRun(dir, ['--shards', '2', fA]);
 		assert.equal(r1Explicit.status, 0, r1Explicit.stderr || r1Explicit.stdout);
-		assert.match(r1Explicit.stdout, /test-run: 1 shards, pass \d+, fail 0/, r1Explicit.stdout);
+		assert.match(r1Explicit.stdout, /test-run: 2 shards, pass \d+, fail 0/, r1Explicit.stdout);
 
 		const r3 = runTestRun(dir, ['--shards', '4', fA, fB, fC]);
 		assert.equal(r3.status, 0, r3.stderr || r3.stdout);
