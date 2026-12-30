@@ -642,12 +642,22 @@ test('R3.F1: rejects CLI script flags with exit 2, pins defaults to SELF_ROOT, a
 		);
 		process.env.NODE_OPTIONS = '--no-deprecation';
 		process.env.KIT_TEST_SECRET_ENV = 'top-secret-token-value';
-		const envRes = runWeakAreasAudit({
-			root: dir,
-			slopScript: envProbe,
-			coherenceScript: fx.coherenceScript,
-			latencyScript: fx.latencyScript,
-		});
+		// Under test-run --map, map-trace.cjs re-injects NODE_OPTIONS into child envs whenever KIT_MAP_TEST is set;
+		// pause KIT_MAP_TEST only for this single spawn so envProbe verifies buildSafeSubEnv() directly.
+		const prevMapTest = process.env.KIT_MAP_TEST;
+		delete process.env.KIT_MAP_TEST;
+		let envRes;
+		try {
+			envRes = runWeakAreasAudit({
+				root: dir,
+				slopScript: envProbe,
+				coherenceScript: fx.coherenceScript,
+				latencyScript: fx.latencyScript,
+			});
+		} finally {
+			if (prevMapTest === undefined) delete process.env.KIT_MAP_TEST;
+			else process.env.KIT_MAP_TEST = prevMapTest;
+		}
 		assert.equal(envRes.exitCode, 0, JSON.stringify(envRes.report.sourceFaults));
 		assert.equal(envRes.report.ok, true);
 		assert.equal(envRes.report.hookFault, false);
