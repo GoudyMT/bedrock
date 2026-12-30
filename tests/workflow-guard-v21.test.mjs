@@ -209,7 +209,7 @@ test('workflow-guard.yml enforces runner regex, always-on security-contract-veri
 		pull: { head: { sha: HEAD, ref: 'feat/v265', repo: { full_name: 'o/r' } }, labels: [] },
 	});
 	assert.equal(noVerifier.status, 1, `base tarball without verifier must fail closed: ${noVerifier.stdout}${noVerifier.stderr}`);
-	assert.match(noVerifier.stdout, /origin\/main lacks scripts\/security-contract-verify\.mjs: failing closed to owner-approved/);
+	assert.match(noVerifier.stdout, /origin\/main lacks scripts\/security-contract-verify\.mjs: failing closed to owner-approved/); // pin: 2
 
 	// (c) Verifier violation -> exit 1 even when owner applies owner-approved.
 	const ciTampered = fs.readFileSync(CI_YML, 'utf8').replace(/- name: Secret scan\r?\n/, '- name: Secret scan\n        continue-on-error: true\n');

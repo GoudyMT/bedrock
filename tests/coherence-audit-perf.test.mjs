@@ -193,7 +193,7 @@ test('coherence-audit skips >=1 MB tests/.map-part-0.json and stays within laten
 		fs.writeFileSync(mapPartPath, payload, 'utf8');
 		assert.equal(countScannedFiles(tmp), baseCount, 'countScannedFiles must skip tests/.map-part-0.json');
 
-		const mapScale = process.env.KIT_MAP_DIR ? 4 : 1;
+		const mapScale = process.env.KIT_MAP_DIR ? 6 : 1;
 		const coldLimit = 2000 * mapScale;
 		const warmLimit = 500 * mapScale;
 

@@ -533,7 +533,7 @@ test('a PR runs the reached tests and the security set, or every test; main save
   assert.match(step('Every test, with the coverage map'), /if: github\.event_name != 'pull_request'[\s\S]*--map/);
   const merge = ci.split(/^  map-merge:$/m)[1].split(/^  [a-z-]+:$/m)[0];
   assert.match(merge, /^    needs: \[unit-tests, lanes\]$/m);
-  assert.match(merge, /node scripts\/map-merge\.mjs/);
+  assert.match(merge, /(?:node scripts\/map-merge\.mjs|scripts\/map-merge\.mjs[\s\S]*node "\$M")/);
   const keep = ci.split('- name: Keep the coverage map\n')[1].split('- name:')[0];
   assert.match(keep, /upload-artifact@[0-9a-f]{40}[\s\S]*name: test-map\n/);
   const load = ci.split('- name: Load the coverage map for the base commit\n')[1].split('- name:')[0];

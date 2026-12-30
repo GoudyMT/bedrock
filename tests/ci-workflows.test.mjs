@@ -1147,7 +1147,7 @@ test('workflow-guard carries owner-approved over a same-repo push of record file
 		pull: pulls.noLabel,
 	});
 	assert.equal(noVer.status, 1, `missing base verifier must fail closed: ${noVer.stdout}${noVer.stderr}`);
-	assert.match(noVer.stdout, /origin\/main lacks scripts\/security-contract-verify\.mjs: failing closed to owner-approved/);
+	assert.match(noVer.stdout, /origin\/main lacks scripts\/security-contract-verify\.mjs: failing closed to owner-approved/); // pin: 2
 
 	// Non-bypassable verifier violation: tampered ci.yml exits 1 even when owner applies owner-approved.
 	const tamperedCi = read('.github/workflows/ci.yml').replace(/- name: Secret scan\r?\n/, '- name: Secret scan\n        continue-on-error: true\n');
