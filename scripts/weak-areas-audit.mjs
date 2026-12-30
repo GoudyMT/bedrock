@@ -192,6 +192,13 @@ function findWorktreeCommonDir(root) {
 	if (!gitDirRaw) return null;
 	const gitDir = path.isAbsolute(gitDirRaw) ? path.resolve(gitDirRaw) : path.resolve(root, gitDirRaw);
 	if (hasSymlinkAncestor(gitDir, null) || isLinkOrJunction(gitDir)) return null;
+	let gitDirSt;
+	try {
+		gitDirSt = fs.lstatSync(gitDir);
+	} catch {
+		return null;
+	}
+	if (!gitDirSt.isDirectory()) return null;
 	const commonFile = path.join(gitDir, 'commondir');
 	let commonSt;
 	try {
@@ -210,6 +217,13 @@ function findWorktreeCommonDir(root) {
 	if (!relCommon) return gitDir;
 	const commonDir = path.isAbsolute(relCommon) ? path.resolve(relCommon) : path.resolve(gitDir, relCommon);
 	if (hasSymlinkAncestor(commonDir, null) || isLinkOrJunction(commonDir)) return null;
+	let commonDirSt;
+	try {
+		commonDirSt = fs.lstatSync(commonDir);
+	} catch {
+		return null;
+	}
+	if (!commonDirSt.isDirectory()) return null;
 	return commonDir;
 }
 
@@ -846,7 +860,7 @@ export function runWeakAreasAudit(opts = {}) {
 	}
 
 	let latencyData = null;
-	const latArgs = ['--repo', root, '--json'];
+	const latArgs = ['--json'];
 	let latInputFailed = false;
 
 	if (opts.guardLog) {
@@ -857,7 +871,7 @@ export function runWeakAreasAudit(opts = {}) {
 				stopAt: stopAtFor(absGuardLog, root),
 				label: 'guard-log',
 			});
-			latArgs.push('--guard-log', absGuardLog);
+			latArgs.push('--repo', root, '--guard-log', absGuardLog);
 		} catch (err) {
 			sourceFaults.push(`latency: ${err.message}`);
 			latInputFailed = true;
@@ -866,24 +880,48 @@ export function runWeakAreasAudit(opts = {}) {
 		const commonDir = findWorktreeCommonDir(root);
 		if (commonDir) {
 			const candidate = path.join(commonDir, 'kit-guard-latency.log');
+			const stopAt = stopAtFor(candidate, root);
 			let cst = null;
 			try {
 				cst = fs.lstatSync(candidate);
-			} catch {
-				cst = null;
-			}
-			if (cst) {
-				try {
-					assertPlainPath(candidate, {
-						expectDir: false,
-						stopAt: stopAtFor(candidate, root),
-						label: 'guard-log',
-					});
-					latArgs.push('--guard-log', candidate);
-				} catch (err) {
-					sourceFaults.push(`latency: ${err.message}`);
+			} catch (err) {
+				if (err && err.code === 'ENOENT') {
+					cst = null;
+				} else {
+					sourceFaults.push(`latency: guard-log stat failed: ${err && err.code ? err.code : 'ERR'}`);
 					latInputFailed = true;
 				}
+			}
+			if (!latInputFailed) {
+				if (cst) {
+					try {
+						assertPlainPath(candidate, {
+							expectDir: false,
+							stopAt,
+							label: 'guard-log',
+						});
+						latArgs.push('--repo', root, '--guard-log', candidate);
+					} catch (err) {
+						sourceFaults.push(`latency: ${err.message}`);
+						latInputFailed = true;
+					}
+				} else if (hasSymlinkAncestor(candidate, stopAt) || isLinkOrJunction(commonDir)) {
+					sourceFaults.push('latency: guard-log rejected: symlink or junction ancestor');
+					latInputFailed = true;
+				} else {
+					latArgs.push('--repo', root, '--guard-log', candidate);
+				}
+			}
+		} else {
+			const dotGit = path.join(root, '.git');
+			let dotGitSt = null;
+			try {
+				dotGitSt = fs.lstatSync(dotGit);
+			} catch {
+				dotGitSt = null;
+			}
+			if (!dotGitSt || dotGitSt.isDirectory()) {
+				latArgs.push('--repo', root);
 			}
 		}
 	}
