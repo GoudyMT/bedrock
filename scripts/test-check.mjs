@@ -812,7 +812,7 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 	// v2.6.5 U2 (fail-closed A2 timeout): strict mode fails closed on ANY finding, including time-budget timeouts,
 	// printing the unmeasured test keys and an sb.v1 springboard rather than silently exempting timeouts.
 	const timedOutKeys = [...new Set(findings.filter((f) => /the time budget ran out$/.test(f.text)).map((f) => f.key))];
-	if (timedOutKeys.length > 0) lines.push(`Unmeasured tests (time budget ran out): ${timedOutKeys.join(', ')}`);
+	if (timedOutKeys.length > 0) lines.push('Unmeasured tests (time budget ran out): ' + timedOutKeys.join(', '));
 	if (timedOutKeys.length > 0 || left() <= 0) deadlineHit = true;
 	const strictFail = Boolean(strict && (findings.length > 0 || (deadlineHit && timedOutKeys.length > 0)));
 	const safeSha = /^[0-9a-f]{7,40}$/i.test(String(baseSha || '')) ? String(baseSha).slice(0, 8) : 'unknown';
