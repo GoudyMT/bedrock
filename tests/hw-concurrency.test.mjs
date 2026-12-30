@@ -657,6 +657,13 @@ test('computeAllowedSlots enforces strict guard-clause precedence table', () => 
       wait: true,
       reason: 'invalid-active-locks-wait',
     },
+    {
+      name: 'probeOk false + env kill switch 1 + higher maxRoSlots 6',
+      input: { ...BASE_IDLE, env: { KIT_MAX_RO_SLOTS: '1' }, probeOk: false, maxRoSlots: '6' },
+      slots: 1,
+      wait: false,
+      reason: 'probe-unavailable-bounded-fallback',
+    },
   ];
   for (const c of cases) {
     const res = computeAllowedSlots(c.input);
@@ -701,6 +708,17 @@ test('computeAllowedSlots respects exact edge-1, edge, and edge+1 cutoff triples
       `gpuUtilPct=${gpuUtilPct}`
     );
   }
+
+  assert.equal(
+    computeAllowedSlots({ ...BASE_IDLE, env: {}, maxRoSlots: '0x6' }).allowedSlots,
+    SAFE_FALLBACK_SLOTS,
+    'non-decimal maxRoSlots=0x6 fails closed to fallback cap'
+  );
+  assert.equal(
+    computeAllowedSlots({ ...BASE_IDLE, env: { KIT_MAX_RO_SLOTS: '2' }, cpuPct: 49, maxRoSlots: '6' }).allowedSlots,
+    2,
+    'env kill switch caps below cpuPct=49 headroom cutoff'
+  );
 });
 
 // why: catches computeCpuDelta misreporting negative deltas, idle > total, or core-count mismatches.

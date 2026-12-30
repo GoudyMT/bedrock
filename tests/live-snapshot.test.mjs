@@ -832,6 +832,7 @@ test('strict read-only spyFs blocks write flags, verifies zero fd leaks, hashes 
 
 		const snap = readLiveSnapshot({ commonDir: common, fs: spyFs });
 		assert.equal(snap.summary.presentCount, 7);
+		assert.equal(snap.commonSha16, sha16(path.resolve(common)), 'snapshot carries commonSha16 provenance');
 		assert.equal(openFds.size, 0, 'all opened fds must be closed');
 
 		for (const name of Object.keys(payloads)) {
@@ -923,6 +924,7 @@ test('rejects mocked file symlink, mid-path symlink ancestor, and TOCTOU dev/nli
 			},
 		});
 		const symSnap = readLiveSnapshot({ commonDir: common, fs: symCase.mockFs });
+		assert.equal(symSnap.commonSha16, sha16(path.resolve(common)));
 		assert.equal(symSnap.logs.events.symlinkBlocked, true);
 		assert.equal(symSnap.logs.events.readError, null);
 		assert.equal(symCase.openFds.size, 0);
@@ -966,6 +968,18 @@ test('rejects mocked file symlink, mid-path symlink ancestor, and TOCTOU dev/nli
 		assert.equal(ancRes.symlinkBlocked, true);
 		assert.equal(ancRes.readError, null);
 		assert.equal(ancCase.openFds.size, 0);
+
+		// 6. Unexpected non-SafeReadError fault during openSync maps to opaque READ_FAULT without fd leak.
+		const faultCase = makeTrackedFs({
+			realpathSync: (p) => p,
+			openSync: () => {
+				throw Object.assign(new Error('raw fault'), { code: 'E_RAW_FAULT_LEAK' });
+			},
+		});
+		const faultRes = readSafeJsonl(evPath, { stopAt: common, fs: faultCase.mockFs });
+		assert.equal(faultRes.readError, 'READ_FAULT');
+		assert.equal(faultRes.symlinkBlocked, false);
+		assert.equal(faultCase.openFds.size, 0);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
@@ -1022,6 +1036,7 @@ test('scrubs secrets, host paths, traversal segments, and non-ASCII across all 7
 		assert.equal(snap.logs.events.rows[0].snow, 'snowman   ok');
 		assert.equal(snap.logs.spendState.data.notes[1], 'ice   end');
 		assert.equal(Object.keys(snap.logs.events.rows[0]).includes(`key-${REDACTED_SECRET}`), true);
+		assert.equal(snap.logs.sweepApprovals.rows[0].contractId, sha16(winPath), 'contractId hashes raw contract path before basename scrub');
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
