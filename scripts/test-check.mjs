@@ -809,14 +809,29 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 	if (moved.length) lines.push(`Moved unchanged from another file: ${moved.length}`, ...(moved.length <= 20 ? moved : []));
 	if (leftToWindows.length) lines.push(`Left to the Windows job (its test check part runs them): ${leftToWindows.length}`, ...leftToWindows);
 	if (record && ledger.length) lines.push(`Fix ledger: ${record.length} fix(es)`, ...ledger);
-	// K24 (the owner, 2026-11-17): strict fails on a real finding; a test the time budget left unmeasured is named only.
-	const real = findings.filter((f) => !/the time budget ran out$/.test(f.text));
-	if (findings.length > real.length || left() <= 0) deadlineHit = true;
+	// v2.6.5 U2 (fail-closed A2 timeout): strict mode fails closed on ANY finding, including time-budget timeouts,
+	// printing the unmeasured test keys and an sb.v1 springboard rather than silently exempting timeouts.
+	const timedOutKeys = [...new Set(findings.filter((f) => /the time budget ran out$/.test(f.text)).map((f) => f.key))];
+	if (timedOutKeys.length > 0) lines.push(`Unmeasured tests (time budget ran out): ${timedOutKeys.join(', ')}`);
+	if (timedOutKeys.length > 0 || left() <= 0) deadlineHit = true;
+	const strictFail = Boolean(strict && (findings.length > 0 || (deadlineHit && timedOutKeys.length > 0)));
+	const safeSha = /^[0-9a-f]{7,40}$/i.test(String(baseSha || '')) ? String(baseSha).slice(0, 8) : 'unknown';
+	const springboard = strictFail && deadlineHit ? JSON.stringify({
+		v: 'sb.v1',
+		gate: 'test-check-a2',
+		lane: 'mechanical',
+		state: 'SPRINGBOARD_RECOVER',
+		sha: safeSha,
+		at: 'test-check',
+		next: 'node scripts/test-check.mjs origin/main',
+	}) : null;
 	const mode = staticOnly ? 'static-only' : (a1Only ? 'a1-only' : 'full');
 	return {
-		code: strict && real.length ? 1 : 0,
+		code: strictFail ? 1 : 0,
 		text: lines.join('\n'),
 		findings,
+		timedOutKeys,
+		springboard,
 		staticOnly: Boolean(staticOnly),
 		a1Only: Boolean(a1Only),
 		mode,
@@ -896,6 +911,7 @@ if (isMainModule()) {
 		}
 		if (asJson) process.stdout.write(JSON.stringify({ ok: r.code === 0, code: r.code, mode: r.mode || null, staticOnly: Boolean(r.staticOnly), a1Only: Boolean(r.a1Only), staticChecked: Boolean(r.staticChecked), a1Checked: Boolean(r.a1Checked), plantedChecked: Boolean(r.plantedChecked), deadlineHit: Boolean(r.deadlineHit), baseSha: r.baseSha || null, findings: r.findings || [], text: r.text }) + '\n');
 		else process.stdout.write(r.text + '\n');
+		if (r.springboard) process.stderr.write(r.springboard + '\n');
 		process.exitCode = r.code;
 	}
 }

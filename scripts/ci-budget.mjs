@@ -30,6 +30,20 @@ const FLAGS = ['--jobs', '--timings', '--history', '--limit', '--wall', '--predi
 const BOOL_FLAGS = ['--map-report-only'];
 const USAGE = 'usage: node scripts/ci-budget.mjs --jobs <file> [--timings <file>] [--history <file>] [--limit <s>] [--wall <s>] [--predicted <s>] [--shards <n>] [--map <file>] [--map-report-only] [--self <job name>] [--skip <job name>]...';
 
+function sbPrMapParity() {
+	const rawSha = String(process.env.GITHUB_SHA || '');
+	const safeSha = /^[0-9a-f]{7,40}$/i.test(rawSha) ? rawSha.slice(0, 8) : 'unknown';
+	return JSON.stringify({
+		v: 'sb.v1',
+		gate: 'pr-map-parity',
+		lane: 'mechanical',
+		state: 'SPRINGBOARD_RECOVER',
+		sha: safeSha,
+		at: 'ci-budget',
+		next: 'node scripts/test-run.mjs --map --shards 1',
+	});
+}
+
 class Usage extends Error {}
 class Unreadable extends Error {}
 
@@ -230,6 +244,7 @@ function check(opts) {
 		} else if (overPredicted) {
 			failed = true;
 			err.push(`FAIL predicted: ${predictedMs / 1000} s, over the ${predictedLimit} s map gate`);
+			err.push(sbPrMapParity());
 		} else {
 			out.push(`predicted: ${predictedMs / 1000} s (gate ${predictedLimit} s)${opts.mapReportOnly ? ' (report only)' : ''}`);
 		}
@@ -293,6 +308,9 @@ function main(args) {
 	} catch (e) {
 		const cause = e instanceof Unreadable ? e.message : `unexpected error: ${e.message}`;
 		process.stderr.write(`ci-budget: ${cause}\n`);
+		if (e instanceof Unreadable && /(?:^|\s)--map\b/.test(cause)) {
+			process.stderr.write(`${sbPrMapParity()}\n`);
+		}
 		logUnreadable(cause);
 		return 2;
 	}

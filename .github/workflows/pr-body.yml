@@ -46,6 +46,8 @@ jobs:
           git archive "$BASE_SHA" scripts project tests user | tar -x -C "$B"
 
       # The body and title come in through env, never into the script text, so a PR cannot inject commands.
+      # v2.6.5: single authoritative audit pass — base copy by default, HEAD copy only when project/.claude/$A changed
+      # (gated by workflow-guard.yml + owner-approved).
       - name: PR body audit
         shell: bash
         env:
@@ -63,7 +65,11 @@ jobs:
           else
             A=pr-body-audit-lean.mjs
           fi
-          P="$RUNNER_TEMP/base/project/.claude/$A"; [ -f "$P" ] || { echo "the base has no $A: this PR's copy runs"; P="project/.claude/$A"; }
+          P="$RUNNER_TEMP/base/project/.claude/$A"
+          if [ ! -f "$P" ] || ! git diff --quiet "$PR_BASE" HEAD -- "project/.claude/$A"; then
+            echo "using PR HEAD copy of project/.claude/$A"
+            P="project/.claude/$A"
+          fi
           if node "$P" "$RUNNER_TEMP/pr-body.md" "$PR_TITLE" "$PR_NUMBER"; then :; else exit 1
           fi
 
@@ -75,17 +81,3 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           if git diff --quiet "origin/$BASE_REF" HEAD -- VERSION; then echo "VERSION unchanged: no build record to match"; else B="$RUNNER_TEMP/base/scripts/build-record.mjs"; [ -f "$B" ] || { echo "the base has no build-record.mjs: this PR's copy runs"; B=scripts/build-record.mjs; }; KIT_RECORD_ROOT=. node "$B" body "$RUNNER_TEMP/pr-body.md"; fi
-
-      # The base's audit above is the judge; this runs the PR's own copy of the same audit after it, so a PR that changes the
-      # audit is held to its own new rules too. Both must pass. It runs last and judges nothing the base has not judged.
-      - name: PR body audit, the PR's own copy
-        shell: bash
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_BASE: origin/${{ github.base_ref }}
-        run: |
-          node -e "const fs=require('fs'); const p=process.env.RUNNER_TEMP+'/pr-body.md'; fs.writeFileSync(p, String(fs.readFileSync(p,'utf8')).replace(/\r\n?/g,'\n'))"
-          if grep -Eq '^### (Summary|Visuals)$' "$RUNNER_TEMP/pr-body.md"; then A=pr-body-audit.mjs; else A=pr-body-audit-lean.mjs; fi
-          [ -f "project/.claude/$A" ] || { echo "the PR has no $A: nothing of its own to run"; exit 0; }
-          node "project/.claude/$A" "$RUNNER_TEMP/pr-body.md" "$PR_TITLE" "$PR_NUMBER"

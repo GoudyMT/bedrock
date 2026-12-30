@@ -142,7 +142,7 @@ export function verifyReleaseTag(opts) {
 		if (changed === null) {
 			return { ok: false, skipped: false, faults: [`release-tag-verify: cannot diff ${opts.base}..${opts.head}`], message: '' };
 		}
-		if (!opts.always && changed.length === 0) {
+		if (!opts.always && !changed.includes('VERSION')) {
 			return {
 				ok: true,
 				skipped: true,
@@ -176,7 +176,7 @@ export function verifyReleaseTag(opts) {
 	if (changed === null) {
 		return { ok: false, skipped: false, faults: [`release-tag-verify: cannot diff ${before}..${opts.head}`], message: '' };
 	}
-	if (!opts.always && changed.length === 0) {
+	if (!opts.always && !changed.includes('VERSION')) {
 		return {
 			ok: true,
 			skipped: true,

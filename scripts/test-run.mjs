@@ -826,7 +826,8 @@ export async function main(argv) {
 			env = { KIT_REPO: root, KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir };
 		}
 		let shardFiles = harnessed;
-		let shards = o.shards;
+		// #221-P3 Part (a): skip multi-shard process spawn overhead when 1-2 test files are passed explicitly.
+		let shards = o.files.length > 0 && o.files.length <= 2 ? 1 : o.shards;
 		if (o.only) env.KIT_ONLY = o.only;
 		if (o.changed) {
 			const pick = select(root, harnessed, o.pick);
