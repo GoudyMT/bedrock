@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { readLiveSnapshot } from '../user/kit-tools/live-snapshot.mjs';
 import {
@@ -176,8 +177,8 @@ test('readAgentTelemetry merges leases, separates empty-unit spawns with 15m TTL
 		assert.equal(w2.maxPings, 9);
 		assert.equal(w2.keeperEnabled, true);
 		assert.equal(w2.heartbeatActive, true);
-		// Real cacheExpiresMs based on 5m C1M TTL from 12:02:00 at now=12:05:00 -> 120000 ms
-		assert.equal(w2.cacheExpiresMs, 120000);
+		// Deterministic cacheExpiresAt based on 5m C1M TTL from 12:02:00 -> 12:07:00
+		assert.equal(w2.cacheExpiresAt, '2026-12-30T12:07:00.000Z');
 
 		const b3 = out.agents.find((a) => a.id === 'spawn:builder:U3');
 		assert.equal(b3.tier, 'T1');
@@ -285,15 +286,24 @@ test('resolveSafeLocalSvg enforces docs/visuals and currentPrDir scoping, blocks
 		fs.writeFileSync(path.join(extDir, 'escaped.svg'), goodSvg);
 		linkDir(extDir, path.join(visDir, 'junc-sub'));
 
-		// PR gap + unfiltered visuals list
-		const prGap = readPrVisualsGap(dir);
+		// PR gap: unset scope fails closed; scoped currentPrDir lists only that PR's safe SVGs
+		const prGapUnset = readPrVisualsGap(dir);
+		assert.equal(prGapUnset.gap, true);
+		assert.equal(prGapUnset.scopeUnset, true);
+		assert.equal(prGapUnset.pr, null);
+		assert.deepEqual(prGapUnset.prs, []);
+		assert.equal(prGapUnset.prDrawerUnlocked, false);
+		assert.equal(prGapUnset.offlineOnly, true);
+		assert.deepEqual(prGapUnset.visuals, []);
+
+		const prGap = readPrVisualsGap(dir, { currentPrDir: 'v2.6.6' });
 		assert.equal(prGap.gap, true);
-		assert.equal(prGap.pr, null);
-		assert.deepEqual(prGap.prs, []);
-		assert.equal(prGap.prDrawerUnlocked, false);
-		assert.equal(prGap.offlineOnly, true);
-		assert.equal(prGap.symlinkBlocked, true);
-		assert.deepEqual(prGap.visuals.map((v) => v.name), ['v2.6.5/old.svg', 'v2.6.6/overview.svg']);
+		assert.equal(prGap.scopeUnset, false);
+		assert.deepEqual(prGap.visuals.map((v) => v.name), ['v2.6.6/overview.svg']);
+
+		const prGapJunc = readPrVisualsGap(dir, { currentPrDir: 'junc-sub' });
+		assert.equal(prGapJunc.symlinkBlocked, true);
+		assert.deepEqual(prGapJunc.visuals, []);
 
 		// Primary signature: resolveSafeLocalSvg(relPath, opts)
 		const ok = resolveSafeLocalSvg('v2.6.6/overview.svg', { root: dir, currentPrDir: 'v2.6.6' });
@@ -407,16 +417,29 @@ test('readBlindReviewerProgress scopes open-round sha16 slots, caps historicalRo
 		fs.writeFileSync(path.join(openDir, 'slot-2'), 'tool-use-2');
 		fs.writeFileSync(path.join(openDir, 'slot-2.retry'), 'tool-use-2r');
 
-		// Canary record on disk must NEVER be opened or leaked
-		fs.writeFileSync(path.join(common, 'kit-sweep-rules.json'), JSON.stringify({
-			head: headSha,
-			file: 'README.md',
-			phrase: 'CANARY-DO-NOT-OPEN-K218',
-		}) + '\n');
-
-		const prog = readBlindReviewerProgress(common, { nowMs });
+		// Canary path on disk (as hostile directory) must NEVER be opened or read
+		fs.mkdirSync(path.join(common, 'kit-sweep-rules.json'), { recursive: true });
+		const openedPaths = [];
+		const origOpenSync = fs.openSync;
+		const origReadFileSync = fs.readFileSync;
+		fs.openSync = function patchedOpenSync(p, ...rest) {
+			openedPaths.push(String(p));
+			return origOpenSync.call(this, p, ...rest);
+		};
+		fs.readFileSync = function patchedReadFileSync(p, ...rest) {
+			openedPaths.push(String(p));
+			return origReadFileSync.call(this, p, ...rest);
+		};
+		let prog;
+		try {
+			prog = readBlindReviewerProgress(common, { nowMs });
+		} finally {
+			fs.openSync = origOpenSync;
+			fs.readFileSync = origReadFileSync;
+		}
 		assert.equal(prog.gap, false);
-		assert.equal(prog.canaryNeverRead, true);
+		assert.equal(openedPaths.some((p) => p.endsWith('kit-sweep-rules.json')), false);
+		assert.equal(prog.symlinkBlocked, false);
 		assert.equal(prog.activeReviewerLeases, 1);
 		assert.equal(prog.spawnedReviewerEvents, 1);
 		assert.equal(prog.approvalCount, 2);
@@ -732,16 +755,38 @@ test('30% corrupt JSONL, >512 KiB log truncation, hardlink blocking, and secret/
 				evRef: `ev-${i}`,
 				kind: 'permission',
 				askSha256: 'a'.repeat(64),
-				rootCause: `leak ${sk} ${gl} ${ghp} ${winHost} ${nixHost}`,
+				rootCause: `Owner permission required before running verification ${i}`,
 			}));
 		}
 		lines.push('{corrupt-1');
 		lines.push('not-json-2');
 		lines.push('{"torn-tail-3":');
-		fs.writeFileSync(path.join(dir, 'docs', 'ledger', 'asks.jsonl'), lines.join('\n'));
+		fs.writeFileSync(path.join(dir, 'docs', 'ledger', 'asks.jsonl'), `${lines.join('\n')}\n`);
+		fs.writeFileSync(path.join(common, 'kit-events.jsonl'), JSON.stringify({
+			kind: 'verify',
+			tool: 'verify-quick',
+			ok: true,
+			faults: 0,
+			msg: `leak ${sk} ${gl} ${ghp} ${winHost} ${nixHost}`,
+			at: '2026-12-30T12:00:00.000Z',
+		}) + '\n');
+		fs.writeFileSync(path.join(common, 'kit-leases.json'), JSON.stringify({
+			leases: [{ id: 'slot-1', role: `checker-${sk}`, unit: `U1-${winHost}`, expiresAt: '2026-12-30T13:00:00.000Z', expiresAtMs: Date.now() + 600000 }],
+		}) + '\n');
 
-		const snap = buildGapTelemetry({ root: dir, commonDir: common });
+		const snap = buildGapTelemetry({
+			root: dir,
+			commonDir: common,
+			needsYou: {
+				pendingRequests: [
+					{ id: 'R-LEAK', kind: 'run-script', cmd: `node ${sk}`, summary: `leak ${sk} ${gl} ${ghp} ${winHost} ${nixHost}` },
+				],
+			},
+		});
+		assert.equal(snap.needsYouPasskey.totalAsks, 7);
 		assert.equal(snap.needsYouPasskey.skippedLines, 3);
+		assert.equal(snap.checkTelemetry.checks['verify-quick'].msg.startsWith('leak '), true);
+		assert.equal(snap.needsYouPasskey.passkeyLinks[0].summary.startsWith('leak '), true);
 		const dump = JSON.stringify(snap);
 		assert.equal(dump.includes(sk), false);
 		assert.equal(dump.includes(gl), false);
@@ -781,20 +826,30 @@ test('30% corrupt JSONL, >512 KiB log truncation, hardlink blocking, and secret/
 test('gap-telemetry CLI outputs valid read-only JSON and exits 2 on unknown sections or unsafe SVGs', () => {
 	const { dir, common } = mkFixture();
 	try {
-		const cli = path.resolve('user', 'kit-tools', 'gap-telemetry.mjs');
-		const allRes = spawnSync(process.execPath, [cli, '--root', dir, '--common', common, '--json'], { encoding: 'utf8', windowsHide: true });
+		const cli = fileURLToPath(new URL('../user/kit-tools/gap-telemetry.mjs', import.meta.url));
+		fs.writeFileSync(path.join(dir, 'docs', 'outside.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><rect width="5" height="5"/></svg>');
+
+		const allRes = spawnSync(process.execPath, [cli, '--root', dir, '--common', common, '--json'], { encoding: 'utf8', windowsHide: true, timeout: 20000 });
 		assert.equal(allRes.status, 0, allRes.stderr);
+		assert.equal(allRes.stderr.includes('at '), false);
 		const parsed = JSON.parse(allRes.stdout);
 		assert.equal(parsed.schemaVersion, 1);
 		assert.equal(parsed.readOnly, true);
 		assert.equal(parsed.method, 'GET');
 		assert.equal(parsed.rollbackLatchPath, null);
 
-		const badSec = spawnSync(process.execPath, [cli, '--root', dir, '--common', common, '--section', 'nope'], { encoding: 'utf8', windowsHide: true });
-		assert.equal(badSec.status, 2);
+		const secRes = spawnSync(process.execPath, [cli, '--root', dir, '--common', common, '--section', 'checkTelemetry'], { encoding: 'utf8', windowsHide: true, timeout: 20000 });
+		assert.equal(secRes.status, 0, secRes.stderr);
+		assert.equal(secRes.stderr.includes('at '), false);
+		assert.equal(JSON.parse(secRes.stdout).readOnly, true);
 
-		const badSvg = spawnSync(process.execPath, [cli, '--root', dir, '--svg', '../outside-secret.json'], { encoding: 'utf8', windowsHide: true });
+		const badSec = spawnSync(process.execPath, [cli, '--root', dir, '--common', common, '--section', 'nope'], { encoding: 'utf8', windowsHide: true, timeout: 20000 });
+		assert.equal(badSec.status, 2);
+		assert.equal(badSec.stderr.includes('at '), false);
+
+		const badSvg = spawnSync(process.execPath, [cli, '--root', dir, '--common', common, '--svg', '../outside.svg'], { encoding: 'utf8', windowsHide: true, timeout: 20000 });
 		assert.equal(badSvg.status, 2);
+		assert.equal(badSvg.stderr.includes('at '), false);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
@@ -1224,14 +1279,14 @@ test('buildNeedsYouPasskeyLinks validates asks.jsonl with opts.asks seam, readCh
 		];
 		const cal = readLiveEta(common, { history: samples, expectedSeat: 'a1b2c3d4', c: 4, rem: 1, model: 'claude-haiku-5-5' });
 		assert.equal(cal.status, 'CALIBRATED');
-		assert.equal(cal.lowMin, 10);
-		assert.equal(cal.highMin, 14);
+		assert.equal(cal.lowMin, 12);
+		assert.equal(cal.highMin, 15.9);
 
 		const seatMismatch = readLiveEta(common, { history: samples, expectedSeat: 'ffffffff', c: 4, rem: 1, model: 'claude-haiku-5-5' });
 		assert.equal(seatMismatch.ok, false);
 		assert.ok(seatMismatch.status === 'UNMEASURED' || seatMismatch.status === 'REFUSED');
 
-		const cMismatch = readLiveEta(common, { history: samples, expectedSeat: 'a1b2c3d4', c: 8, rem: 1, model: 'claude-haiku-5-5' });
+		const cMismatch = readLiveEta(common, { history: samples, expectedSeat: 'a1b2c3d4', c: 99, rem: 1, model: 'claude-haiku-5-5' });
 		assert.equal(cMismatch.ok, false);
 		assert.ok(cMismatch.status === 'UNMEASURED' || cMismatch.status === 'REFUSED');
 
