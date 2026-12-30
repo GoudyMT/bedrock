@@ -46,7 +46,7 @@ jobs:
           git archive "$BASE_SHA" scripts project tests user | tar -x -C "$B"
 
       # The body and title come in through env, never into the script text, so a PR cannot inject commands.
-      # v2.6.5: single authoritative audit pass — base copy by default, HEAD copy only when project/.claude/$A changed
+      # v2.6.5: single authoritative audit pass: base copy by default, HEAD copy only when project/.claude/$A changed
       # (gated by workflow-guard.yml + owner-approved).
       - name: PR body audit
         shell: bash

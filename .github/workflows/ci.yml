@@ -971,7 +971,7 @@ jobs:
         # v2.6.5: decouple VERSION bump on hotfix/patch PRs (install-check still runs via installLane).
         run: |
           B="$RUNNER_TEMP/base/scripts/build-record.mjs"; [ -f "$B" ] || { echo "the base has no build-record.mjs: this PR's copy runs"; B=scripts/build-record.mjs; }
-          if git diff --quiet "$PR_BASE" HEAD -- VERSION; then echo "VERSION unchanged: hotfix/patch PR — no build record owed"; else KIT_RECORD_ROOT=. node "$B" check; fi
+          if git diff --quiet "$PR_BASE" HEAD -- VERSION; then echo "VERSION unchanged: hotfix/patch PR - no build record owed"; else KIT_RECORD_ROOT=. node "$B" check; fi
 
       # K135 (build 18): the six content checks below run the base commit's copies too, over the PR's tree, so this job
       # runs none of the PR's code (on a push to main, each runs its own copy). The test check, which must run the PR's
