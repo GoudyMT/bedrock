@@ -10,7 +10,6 @@ import path from 'node:path';
 import { bespokeVisualFaults } from './audits/visuals.mjs';
 import { MAX_CLAUDE_PINGS, ROLLBACK_LATCH_FILE, ROLLBACK_TARGETS, resolveFamilyPolicy } from './cache-keeper.mjs';
 import { activeLeases } from './contracts.mjs';
-import { MAX_LANES, STATE_MAX_BYTES as LANE_STATE_MAX_BYTES } from './lane-ctl.mjs';
 import { LEDGER_FILES, ROW_MAX_BYTES, validateLedgerRow } from './ledger.mjs';
 import {
 	REDACTED_SECRET,
@@ -67,6 +66,8 @@ const ETA_GATE_FILE = 'kit-shadow-intake-193-eta-gate.jsonl';
 const MAX_SWEEP_START_DIRS = 64;
 const MAX_SWEEP_START_FILES = 64;
 const MAX_STALE_SPAWNS = 32;
+const MAX_LANES = 4;
+const LANE_STATE_MAX_BYTES = 16384;
 
 const SAFE_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 // Active SVG content blocks complementing audits/visuals.mjs SVG_ACTIVE_RE:
@@ -160,28 +161,32 @@ function resolveModelTier(model) {
 	return null;
 }
 
-function decodeHtmlEntitiesOnce(text) {
-	return String(text || '')
-		.replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
-			const code = Number.parseInt(hex, 16);
-			return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
-		})
-		.replace(/&#([0-9]+);?/g, (_, dec) => {
-			const code = Number.parseInt(dec, 10);
-			return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
-		})
-		.replace(/&colon;/gi, ':')
-		.replace(/&sol;/gi, '/')
-		.replace(/&quot;/gi, '"')
-		.replace(/&apos;/gi, "'")
-		.replace(/&lt;/gi, '<')
-		.replace(/&gt;/gi, '>')
-		.replace(/&amp;/gi, '&')
-		.replace(/&tab;|&newline;/gi, '');
-}
+const NAMED_HTML_ENTITIES = Object.freeze(Object.assign(Object.create(null), {
+	colon: ':',
+	sol: '/',
+	quot: '"',
+	apos: "'",
+	lt: '<',
+	gt: '>',
+	amp: '&',
+	tab: '',
+	newline: '',
+}));
+
+const HTML_ENTITY_RE = /&#x([0-9a-f]+);?|&#([0-9]+);?|&(colon|sol|quot|apos|lt|gt|amp|tab|newline);/gi;
 
 function decodeHtmlEntities(text) {
-	return decodeHtmlEntitiesOnce(decodeHtmlEntitiesOnce(text));
+	return String(text || '').replace(HTML_ENTITY_RE, (_, hex, dec, named) => {
+		if (hex !== undefined) {
+			const code = Number.parseInt(hex, 16);
+			return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+		}
+		if (dec !== undefined) {
+			const code = Number.parseInt(dec, 10);
+			return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+		}
+		return NAMED_HTML_ENTITIES[named.toLowerCase()] ?? '';
+	});
 }
 
 function normalizeSafeSvgRel(requestedName) {
