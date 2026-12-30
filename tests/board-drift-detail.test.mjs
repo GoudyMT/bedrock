@@ -360,7 +360,7 @@ test('U2 guard-open and drift-observations scrub secrets and host paths, normali
 
 		const gRes = mod.readGuardOpenLog(common);
 		assert.equal(gRes.totalRows, 7);
-		assert.equal(gRes.skippedLines, 4);
+		assert.equal(gRes.skippedLines, 3);
 		assert.equal(gRes.truncated, true);
 		assert.equal(gRes.symlinkBlocked, false);
 		assert.equal(gRes.readError, null);
