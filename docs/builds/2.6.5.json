@@ -46,10 +46,10 @@
       },
       {
         "title": "Hotfix Lanes, Bounded Reruns, and Fastpath Checks",
-        "what": "Adds 3 pull request lanes, lets changes that leave the version untouched skip version-tag checks, allows 2 targeted reruns (attempts 2-3; blocked at 4+), clamps 1-2 file runs to 1 shard, and hardens fixtures.",
+        "what": "Adds 3 pull request lanes, lets changes that leave the version untouched skip version-tag checks, allows 2 targeted reruns (attempts 2-3; blocked at 4+), clamps default 1-2 file runs to 1 shard, and hardens fixtures.",
         "why": "Routine patches previously paid full release friction, stalled on single flaky runs, and spawned extra shards for one or two test files.",
         "before": "Hotfixes stalled on version bump checks, a single rerun failed closed, and running one test file spawned four shards.",
-        "after": "Changes that leave the version untouched skip version-tag checks cleanly, 2 targeted reruns are allowed (attempts 2-3; blocked at 4+), and 1-2 explicit test files run on 1 shard.",
+        "after": "Changes that leave the version untouched skip version-tag checks cleanly, 2 targeted reruns are allowed (attempts 2-3; blocked at 4+), and 1-2 explicit test files run on 1 shard by default (honoring explicit shard flags).",
         "impact": "Keeps small fixes and local test runs fast without weakening release tag or main-push protections.",
         "itemIds": [
           "hotfix-lanes-bounded-reruns-and-pull-forwards"
@@ -189,7 +189,7 @@
       "evidence": "scripts/pr-scope.mjs, scripts/release-tag-verify.mjs, scripts/ci-attempt.mjs, scripts/test-run.mjs, tests/pr-scope.test.mjs, tests/release-tag-verify.test.mjs, tests/ci-attempt.test.mjs, tests/test-run-single-file-fastpath.test.mjs, tests/state-gate.test.mjs, tests/coherence-audit-perf.test.mjs",
       "where": "PR lane classifier, release tag verifier, CI attempt gate, test runner fastpath, and test suite fixtures",
       "before": "Hotfixes stalled on VERSION bump checks, ci-attempt blocked attempt 2 on PRs, and 1-2 explicit test files spawned 4 shards",
-      "after": "classifyLane routes small/medium/large PRs, changes that leave the version untouched skip version-tag checks, 2 targeted reruns are allowed (attempts 2-3; blocked at 4+ with sb.v1), and 1-2 explicit files clamp to 1 shard",
+      "after": "classifyLane routes small/medium/large PRs, changes without a version bump skip version-tag checks, 2 reruns are allowed (attempts 2-3; blocked at 4+ with sb.v1), and 1-2 files clamp to 1 shard by default",
       "tests": [
         "tests/pr-scope.test.mjs::U4 classifyLane routes small, medium, and large PRs and exposes --lane CLI",
         "tests/test-run-single-file-fastpath.test.mjs::test-run clamps shards to 1 for 1-2 explicit files and preserves --shards for >=3 or full suite",
