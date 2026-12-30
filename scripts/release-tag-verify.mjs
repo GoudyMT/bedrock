@@ -104,18 +104,20 @@ export function verifyReleaseTag(opts) {
 		if (!headSha) {
 			faults.push(`RETRO-G7 FAIL: cannot resolve ${opts.head}`);
 		} else {
-			// Verify first-parent commit that last touched VERSION is HEAD itself (guards against tagging a non-bump commit).
+			// Verify a first-parent VERSION bump commit exists and actually bumped VERSION
+			// (allows tagging either the bump commit itself or a 0-bump hotfix descendant, matching tagParity).
 			const lastTouch = git(root, ['log', '--first-parent', '-1', '--format=%H', opts.head, '--', 'VERSION']);
 			const touchSha = lastTouch.status === 0 ? lastTouch.stdout.trim() : '';
-			if (!touchSha || touchSha !== headSha) {
-				faults.push(`RETRO-G7 FAIL: tag ${tag} sits on ${headSha.slice(0, 12)}, but first-parent VERSION bump is ${touchSha ? touchSha.slice(0, 12) : 'missing'}`);
-			}
-			// Also verify parent VERSION differs (guarded for root commit).
-			const parentShaRes = git(root, ['rev-parse', '--verify', '--quiet', `${opts.head}^1^{commit}`]);
-			if (parentShaRes.status === 0 && fileVer) {
-				const prevVer = readVersionAt(root, parentShaRes.stdout.trim());
-				if (prevVer === fileVer) {
-					faults.push(`RETRO-G7 FAIL: tag ${tag} sits on a commit that did not bump VERSION (parent is already ${prevVer})`);
+			if (!touchSha) {
+				faults.push(`RETRO-G7 FAIL: tag ${tag} sits on ${headSha.slice(0, 12)}, but first-parent VERSION bump is missing`);
+			} else {
+				// Verify parent of the first-parent VERSION touch commit differs (guarded for root commit).
+				const parentShaRes = git(root, ['rev-parse', '--verify', '--quiet', `${touchSha}~1^{commit}`]);
+				if (parentShaRes.status === 0 && fileVer) {
+					const prevVer = readVersionAt(root, parentShaRes.stdout.trim());
+					if (prevVer === fileVer) {
+						faults.push(`RETRO-G7 FAIL: first-parent VERSION commit ${touchSha.slice(0, 12)} did not bump VERSION (parent is already ${prevVer})`);
+					}
 				}
 			}
 			if (opts.checkTagHead) {
