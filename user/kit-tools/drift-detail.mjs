@@ -60,7 +60,7 @@ const LINK_ERROR_CODES = new Set(['SYMLINK_REJECTED', 'HARDLINK_REJECTED']);
 const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
 
 // Spaced host-path matcher complementing safe-read.mjs HOST_PATH_RE so paths with spaces
-// (e.g. "C:\Users\John Doe\secret plans\notes.md"), POSIX host paths (/home, /Users, /tmp,
+// (e.g. Windows drive paths with spaces), POSIX host paths (/home, /Users, /tmp,
 // /private/var/folders, /var/folders, /mnt/<x>), and backslash or forward-slash UNC paths
 // are redacted whole without corrupting URLs or repo-relative subpaths.
 const HOST_PATH_PREFIX_RE = /^(?:[A-Za-z]:[\\/]|\/(?:private\/var\/folders|var\/folders|home|Users|root|tmp|mnt\/[a-z])\/|\\\\[^\\\s]+\\|\/\/[^/\s]+\/)/;
