@@ -398,7 +398,9 @@ test('buildBoardSnapshot reads the 7 shared live logs once (single-pass parity b
 		});
 		const { port } = await listenLoopback(ctrl);
 		sse = await openSseClient({ port, reqPath: '/api/stream', headers: { Host: `127.0.0.1:${port}` } });
-		ctrl.pollOnce();
+		assert.equal(sse.status, 200);
+		const pScrub = ctrl.pollOnce();
+		assert.ok(pScrub && pScrub.streamsSent > 0, 'pollOnce must broadcast v2.6.6 streams');
 		for (const full of expectedSinglePass) {
 			assert.equal(pollCounts[full], 1, `pollOnce expected single-pass read (1 open) for ${full}, got ${pollCounts[full]}`);
 		}
@@ -583,7 +585,9 @@ test('v2.6.6 streams scrub secrets and host paths across /api/snapshot and SSE /
 			reqPath: '/api/stream?streams=build,agents,drift,driftDetail',
 			headers: { Host: `127.0.0.1:${port}` },
 		});
-		ctrl.pollOnce();
+		assert.equal(sse.status, 200);
+		const pScrub = ctrl.pollOnce();
+		assert.ok(pScrub && pScrub.streamsSent > 0, 'pollOnce must broadcast v2.6.6 streams');
 		const sseBuf = await sse.waitFor(
 			(s) => s.includes('event: stream:build')
 				&& s.includes('event: stream:agents')
@@ -835,6 +839,7 @@ test('v2.6.6 streams handle empty workspace, corrupt JSONL, symlink/hardlink, ov
 		});
 		assert.equal(emptySnap.ok, true);
 		assert.equal(emptySnap.schemaVersion, BOARD_SCHEMA_VERSION);
+		assert.ok(emptySnap.streams && emptySnap.streams.scorecard, 'emptySnap.streams.scorecard must exist');
 		assert.equal(emptySnap.streams.scorecard.totalRuns, 0);
 		assert.equal(emptySnap.streams.scorecard.shadowTrial, null);
 		assert.equal(emptySnap.streams.scorecard.gaps.shadowTrial, true);

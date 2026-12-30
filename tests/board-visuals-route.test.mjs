@@ -689,6 +689,7 @@ test('owner-act passkey URL validation rejects look-alike hosts, propagates inva
 					pendingRequests: [{ id: 'req-1', kind: 'owner-act', cmd: 'ci-fix gate-yes PR1' }],
 				},
 			});
+			assert.ok(snap.ownerAct && typeof snap.ownerAct === 'object', `snap.ownerAct must exist for ${badUrl}`);
 			assert.equal(snap.ownerAct.ok, false, `must reject look-alike ${badUrl}`);
 			assert.equal(snap.ownerAct.url, null);
 			assert.equal(snap.gapTelemetry.needsYouPasskey.ownerActUrl, null, `gapTelemetry must not fall back to localhost for ${badUrl}`);
