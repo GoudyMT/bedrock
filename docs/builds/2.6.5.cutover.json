@@ -1,0 +1,17 @@
+{
+  "version": "2.6.5",
+  "defaultFlips": [
+    "PR CI now enforces --map overlay parity identically to main (map-merge --overlay-base + --changed-tests, removes --map-report-only, fails closed with sb.v1 pr-map-parity on unmeasured mutations)",
+    "Strict test-check A2 timeouts now fail closed (exit 1 + sb.v1 test-check-a2) instead of silent exemption; ci-size splits changed tests at 25 per slice up to 12 slices with a single --budget 360 pass",
+    "Workflow-guard adds always-on origin/main AST/YAML security-contract-verify.mjs (fail-closed bootstrap, 0 PR code execution) and 4-condition synchronize carry-over via Events API actor check and state-gate --ci-security-hash",
+    "Hotfix/patch PRs decouple VERSION bump checks and release-tag-verify tagParity on unchanged VERSION; ci-attempt allows bounded targeted reruns (attempts 1..3, >=4 fail-closed + sb.v1 ci-rerun-failed) while preserving --allow-main-push",
+    "K367 retest visibility moves automatically into CI $GITHUB_STEP_SUMMARY (ending manual PR-body retest SHA stalls); test-run clamps 1-2 explicit files to 1 shard; rollbackLatchPath: null"
+  ],
+  "deprecatedFlags": [
+    "--map-report-only in .github/workflows/ci.yml (removed for PR=main parity; CLI flag kept in scripts/ci-budget.mjs for backward compatibility)"
+  ],
+  "requiredCmdUpdates": [
+    "Run install user from the tagged v2.6.5 release copy first, then install project in each project to pick up updated state-gate.mjs and mirrored pr-body-audit scripts"
+  ],
+  "noDefaultFlipReason": ""
+}

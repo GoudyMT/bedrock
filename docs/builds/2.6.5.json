@@ -1,0 +1,259 @@
+{
+  "version": "2.6.5",
+  "date": "2026-12-29",
+  "level": "patch",
+  "buildTitle": "CI and Gate Reset",
+  "brand": "Bedrock",
+  "area": "PR map overlay parity, fail-closed A2 timeout and 25-test slicing, zero-execution security contract verification, 3-lane hotfix decoupling, bounded targeted reruns, and K367 step-summary visibility",
+  "title": "feat: v2.6.5 ground-up ci and gate redesign v2.1",
+  "headline": "Aligns PR timing maps to main, fails closed on test-check timeouts, adds zero-execution security contract verification, decouples hotfixes with bounded reruns, and automates retest visibility.",
+  "alignment": "Delivers all 6 V265-CI-GATE-RESET units (U1..U6) across 30 brief files (28 Lead plus 2 Owner-TTY byte-identical audit mirrors) from baseSha c97b718c0272f2eba53561e82ea0f19938d81ab5 with $0 K198 recall cost, zero new dependencies, and rollbackLatchPath null.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "pr-map-parity-and-fail-closed-a2",
+    "zero-exec-security-contract-and-guard-v21",
+    "hotfix-lanes-bounded-reruns-and-pull-forwards"
+  ],
+  "noMetricItems": [
+    "zero-exec-security-contract-and-guard-v21"
+  ],
+  "card": {
+    "brief": "Bedrock v2.6.5 aligns pull request timing checks with main, fails closed on timeouts, and verifies safety contracts statically. It also decouples small hotfixes, allows bounded reruns, and automates retest summaries.",
+    "areas": [
+      {
+        "title": "PR Map Parity and Fail-Closed Timeout Slicing",
+        "what": "Merges pull request test timings over the baseline map, removes report-only mode, fails closed when strict test checks run out of time, and splits large test checks into 25-test slices across up to 12 runners.",
+        "why": "Pull requests previously skipped blocking timing checks and could pass silently when a check slice hit its time budget.",
+        "before": "Pull requests ran map checks in report-only mode, strict test checks ignored timeout findings, and slices packed 100 tests across at most 6 runners.",
+        "after": "Every mutated or added test requires a fresh timing, strict timeouts exit non-zero with unmeasured test keys, and checks run in a single 360-second pass at 25 tests per slice up to 12 slices.",
+        "impact": "Catches slowdowns and unmeasured tests on pull requests before merge with double the slice capacity.",
+        "itemIds": [
+          "pr-map-parity-and-fail-closed-a2"
+        ]
+      },
+      {
+        "title": "Zero-Execution Safety Checks and Owner Approvals",
+        "what": "Adds static YAML and AST security contract verification run strictly from trusted main, deterministic security diff hashing, 4-condition owner approval carry-over, and automatic retest step summaries.",
+        "why": "Safety checks must catch weakened workflows or guard tampering without running unreviewed pull request code or stalling on manual retest lines.",
+        "before": "Workflow guard lacked static contract checks and security diff hashes, and pull request bodies stalled when retest commit hashes were not copied by hand.",
+        "after": "Trusted main statically verifies workflows, hooks, guards, and all four safe-spawn copies, carries approvals over only when all four conditions hold, and lists retest commits in check summaries.",
+        "impact": "Closes security bypass gaps while eliminating manual retest body churn and bootstrap deadlocks.",
+        "itemIds": [
+          "zero-exec-security-contract-and-guard-v21"
+        ]
+      },
+      {
+        "title": "Hotfix Lanes, Bounded Reruns, and Fastpath Checks",
+        "what": "Adds small, medium, and large pull request lanes, decouples unchanged-version hotfixes from build-record and tag-parity blocks, allows up to 3 targeted reruns, clamps 1-2 file test runs to 1 shard, and hardens test fixtures.",
+        "why": "Routine patches previously paid full release friction, stalled on single flaky runs, and spawned extra shards for one or two test files.",
+        "before": "Hotfixes stalled on version bump checks, a single rerun failed closed, and running one test file spawned four shards.",
+        "after": "Unchanged-version hotfixes skip release bumps cleanly, attempts 1 to 3 allow targeted reruns while attempt 4 fails closed, and 1-2 explicit test files run on 1 shard.",
+        "impact": "Keeps small fixes and local test runs fast without weakening release tag or main-push protections.",
+        "itemIds": [
+          "hotfix-lanes-bounded-reruns-and-pull-forwards"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Maximum parallel test-check slices supported",
+        "before": 6,
+        "after": 12,
+        "unit": "slices",
+        "basis": "measured",
+        "source": "tests/ci-size.test.mjs",
+        "itemIds": [
+          "pr-map-parity-and-fail-closed-a2"
+        ]
+      },
+      {
+        "name": "Changed tests packed per check slice",
+        "before": 100,
+        "after": 25,
+        "unit": "tests/slice",
+        "basis": "measured",
+        "source": "tests/ci-size.test.mjs",
+        "itemIds": [
+          "pr-map-parity-and-fail-closed-a2"
+        ]
+      },
+      {
+        "name": "Shards spawned for 1-2 explicit test files",
+        "before": 4,
+        "after": 1,
+        "unit": "shards",
+        "basis": "measured",
+        "source": "tests/test-run-single-file-fastpath.test.mjs",
+        "itemIds": [
+          "hotfix-lanes-bounded-reruns-and-pull-forwards"
+        ]
+      }
+    ],
+    "supportingMetrics": [
+      {
+        "name": "Automated tests verified across all six units",
+        "before": 4846,
+        "after": 4859,
+        "unit": "tests",
+        "basis": "measured",
+        "source": "scripts/build-record.mjs",
+        "itemIds": [
+          "pr-map-parity-and-fail-closed-a2",
+          "zero-exec-security-contract-and-guard-v21",
+          "hotfix-lanes-bounded-reruns-and-pull-forwards"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Pull Request Parity and Faster Check Slicing showing how Bedrock v2.6.5 matches pull request timing maps to main, blocks silent timeouts, and splits checks into smaller parallel slices",
+        "src": "https://github.com/GoudyMT/bedrock/raw/317d876195a86ef08f5a95a22657a42e69562481/docs/visuals/v2.6.5-ci-gate-parity.svg",
+        "look": "How pull requests measure every changed test in 25-test slices across up to 12 runners, stop cleanly on timeouts, and keep small patches moving."
+      },
+      {
+        "alt": "Chart: Zero-Execution Safety Verification and Owner Approvals showing trusted main static verification, 4-condition owner approval carry-over, and automatic retest visibility",
+        "src": "https://github.com/GoudyMT/bedrock/raw/317d876195a86ef08f5a95a22657a42e69562481/docs/visuals/v2.6.5-security-contract-flow.svg",
+        "look": "How Bedrock checks safety rules without running unreviewed pull request code and preserves owner approvals only when all four safety checks hold."
+      }
+    ]
+  },
+  "decisions": [
+    {
+      "decision": "Run security verification strictly from trusted main",
+      "why": "Guarantees zero PR code execution and fails closed to owner-approved on first rollout."
+    },
+    {
+      "decision": "Move retest visibility into CI step summaries",
+      "why": "Keeps every retest commit visible for the owner while ending manual PR-body SHA stalls."
+    },
+    {
+      "decision": "Decouple unchanged-VERSION hotfixes from release bumps",
+      "why": "Lets small patches merge cleanly while keeping release tags and VERSION bumps hard-blocking."
+    }
+  ],
+  "verification": [
+    "U1..U6 verified (bd314cd6, 0311ed35 Owner-TTY parity, 9183015d): 42/42 U1..U6 tests, 37/37 test-check, 26/26 test-integrity, 15/15 hotfix/a1, 10/10 state-gate, 8/8 vendor-parity, test-integrity 0, strict test-check 0, scrub clean.",
+    "retest: 9347961 align existing tests with v2.6.5 CI and gate contracts"
+  ],
+  "items": [
+    {
+      "id": "pr-map-parity-and-fail-closed-a2",
+      "kind": "changed",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Aligns PR map overlay merge and 180s predicted budget enforcement with main, fails closed on strict test-check A2 timeouts with sb.v1, and sizes check slices at 25 tests up to 12 slices.",
+      "evidence": "scripts/map-merge.mjs, scripts/ci-budget.mjs, scripts/test-check.mjs, scripts/ci-size.mjs, .github/workflows/ci.yml, tests/pr-map-parity.test.mjs, tests/ci-budget.test.mjs, tests/test-check.test.mjs, tests/ci-size.test.mjs",
+      "where": "CI timing map merge, predicted budget gate, strict test-check timeout handling, and slice sizing",
+      "before": "PRs ran report-only map checks, strict test-check filtered out timeout findings, and ci-size packed 100 tests per slice across 6 slices",
+      "after": "PRs merge fresh timings over base map and enforce the 180s gate, strict timeouts fail closed with sb.v1, and ci-size packs 25 tests per slice up to 12 slices",
+      "tests": [
+        "tests/pr-map-parity.test.mjs::U1 map-merge --overlay-base merges PR timings over base, prunes deleted tests, and stamps HEAD sha",
+        "tests/pr-map-parity.test.mjs::U1 map-merge fails closed with sb.v1 pr-map-parity when any mutated or added test lacks fresh PR timing",
+        "tests/pr-map-parity.test.mjs::U1 PR overlay map feeds ci-budget 180s predicted gate identically to main and emits sb.v1 on failure",
+        "tests/test-check.test.mjs::strict mode fails closed on a test the time budget left unmeasured and emits sb.v1",
+        "tests/ci-size.test.mjs::300 changed tests give 12 test-check slices at 25 per slice, 0 give 1"
+      ]
+    },
+    {
+      "id": "zero-exec-security-contract-and-guard-v21",
+      "kind": "security",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds zero-execution AST/YAML security-contract-verify.mjs, state-gate security diff hashing and CRITICAL_SCRIPTS pins, workflow-guard 4-condition carry-over, single-pass pr-body audits, and CI step-summary K367 retest visibility.",
+      "evidence": "scripts/security-contract-verify.mjs, user/kit-tools/state-gate.mjs, .github/workflows/workflow-guard.yml, .github/workflows/pr-body.yml, .github/workflows/ci.yml, user/kit-tools/audits/pr-body-audit.mjs, user/kit-tools/audits/pr-body-audit-lean.mjs, project/.claude/pr-body-audit.mjs, project/.claude/pr-body-audit-lean.mjs, tests/security-contract-verify.test.mjs, tests/workflow-guard-v21.test.mjs, tests/test-integrity.test.mjs",
+      "where": "Tier-0 security contract verifier, state-gate critical manifest and security diff hash, workflow-guard, and PR body audits",
+      "before": "Workflow guard lacked static AST/YAML contract verification and security diff hashing, pr-body ran duplicate audit passes, and PR bodies stalled on manual retest SHA lines",
+      "after": "Origin/main statically verifies workflows, hooks, guards, and all 4 safe-spawn copies, workflow-guard enforces 4-condition carry-over, pr-body runs a single pass, and CI renders retests into GITHUB_STEP_SUMMARY",
+      "tests": [
+        "tests/security-contract-verify.test.mjs::U3 state-gate CRITICAL_SCRIPTS pins test-check.mjs and security-contract-verify.mjs via isCriticalManifestPath",
+        "tests/security-contract-verify.test.mjs::U3 security-contract-verify catches A4 workflow tampering and passes operational tuning",
+        "tests/security-contract-verify.test.mjs::U3 security-contract-verify catches bait-and-switch, all 4 safe-spawn.cjs copies, and test-check timeout bypass",
+        "tests/security-contract-verify.test.mjs::U3 state-gate --ci-security-hash pins all 4 safe-spawn copies, hooks, audits, and transitive deps deterministically",
+        "tests/workflow-guard-v21.test.mjs::workflow-guard.yml enforces runner regex, always-on security-contract-verify, fail-closed bootstrap, and 4-condition carry-over",
+        "tests/workflow-guard-v21.test.mjs::ci.yml enforces PR=main --map parity, overlay merge, single test-check budget 360, check_n <= 12, and hotfix VERSION decoupling",
+        "tests/workflow-guard-v21.test.mjs::pr-body.yml keeps base build-record check and runs a single base-by-default/HEAD-on-edit audit pass"
+      ]
+    },
+    {
+      "id": "hotfix-lanes-bounded-reruns-and-pull-forwards",
+      "kind": "added",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds 3-lane PR classification, unchanged-VERSION hotfix decoupling, bounded targeted CI reruns (attempts 1..3), 1-shard fastpath for 1-2 explicit test files, dynamic kit-tools fixture copy, and large map-part perf pinning.",
+      "evidence": "scripts/pr-scope.mjs, scripts/release-tag-verify.mjs, scripts/ci-attempt.mjs, scripts/test-run.mjs, tests/pr-scope.test.mjs, tests/release-tag-verify.test.mjs, tests/ci-attempt.test.mjs, tests/test-run-single-file-fastpath.test.mjs, tests/state-gate.test.mjs, tests/coherence-audit-perf.test.mjs",
+      "where": "PR lane classifier, release tag verifier, CI attempt gate, test runner fastpath, and test suite fixtures",
+      "before": "Hotfixes stalled on VERSION bump checks, ci-attempt blocked attempt 2 on PRs, and 1-2 explicit test files spawned 4 shards",
+      "after": "classifyLane routes small/medium/large PRs, unchanged VERSION skips hotfix tagParity, attempts 1..3 allow bounded reruns while >=4 fail closed with sb.v1, and 1-2 explicit files clamp to 1 shard",
+      "tests": [
+        "tests/pr-scope.test.mjs::U4 classifyLane routes small, medium, and large PRs and exposes --lane CLI",
+        "tests/test-run-single-file-fastpath.test.mjs::test-run clamps shards to 1 for 1-2 explicit files and preserves --shards for >=3 or full suite",
+        "tests/coherence-audit-perf.test.mjs::coherence-audit skips >=1 MB tests/.map-part-0.json and stays within latency budget"
+      ]
+    }
+  ],
+  "upgrading": "Run install user from the v2.6.5 tag first, then install project in each repo to pick up updated state-gate.mjs and mirrored audit scripts.",
+  "limits": "All 6 units ship Day-1 active across 30 brief files (28 Lead plus 2 Owner-TTY byte-identical audit mirrors), with zero recall cost and rollbackLatchPath null.",
+  "tests": {
+    "before": 4846,
+    "after": 4859,
+    "flips": "Added 13 tests across 4 new suites covering PR map parity, fail-closed timeouts, 25-test slicing, static security verification, hotfix lanes, bounded reruns, and workflow guard v2.1"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.6.5 aligns pull request checks to main and adds static safety verification.",
+    "items": [
+      "Enforces pull request timing map parity with main and fails closed on timeouts.",
+      "Verifies workflows, hooks, and guards statically from main with 4-condition approvals."
+    ],
+    "supportingItems": [
+      "Decouples small hotfixes from version bumps, allows 3 reruns, and automates retest summaries.",
+      "Runs small local checks on one fast lane with zero new dependencies."
+    ],
+    "safety": "Zero PR code execution in security gates, fail-closed bootstrap, and null latches.",
+    "visualCaption": "Two plain-English pull request parity and safety verification diagrams."
+  },
+  "sweep": {
+    "tier": "Feature (critical)",
+    "commit": "21cee3e62abd5c4fb297a3a83fc852c24f0f2b5e",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Pure ASCII across all modified files and both bespoke visuals; kit.mjs scrub clean (0 hits); no secrets or private paths."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new runtime dependencies; static imports and Node builtins only; all 4 safe-spawn.cjs copies verified byte-identical with shell: false."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across all files and both bespoke SVGs; Apache-2.0 preserved; docs/rule-map.json regenerated and verified clean."
+      },
+      {
+        "name": "Code security",
+        "result": "Zero PR code execution in security-contract-verify.mjs and state-gate security hashing; fail-closed bootstrap to owner-approved; 4-condition carry-over verified end-to-end."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "13 new tests across 4 new suites plus aligned contract suites; test-integrity 0 findings, strict test-check 0 findings across all 35 new/changed tests."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0
+    },
+    "deferred": [],
+    "accepted": [],
+    "fixes": []
+  }
+}
