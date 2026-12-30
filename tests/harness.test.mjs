@@ -653,3 +653,31 @@ test('timeLimit returns exact ms normally and scales by mapFactor only when KIT_
 	assert.equal(mapped.status, 0, mapped.stdout + mapped.stderr);
 	assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), { def: 600, custom: 250, ceil: 152 }, '--map run must scale by Math.ceil(ms * mapFactor)');
 });
+
+// why: guards rule:ci-gate (catches isCoverageMapped returning wrong state on normal vs --map V8 coverage runs)
+// planted: {"file":"tests/harness.mjs","was":"return Boolean(MAP);","to":"return false;"}
+test('isCoverageMapped returns false normally and true only when --map V8 coverage is active', () => {
+	const repo = kitTemp.makeTemp('iscovmapped-');
+	const out = path.join(repo, 'mapped.json');
+	fs.mkdirSync(path.join(repo, 'tests'));
+	fs.writeFileSync(path.join(repo, '.gitignore'), 'tests/.map.json\nmapped.json\n');
+	fs.writeFileSync(path.join(repo, 'tests', 'x.test.mjs'), [
+		`import { isCoverageMapped, test } from ${HARNESS};`,
+		"import fs from 'node:fs';",
+		"test('check', () => { fs.writeFileSync(process.env.OUT_FILE, JSON.stringify({ mapped: isCoverageMapped() })); });",
+		'',
+	].join('\n'));
+	sh(repo, 'init', '-q', '-b', 'main');
+	sh(repo, 'add', '.');
+	sh(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'fixture');
+	const file = path.join(repo, 'tests', 'x.test.mjs');
+
+	const plain = run(repo, ['--shards', '1', file], { OUT_FILE: out });
+	assert.equal(plain.status, 0, plain.stdout + plain.stderr);
+	assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), { mapped: false }, 'normal run must return false');
+
+	fs.rmSync(out, { force: true });
+	const mapped = run(repo, ['--map', '--shards', '1', file], { OUT_FILE: out });
+	assert.equal(mapped.status, 0, mapped.stdout + mapped.stderr);
+	assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), { mapped: true }, '--map run must return true');
+});

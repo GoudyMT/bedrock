@@ -1340,3 +1340,56 @@ test('test-integrity and test-check run CLI main through a symlink or Windows ju
 		fs.unlinkSync(linkDir);
 	}
 });
+
+// why: guards rule:test-integrity (wires scanWallClockTight into live CLI gate to catch unguarded tight wall-clock assertions and bespoke KIT_MAP_DIR scaling with 0 false positives across the repo)
+// planted: {"file":"scripts/test-integrity.mjs","was":"const wc = scanWallClockTight(body, { filePath });","to":"const wc = { tight: [], loose: [] };"}
+test('test-integrity live gate catches unguarded tight wall-clock assertions and bespoke KIT_MAP_DIR scaling with 0 repo false positives', async () => {
+	const mod = await import(pathToFileURL(SCRIPT).href);
+
+	const added = (extra, file = 'tests/add.test.mjs') => {
+		const { dir, base } = prRepo();
+		put(dir, { [file]: file === 'tests/add.test.mjs' ? T0 + extra : extra });
+		commit(dir, 'test: add wall-clock case');
+		return integrity(dir, base);
+	};
+
+	// 1. Live CLI gate blocks unguarded tight wall-clock assertions (.elapsedMs, took, elapsed, Date.now(), performance.now()).
+	for (const [label, extra] of [
+		['unguarded elapsedMs < 500', "\ntest('tight elapsedMs', () => {\n  const res = { elapsedMs: 10 };\n  assert.ok(res.elapsedMs < 500);\n});\n"],
+		['unguarded took < 2000', "\ntest('tight took', () => {\n  const took = 10;\n  assert.ok(took < 2000);\n});\n"],
+		['unguarded elapsed < 500', "\ntest('tight elapsed', () => {\n  const elapsed = 10;\n  assert.ok(elapsed < 500);\n});\n"],
+		['unguarded Date.now() - t0 < 5000', "\ntest('tight date-now', () => {\n  const t0 = Date.now();\n  assert.ok(Date.now() - t0 < 5000);\n});\n"],
+		['unguarded performance.now() - t0 < 2000', "\ntest('tight perf-now', () => {\n  const t0 = performance.now();\n  assert.ok(performance.now() - t0 < 2000);\n});\n"],
+		['bespoke process.env.KIT_MAP_DIR ternary multiplier', "\ntest('bespoke map scale', () => {\n  const mapScale = process.env.KIT_MAP_DIR ? 4 : 1;\n  assert.ok(10 < 500 * mapScale);\n});\n"],
+	]) {
+		const r = added(extra);
+		assert.equal(r.code, 1, `${label} must fail live test-integrity gate: ${r.out}`);
+	}
+
+	// 2. Live CLI gate allows timeLimit(), isCoverageMapped(), self-calibrating slowness, and >=10000ms loose bounds.
+	for (const [label, extra] of [
+		['guarded by timeLimit()', "\ntest('ok timeLimit', () => {\n  const res = { elapsedMs: 10 };\n  assert.ok(res.elapsedMs < timeLimit(500));\n});\n"],
+		['guarded by isCoverageMapped()', "\ntest('ok isCoverageMapped', () => {\n  const res = { elapsedMs: 10 };\n  if (!isCoverageMapped()) assert.ok(res.elapsedMs < 500);\n  assert.equal(typeof res.elapsedMs, 'number');\n});\n"],
+		['guarded by slowness', "\ntest('ok slowness', () => {\n  const slowness = 1;\n  const took = 10;\n  assert.ok(took < 8000, String(slowness));\n});\n"],
+		['loose >= 10000ms bound', "\ntest('ok loose', () => {\n  const took = 10;\n  assert.ok(took < 15000);\n});\n"],
+	]) {
+		const r = added(extra);
+		assert.equal(r.code, 0, `${label} must pass live test-integrity gate: ${r.out}`);
+	}
+
+	// 3. Harness/map infrastructure allowlist permits KIT_MAP_DIR in tests/harness.test.mjs, tests/map-merge-parity.test.mjs, tests/map-trace.test.mjs.
+	const infraSrc = "const scale = process.env.KIT_MAP_DIR ? 4 : 1;\n";
+	assert.equal(mod.scanWallClockTight(infraSrc, { filePath: 'tests/harness.test.mjs' }).tight.length, 0);
+	assert.equal(mod.scanWallClockTight(infraSrc, { filePath: 'tests/coherence-audit-perf.test.mjs' }).tight.length, 1);
+
+	// 4. Zero false positives across every tests/*.test.mjs file in the entire repository.
+	const testFiles = fs.readdirSync(path.resolve('tests')).filter((f) => f.endsWith('.test.mjs')).sort();
+	const repoHits = [];
+	for (const f of testFiles) {
+		const rel = `tests/${f}`;
+		const src = fs.readFileSync(path.resolve('tests', f), 'utf8');
+		const res = mod.scanWallClockTight(src, { filePath: rel });
+		for (const h of res.tight) repoHits.push(`${rel}:${h.line} [${h.kind}] ${h.snippet}`);
+	}
+	assert.deepEqual(repoHits, [], `unexpected tight wall-clock / bespoke KIT_MAP_DIR hits in repo:\n${repoHits.join('\n')}`);
+});
