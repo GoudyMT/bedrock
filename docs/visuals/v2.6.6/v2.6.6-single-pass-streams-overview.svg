@@ -62,7 +62,7 @@
   <line x1="682" y1="304" x2="894" y2="304" stroke="#dce4ee" stroke-width="1"/>
   <text x="682" y="326" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Repeat Issue Detail View</text>
   <text x="682" y="343" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Groups recurring bugs and asks</text>
-  <text x="682" y="358" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">across releases and worktrees</text>
+  <text x="682" y="358" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">across releases and working copies</text>
 
   <!-- BOTTOM SUMMARY BAR -->
   <rect x="48" y="392" width="864" height="106" rx="12" fill="#f8f6f1" stroke="#d4ccc0" stroke-width="1.2"/>

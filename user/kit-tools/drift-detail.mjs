@@ -52,6 +52,9 @@ export const MAX_LEDGER_BYTES = SAFE_READ_MAX_BYTES;
 export const MAX_RECENT_ITEMS = 50;
 export const MAX_TOP_PATHS = 25;
 export const FORBIDDEN_TELEMETRY_FILES = Object.freeze(['triage-spans.jsonl', 'b5b-shadow.jsonl']);
+export const DRIFT_DETAIL_ROLLBACK_CONFIG = Object.freeze({
+	rollbackLatchPath: null,
+});
 
 const GUARD_OPEN_LOG = 'kit-guard-open.log';
 const MAX_WORKTREES_SCAN = 128;
@@ -947,6 +950,7 @@ export const DRIFT_DETAIL_STREAM_DESCRIPTOR = Object.freeze({
 	schemaVersion: DRIFT_DETAIL_SCHEMA_VERSION,
 	tab: 'drift',
 	readOnly: true,
+	rollbackLatchPath: null,
 	sources: Object.freeze([
 		'docs/ledger/findings.jsonl',
 		'docs/ledger/asks.jsonl',

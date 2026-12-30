@@ -16,6 +16,9 @@ export const MAX_SLOTS = 6;
 export const SAFE_FALLBACK_SLOTS = 3;
 export const GPU_UNKNOWN_CAP = 2;
 export const PROSE_CAP_SHADOW = 3;
+export const HW_CONCURRENCY_ROLLBACK_CONFIG = Object.freeze({
+  rollbackLatchPath: null,
+});
 
 // Explicit allowlist of read-only roles wrapped behind a frozen read-only facade
 // so callers cannot mutate the underlying Set via .add()/.delete()/.clear().
