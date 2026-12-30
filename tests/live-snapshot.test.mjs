@@ -552,3 +552,553 @@ test('guarantees read-only operation with zero writes and pure ASCII source', ()
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+// why: guards R2.F5 unterminated JSONL tail ignore, R9.F2 contractId disambiguation, R9.F3 CRLF sha16 parity, and R9.F6 opaque READ_FAULT
+test('ignores unterminated JSONL tails, emits contractId across worktrees, hashes CRLF raw bytes, and maps non-SafeReadError to READ_FAULT', () => {
+	const dir = mkTempDir();
+	try {
+		const common = path.join(dir, 'common');
+		fs.mkdirSync(common, { recursive: true });
+
+		// R2.F5: unterminated trailing valid JSON line and unterminated partial line are both ignored as torn tails.
+		const validLine = JSON.stringify({ kind: 'spawn', seq: 1 });
+		const unterminatedValid = JSON.stringify({ kind: 'spawn', seq: 2 });
+		fs.writeFileSync(path.join(common, 'kit-events.jsonl'), `${validLine}\n${unterminatedValid}`);
+		fs.writeFileSync(path.join(common, 'kit-fix-rounds.jsonl'), `${validLine}\n{corrupt-terminated\n{"partial":true`);
+
+		// R9.F2: same-basename contracts in two different worktrees keep basename contract + distinct non-reversible contractId.
+		const contractA = ['C:', 'Users', 'alice', 'wt-alpha', 'reports', '2026-12-30-v2.6.6-contract.json'].join('\\');
+		const contractB = ['C:', 'Users', 'bob', 'wt-beta', 'reports', '2026-12-30-v2.6.6-contract.json'].join('\\');
+		const rowA = JSON.stringify({ kind: 'owner-yes', contract: contractA, decision: 'approved' });
+		const rowB = JSON.stringify({ kind: 'owner-yes', contract: contractB, decision: 'approved' });
+		// R9.F3: CRLF-delimited JSONL must hash raw split('\n') line including trailing \r.
+		fs.writeFileSync(path.join(common, 'kit-sweep-approvals.jsonl'), `${rowA}\r\n${rowB}\r\n`);
+
+		const snap = readLiveSnapshot({ commonDir: common });
+
+		// R2.F5 assertions
+		assert.equal(snap.logs.events.rows.length, 1);
+		assert.equal(snap.logs.events.rows[0].seq, 1);
+		assert.deepEqual(snap.logs.events.lineSha16s, [sha16(validLine)]);
+		assert.equal(snap.logs.events.tornTail, true);
+		assert.equal(snap.logs.events.truncated, true);
+		assert.equal(snap.logs.events.skippedLines, 0);
+
+		assert.equal(snap.logs.fixRounds.rows.length, 1);
+		assert.equal(snap.logs.fixRounds.tornTail, true);
+		assert.equal(snap.logs.fixRounds.truncated, true);
+		assert.equal(snap.logs.fixRounds.skippedLines, 1);
+
+		// R9.F2 assertions
+		assert.equal(snap.logs.sweepApprovals.rows.length, 2);
+		assert.equal(snap.logs.sweepApprovals.rows[0].contract, '2026-12-30-v2.6.6-contract.json');
+		assert.equal(snap.logs.sweepApprovals.rows[1].contract, '2026-12-30-v2.6.6-contract.json');
+		assert.equal(snap.logs.sweepApprovals.rows[0].contractId, sha16(contractA));
+		assert.equal(snap.logs.sweepApprovals.rows[1].contractId, sha16(contractB));
+		assert.notEqual(snap.logs.sweepApprovals.rows[0].contractId, snap.logs.sweepApprovals.rows[1].contractId);
+		const dumped = JSON.stringify(snap.logs.sweepApprovals);
+		assert.equal(dumped.includes('alice'), false);
+		assert.equal(dumped.includes('bob'), false);
+		assert.equal(dumped.includes('wt-alpha'), false);
+		assert.equal(dumped.includes('wt-beta'), false);
+
+		// R9.F3 assertions: CRLF lineSha16s hashes raw line including trailing \r
+		assert.deepEqual(snap.logs.sweepApprovals.lineSha16s, [sha16(`${rowA}\r`), sha16(`${rowB}\r`)]);
+
+		// R9.F6 assertions: non-SafeReadError maps to opaque static 'READ_FAULT'
+		const faultTarget = path.join(common, 'kit-leases.json');
+		const faultFs = {
+			lstatSync: () => {
+				const err = new Error('unexpected host fault');
+				err.code = 'E_CUSTOM_LEAK_TOKEN_999';
+				throw err;
+			},
+			readlinkSync: () => { throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' }); },
+			realpathSync: () => {
+				const err = new Error('unexpected realpath fault');
+				err.code = 'E_CUSTOM_LEAK_TOKEN_999';
+				throw err;
+			},
+		};
+		const faultRes = readSafeJson(faultTarget, {
+			stopAt: common,
+			fs: {
+				...faultFs,
+				lstatSync: (p) => {
+					if (path.resolve(p) === path.resolve(faultTarget)) {
+						return { isSymbolicLink: () => false, isFile: () => true, nlink: 1, size: 10, dev: 1, ino: 2 };
+					}
+					return { isSymbolicLink: () => false, isDirectory: () => true };
+				},
+				openSync: () => {
+					const err = new Error('custom non-safe error');
+					err.code = 'E_CUSTOM_LEAK_TOKEN_999';
+					throw err;
+				},
+			},
+		});
+		assert.equal(faultRes.readError, 'READ_FAULT');
+		assert.equal(faultRes.symlinkBlocked, false);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// why: guards R9.F4 exact newline-boundary tail preservation and R16.F3 monotonic newest-tail ordering
+test('tail mode keeps newest monotonic seq rows and preserves first complete row on exact newline boundary', () => {
+	const dir = mkTempDir();
+	try {
+		const common = path.join(dir, 'common');
+		fs.mkdirSync(common, { recursive: true });
+
+		// Seed 80 fixed-width JSONL rows and text lines with monotonic seq 0..79.
+		const jsonlLines = Array.from({ length: 80 }, (_, i) => JSON.stringify({
+			seq: i,
+			kind: 'spawn',
+			pad: String(i).padStart(4, '0') + 'a'.repeat(40),
+		}));
+		const jsonlContent = jsonlLines.join('\n') + '\n';
+		const jsonlPath = path.join(common, 'kit-events.jsonl');
+		fs.writeFileSync(jsonlPath, jsonlContent);
+
+		const textLines = Array.from({ length: 80 }, (_, i) => `2026-12-30T10:00:00Z ARMED seq=${String(i).padStart(3, '0')} pad=${'b'.repeat(30)}`);
+		const textContent = textLines.join('\n') + '\n';
+		const textPath = path.join(common, 'kit-merge-gate.log');
+		fs.writeFileSync(textPath, textContent);
+
+		// Case 1: Mid-line tail offset (not on \n boundary) keeps newest contiguous seqs and drops seq 0.
+		const rowBytes = Buffer.byteLength(jsonlLines[0] + '\n', 'utf8');
+		const midCap = rowBytes * 10 + Math.floor(rowBytes / 2);
+		const midSnap = readLiveSnapshot({ commonDir: common, maxBytes: midCap });
+
+		const midRows = midSnap.logs.events.rows;
+		assert.equal(midSnap.logs.events.truncated, true);
+		assert.equal(midSnap.logs.events.readError, null);
+		assert.equal(midRows.length, 10);
+		assert.equal(midRows[midRows.length - 1].seq, 79);
+		assert.equal(midRows[0].seq, 70);
+		assert.equal(midRows.some((r) => r.seq === 0), false);
+		for (let i = 1; i < midRows.length; i += 1) {
+			assert.equal(midRows[i].seq, midRows[i - 1].seq + 1);
+		}
+		assert.deepEqual(
+			midSnap.logs.events.lineSha16s,
+			jsonlLines.slice(70).map((line) => sha16(line)),
+		);
+
+		const midGate = midSnap.logs.mergeGate.lines;
+		assert.equal(midSnap.logs.mergeGate.truncated, true);
+		assert.equal(midGate[midGate.length - 1].includes('seq=079'), true);
+		assert.equal(midGate.some((l) => l.includes('seq=000')), false);
+
+		// Case 2 (R9.F4): Exact \n-boundary tail offset preserves the first complete row in the window.
+		const exactJsonlCap = rowBytes * 10;
+		const exactJsonl = readSafeJsonl(jsonlPath, { stopAt: common, maxBytes: exactJsonlCap });
+		assert.equal(exactJsonl.truncated, true);
+		assert.equal(exactJsonl.rows.length, 10);
+		assert.equal(exactJsonl.rows[0].seq, 70);
+		assert.equal(exactJsonl.rows[9].seq, 79);
+		assert.deepEqual(
+			exactJsonl.lineSha16s,
+			jsonlLines.slice(70).map((line) => sha16(line)),
+		);
+
+		const textRowBytes = Buffer.byteLength(textLines[0] + '\n', 'utf8');
+		const exactTextCap = textRowBytes * 10;
+		const exactText = readSafeTextLog(textPath, { stopAt: common, maxBytes: exactTextCap });
+		assert.equal(exactText.truncated, true);
+		assert.equal(exactText.lines.length, 10);
+		assert.equal(exactText.lines[0].includes('seq=070'), true);
+		assert.equal(exactText.lines[9].includes('seq=079'), true);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// why: guards R9.F5 commonSha16 provenance enforcement and R16.F2 resolveLiveSnapshot fallback, forged rejection, and idempotence
+test('resolveLiveSnapshot enforces commonSha16 provenance, rejects forged snapshots, and is idempotent across fresh reads', () => {
+	const dir = mkTempDir();
+	try {
+		const commonA = path.join(dir, 'common-a');
+		const commonB = path.join(dir, 'common-b');
+		fs.mkdirSync(commonA, { recursive: true });
+		fs.mkdirSync(commonB, { recursive: true });
+
+		fs.writeFileSync(path.join(commonA, 'kit-events.jsonl'), JSON.stringify({ kind: 'spawn', unit: 'UA' }) + '\n');
+		fs.writeFileSync(path.join(commonB, 'kit-events.jsonl'), JSON.stringify({ kind: 'spawn', unit: 'UB' }) + '\n');
+
+		const snapA = readLiveSnapshot({ commonDir: commonA, nowMs: 1700000000000 });
+		assert.equal(snapA.commonSha16, sha16(path.resolve(commonA)));
+		assert.equal(isLiveSnapshot(snapA), true);
+
+		// Matching commonDir reuses snapA by reference.
+		assert.equal(resolveLiveSnapshot({ snapshot: snapA, commonDir: commonA }), snapA);
+
+		// Mismatched commonDir (commonSha16 mismatch) forces a fresh read from commonB.
+		const resolvedB = resolveLiveSnapshot({ snapshot: snapA, commonDir: commonB, nowMs: 1700000001000 });
+		assert.notEqual(resolvedB, snapA);
+		assert.equal(resolvedB.commonSha16, sha16(path.resolve(commonB)));
+		assert.equal(resolvedB.logs.events.rows[0].unit, 'UB');
+
+		// Fallback paths: omitted snapshot, null snapshot, and forged/invalid snapshots all re-read fresh.
+		const freshNoSnap = resolveLiveSnapshot({ commonDir: commonA, nowMs: 1700000002000 });
+		assert.equal(freshNoSnap.logs.events.rows[0].unit, 'UA');
+		const freshNullSnap = resolveLiveSnapshot({ snapshot: null, commonDir: commonA, nowMs: 1700000002000 });
+		assert.equal(freshNullSnap.logs.events.rows[0].unit, 'UA');
+
+		const forgedCases = [
+			{ ...snapA, schemaVersion: 999 },
+			{ ...snapA, readOnly: false },
+			{ ...snapA, commonSha16: 'not-a-hex-token!' },
+			{ ...snapA, logs: { events: snapA.logs.events } },
+			{ schemaVersion: 1, readOnly: true, logs: null },
+		];
+		for (const forged of forgedCases) {
+			assert.equal(isLiveSnapshot(forged), false);
+			const res = resolveLiveSnapshot({ snapshot: forged, commonDir: commonA, nowMs: 1700000002000 });
+			assert.notEqual(res, forged);
+			assert.equal(res.logs.events.rows[0].unit, 'UA');
+		}
+
+		// Idempotence: two fresh reads produce deepEqual snapshots (ignoring capturedAt / capturedAtMs).
+		const read1 = readLiveSnapshot({ commonDir: commonA, nowMs: 1700000003000 });
+		const read2 = readLiveSnapshot({ commonDir: commonA, nowMs: 1700000009000 });
+		const { capturedAt: _c1, capturedAtMs: _m1, ...rest1 } = read1;
+		const { capturedAt: _c2, capturedAtMs: _m2, ...rest2 } = read2;
+		assert.deepEqual(rest1, rest2);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// why: guards R16.F1 strict read-only spyFs, file hash/mtime immutability, import allowlist, and R16.F5 zero fd leaks
+test('strict read-only spyFs blocks write flags, verifies zero fd leaks, hashes all 7 logs, and allowlists imports', () => {
+	const dir = mkTempDir();
+	try {
+		const common = path.join(dir, 'ro-all-7');
+		fs.mkdirSync(common, { recursive: true });
+
+		const payloads = {
+			'kit-events.jsonl': JSON.stringify({ kind: 'spawn', unit: 'U1' }) + '\n',
+			'kit-leases.json': JSON.stringify({ leases: [{ id: 'L1' }] }) + '\n',
+			'kit-sweep-approvals.jsonl': JSON.stringify({ kind: 'decision', decision: 'approved' }) + '\n',
+			'kit-lane-state.json': JSON.stringify({ epoch: 1, lanes: {} }) + '\n',
+			'kit-spend-state.json': JSON.stringify({ run: 'r1', usdRun: 0.5 }) + '\n',
+			'kit-merge-gate.log': '2026-12-30T10:00:00Z ARMED https://github.com/o/r/pull/1 c357e6cb\n',
+			'kit-fix-rounds.jsonl': JSON.stringify({ runId: 'ci-1', attempt: 1 }) + '\n',
+		};
+		const beforeMeta = {};
+		for (const [name, content] of Object.entries(payloads)) {
+			const fp = path.join(common, name);
+			fs.writeFileSync(fp, content);
+			const st = fs.statSync(fp);
+			beforeMeta[name] = {
+				sha256: crypto.createHash('sha256').update(fs.readFileSync(fp)).digest('hex'),
+				mtimeMs: st.mtimeMs,
+			};
+		}
+
+		const openFds = new Set();
+		const writeMask = (fs.constants.O_WRONLY || 0)
+			| (fs.constants.O_RDWR || 0)
+			| (fs.constants.O_CREAT || 0)
+			| (fs.constants.O_TRUNC || 0)
+			| (fs.constants.O_APPEND || 0);
+		// Strict RO spyFs: zero write methods exposed, write flags rejected, every fd tracked.
+		const spyFs = {
+			lstatSync: (...a) => fs.lstatSync(...a),
+			readlinkSync: (...a) => fs.readlinkSync(...a),
+			realpathSync: fs.realpathSync,
+			statSync: (...a) => fs.statSync(...a),
+			openSync: (file, flags, ...rest) => {
+				if (typeof flags === 'string') {
+					assert.equal(flags, 'r', `openSync string flag must be read-only, got ${flags}`);
+				} else {
+					assert.equal(flags & writeMask, 0, `openSync numeric flags must be read-only, got ${flags}`);
+				}
+				const fd = fs.openSync(file, flags, ...rest);
+				openFds.add(fd);
+				return fd;
+			},
+			fstatSync: (...a) => fs.fstatSync(...a),
+			readSync: (...a) => fs.readSync(...a),
+			closeSync: (fd) => {
+				openFds.delete(fd);
+				fs.closeSync(fd);
+			},
+		};
+
+		const snap = readLiveSnapshot({ commonDir: common, fs: spyFs });
+		assert.equal(snap.summary.presentCount, 7);
+		assert.equal(openFds.size, 0, 'all opened fds must be closed');
+
+		for (const name of Object.keys(payloads)) {
+			const fp = path.join(common, name);
+			const st = fs.statSync(fp);
+			const afterHash = crypto.createHash('sha256').update(fs.readFileSync(fp)).digest('hex');
+			assert.equal(afterHash, beforeMeta[name].sha256, `${name} hash unchanged`);
+			assert.equal(st.mtimeMs, beforeMeta[name].mtimeMs, `${name} mtime unchanged`);
+		}
+
+		// Verify module imports belong strictly to the RO allowlist using import.meta.url resolution.
+		const srcUrl = new URL('../user/kit-tools/live-snapshot.mjs', import.meta.url);
+		const src = fs.readFileSync(srcUrl, 'utf8');
+		const imports = [...src.matchAll(/^\s*import\s+[\s\S]*?\s+from\s+['"]([^'"]+)['"];?/gm)].map((m) => m[1]);
+		const allowed = new Set(['node:crypto', 'node:fs', 'node:path', './safe-read.mjs']);
+		assert.ok(imports.length > 0);
+		for (const spec of imports) {
+			assert.equal(allowed.has(spec), true, `unexpected import ${spec}`);
+		}
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// why: guards R16.F4 mocked symlink/ancestor/TOCTOU dev+nlink+size faults and R16.F5 zero fd leaks on every error path
+test('rejects mocked file symlink, mid-path symlink ancestor, and TOCTOU dev/nlink/size swaps without fd leaks', () => {
+	const dir = mkTempDir();
+	try {
+		const common = path.join(dir, 'common');
+		fs.mkdirSync(common, { recursive: true });
+		const evPath = path.join(common, 'kit-events.jsonl');
+
+		const plainStat = (over = {}) => ({
+			isSymbolicLink: () => false,
+			isFile: () => true,
+			isDirectory: () => false,
+			nlink: 1,
+			size: 16,
+			dev: 7,
+			ino: 42,
+			...over,
+		});
+		const dirStat = (over = {}) => ({
+			isSymbolicLink: () => false,
+			isFile: () => false,
+			isDirectory: () => true,
+			nlink: 1,
+			size: 0,
+			dev: 7,
+			ino: 1,
+			...over,
+		});
+
+		const makeTrackedFs = (overrides = {}) => {
+			const openFds = new Set();
+			let nextFd = 100;
+			const mockFs = {
+				lstatSync: (p) => {
+					const rp = path.resolve(p);
+					if (rp === path.resolve(evPath)) return plainStat();
+					if (rp === path.resolve(common)) return dirStat();
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+				},
+				readlinkSync: () => { throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' }); },
+				openSync: () => {
+					const fd = nextFd++;
+					openFds.add(fd);
+					return fd;
+				},
+				fstatSync: () => plainStat(),
+				readSync: (_fd, buf) => {
+					const txt = '{"kind":"a"}\n';
+					buf.write(txt);
+					return txt.length;
+				},
+				closeSync: (fd) => { openFds.delete(fd); },
+				...overrides,
+			};
+			return { mockFs, openFds };
+		};
+
+		// 1. Mocked lstatSync file symlink on kit-events.jsonl through readLiveSnapshot (never skipped on Windows).
+		const symCase = makeTrackedFs({
+			lstatSync: (p) => {
+				const rp = path.resolve(p);
+				if (rp === path.resolve(evPath)) return plainStat({ isSymbolicLink: () => true });
+				if (rp === path.resolve(common)) return dirStat();
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			},
+		});
+		const symSnap = readLiveSnapshot({ commonDir: common, fs: symCase.mockFs });
+		assert.equal(symSnap.logs.events.symlinkBlocked, true);
+		assert.equal(symSnap.logs.events.readError, null);
+		assert.equal(symCase.openFds.size, 0);
+
+		// 2. TOCTOU dev swap after open.
+		const devCase = makeTrackedFs({ fstatSync: () => plainStat({ dev: 999 }) });
+		const devRes = readSafeJsonl(evPath, { stopAt: common, fs: devCase.mockFs });
+		assert.equal(devRes.readError, 'FILE_CHANGED');
+		assert.equal(devRes.symlinkBlocked, false);
+		assert.equal(devCase.openFds.size, 0);
+
+		// 3. TOCTOU nlink === 2 hardlink swap after open.
+		const nlinkCase = makeTrackedFs({ fstatSync: () => plainStat({ nlink: 2 }) });
+		const nlinkRes = readSafeJsonl(evPath, { stopAt: common, fs: nlinkCase.mockFs });
+		assert.equal(nlinkRes.symlinkBlocked, true);
+		assert.equal(nlinkRes.readError, null);
+		assert.equal(nlinkCase.openFds.size, 0);
+
+		// 4. TOCTOU size growth above maxBytes after open (strict tailOnOversize: false).
+		const sizeCase = makeTrackedFs({
+			lstatSync: (p) => (path.resolve(p) === path.resolve(evPath) ? plainStat({ size: 16 }) : dirStat()),
+			fstatSync: () => plainStat({ size: 1024 }),
+		});
+		const sizeRes = readSafeJsonl(evPath, { stopAt: common, maxBytes: 64, tailOnOversize: false, fs: sizeCase.mockFs });
+		assert.equal(sizeRes.readError, 'FILE_OVERSIZE');
+		assert.equal(sizeRes.truncated, true);
+		assert.equal(sizeCase.openFds.size, 0);
+
+		// 5. Symlinked mid-path ancestor directory.
+		const nestedDir = path.join(common, 'mid-link');
+		const nestedFile = path.join(nestedDir, 'kit-events.jsonl');
+		const ancCase = makeTrackedFs({
+			lstatSync: (p) => {
+				const rp = path.resolve(p);
+				if (rp === path.resolve(nestedDir)) return dirStat({ isSymbolicLink: () => true });
+				if (rp === path.resolve(nestedFile)) return plainStat();
+				return dirStat();
+			},
+		});
+		const ancRes = readSafeJsonl(nestedFile, { stopAt: common, fs: ancCase.mockFs });
+		assert.equal(ancRes.symlinkBlocked, true);
+		assert.equal(ancRes.readError, null);
+		assert.equal(ancCase.openFds.size, 0);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// why: guards R16.F6 scrubbing across all 7 logs including nested arrays, object keys, and exact non-ASCII replacement
+test('scrubs secrets, host paths, traversal segments, and non-ASCII across all 7 logs including nested arrays and object keys', () => {
+	const dir = mkTempDir();
+	try {
+		const common = path.join(dir, 'scrub-all-7');
+		fs.mkdirSync(common, { recursive: true });
+
+		const fakeAnt = ['sk', 'ant', 'api03', 'X9y8Z7w6V5u4T3s2R1q0P9o8'].join('-');
+		const fakeGh = ['ghp', 'D'.repeat(34)].join('_');
+		const fakeGl = ['glpat', 'E'.repeat(24)].join('-');
+		const winPath = ['C:', 'Users', 'Carol', 'proj', 'env.txt'].join('\\');
+		const unixPath = ['', 'home', 'dave', 'proj', 'key.pem'].join('/');
+		const trav = ['..', '..', 'secret', 'dir'].join('/');
+
+		fs.writeFileSync(path.join(common, 'kit-events.jsonl'), JSON.stringify({
+			kind: 'note',
+			[`key-${fakeGh}`]: [fakeAnt, [winPath, trav]],
+			snow: 'snowman \u2603 ok',
+		}) + '\n');
+		fs.writeFileSync(path.join(common, 'kit-leases.json'), JSON.stringify({
+			leases: [{ id: fakeGl, paths: [unixPath, trav] }],
+		}) + '\n');
+		fs.writeFileSync(path.join(common, 'kit-sweep-approvals.jsonl'), JSON.stringify({
+			kind: 'decision',
+			contract: `${winPath}`,
+			note: `${fakeAnt} ${trav}`,
+		}) + '\n');
+		fs.writeFileSync(path.join(common, 'kit-lane-state.json'), JSON.stringify({
+			epoch: 2,
+			[`lane_${winPath}`]: [fakeGh, unixPath],
+		}) + '\n');
+		fs.writeFileSync(path.join(common, 'kit-spend-state.json'), JSON.stringify({
+			run: fakeGl,
+			notes: [trav, 'ice \u2603 end'],
+		}) + '\n');
+		fs.writeFileSync(path.join(common, 'kit-merge-gate.log'), `2026-12-30T10:00:00Z ARMED ${fakeAnt} ${unixPath} ${trav} \u2603\n`);
+		fs.writeFileSync(path.join(common, 'kit-fix-rounds.jsonl'), JSON.stringify({
+			runId: 'ci-9',
+			items: [fakeGh, winPath, trav],
+		}) + '\n');
+
+		const snap = readLiveSnapshot({ commonDir: common });
+		assert.equal(snap.summary.presentCount, 7);
+		const dumped = JSON.stringify(snap);
+		for (const forbidden of [fakeAnt, fakeGh, fakeGl, 'Carol', 'dave', '../', 'secret/dir', '\u2603']) {
+			assert.equal(dumped.includes(forbidden), false, `must not leak ${forbidden}`);
+		}
+		assert.equal(/^[\x20-\x7e]*$/.test(dumped), true);
+		assert.equal(snap.logs.events.rows[0].snow, 'snowman   ok');
+		assert.equal(snap.logs.spendState.data.notes[1], 'ice   end');
+		assert.equal(Object.keys(snap.logs.events.rows[0]).includes(`key-${REDACTED_SECRET}`), true);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// why: guards R16.F7 edge inputs (empty, array/null JSON, BOM, invalid maxBytes) and R16.F8 no-arg host isolation
+test('handles edge inputs (empty, []/null JSON, BOM, bad maxBytes, laneState cap) and isolates no-arg calls from host HOME', () => {
+	const dir = mkTempDir();
+	const prevHome = process.env.HOME;
+	const prevUserProfile = process.env.USERPROFILE;
+	try {
+		const common = path.join(dir, 'edge-common');
+		fs.mkdirSync(common, { recursive: true });
+
+		// Table-driven JSON root edge cases: empty file, [], null, and UTF-8 BOM-prefixed JSON.
+		const jsonEdgeCases = [
+			{ name: 'empty.json', content: '', allowArray: false, expectErr: 'INVALID_JSON', expectData: null },
+			{ name: 'arr-disallowed.json', content: '[]', allowArray: false, expectErr: 'INVALID_JSON', expectData: null },
+			{ name: 'arr-allowed.json', content: '[1,2]', allowArray: true, expectErr: null, expectData: [1, 2] },
+			{ name: 'null-root.json', content: 'null', allowArray: false, expectErr: 'INVALID_JSON', expectData: null },
+			{ name: 'bom.json', content: '\uFEFF{"ok":true}', allowArray: false, expectErr: 'INVALID_JSON', expectData: null },
+		];
+		for (const tc of jsonEdgeCases) {
+			const fp = path.join(common, tc.name);
+			fs.writeFileSync(fp, tc.content);
+			const res = readSafeJson(fp, { stopAt: common, allowArray: tc.allowArray });
+			assert.equal(res.readError, tc.expectErr, tc.name);
+			assert.deepEqual(res.data, tc.expectData, tc.name);
+		}
+
+		// Empty JSONL and empty text log.
+		const emptyJsonl = path.join(common, 'empty.jsonl');
+		const emptyLog = path.join(common, 'empty.log');
+		fs.writeFileSync(emptyJsonl, '');
+		fs.writeFileSync(emptyLog, '');
+		assert.deepEqual(readSafeJsonl(emptyJsonl, { stopAt: common }).rows, []);
+		assert.deepEqual(readSafeTextLog(emptyLog, { stopAt: common }).lines, []);
+
+		// maxBytes edge inputs: 0, -1, NaN, 'abc', and laneStateMaxBytes above maxBytes.
+		const maxCases = [
+			{ input: 0, expected: 0 },
+			{ input: -1, expected: LIVE_SNAPSHOT_MAX_BYTES },
+			{ input: Number.NaN, expected: LIVE_SNAPSHOT_MAX_BYTES },
+			{ input: 'abc', expected: LIVE_SNAPSHOT_MAX_BYTES },
+		];
+		for (const mc of maxCases) {
+			const s = readLiveSnapshot({ commonDir: common, maxBytes: mc.input });
+			assert.equal(s.maxBytes, mc.expected, `maxBytes=${String(mc.input)}`);
+		}
+
+		// laneStateMaxBytes above maxBytes is clamped to maxBytes.
+		fs.writeFileSync(path.join(common, 'kit-lane-state.json'), JSON.stringify({ epoch: 1, pad: 'x'.repeat(200) }));
+		const clampedSnap = readLiveSnapshot({ commonDir: common, maxBytes: 64, laneStateMaxBytes: 999999 });
+		assert.equal(clampedSnap.maxBytes, 64);
+		assert.equal(clampedSnap.logs.laneState.readError, 'FILE_OVERSIZE');
+
+		// R16.F8: omitted commonDir / no-args isolation with HOME/USERPROFILE overridden and fail-on-touch spyFs.
+		const scratchHome = path.join(dir, 'scratch-home');
+		fs.mkdirSync(scratchHome, { recursive: true });
+		process.env.HOME = scratchHome;
+		process.env.USERPROFILE = scratchHome;
+		let fsCalls = 0;
+		const noTouchFs = {
+			lstatSync: () => { fsCalls += 1; throw new Error('unexpected lstatSync'); },
+			openSync: () => { fsCalls += 1; throw new Error('unexpected openSync'); },
+			statSync: () => { fsCalls += 1; throw new Error('unexpected statSync'); },
+		};
+		const snapEmptyObj = readLiveSnapshot({ fs: noTouchFs });
+		const snapNoArgs = readLiveSnapshot();
+		assert.equal(fsCalls, 0);
+		assert.equal(snapEmptyObj.commonSha16, null);
+		assert.equal(snapEmptyObj.summary.missingCount, 7);
+		assert.equal(snapNoArgs.commonSha16, null);
+		assert.equal(snapNoArgs.summary.missingCount, 7);
+	} finally {
+		if (prevHome === undefined) delete process.env.HOME;
+		else process.env.HOME = prevHome;
+		if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+		else process.env.USERPROFILE = prevUserProfile;
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
