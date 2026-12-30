@@ -453,9 +453,8 @@ test('a test whose only change is its comment lines gets the why line check only
 	assert.match(s.stdout, /A6 tests\/a\.test\.mjs::one is positive: /, 'a comment-only change to a bad why line was not named');
 });
 
-// why: guards the owner's K24 ruling (2026-11-17, "Required; unmeasured is named only"): the required check fails on
-// a real finding, while a test the time budget left unmeasured is named and does not fail it.
-test('strict mode fails on a finding but only names a test the time budget left unmeasured', () => {
+// why: catches silent A2 timeout exemption under --strict: must exit 1 when time budget runs out, print unmeasured test keys, and emit sb.v1 test-check-a2
+test('strict mode fails closed on a test the time budget left unmeasured and emits sb.v1', () => {
 	const dir = repo();
 	fs.appendFileSync(path.join(dir, 'src', 'a.cjs'), 'exports.neg = (x) => x < 0;\n');
 	fs.appendFileSync(path.join(dir, 'tests', 'a.test.mjs'), "// why: catches minus one read as not negative, a real bug\ntest('minus one is negative', () => { assert.equal(a.neg(-1), true); });\n");
@@ -463,7 +462,22 @@ test('strict mode fails on a finding but only names a test the time budget left 
 	const base = sh(dir, 'rev-parse', 'HEAD~1');
 	const r = spawnSync(process.execPath, [CHECK, base, '--strict', '--budget', '0'], { cwd: dir, encoding: 'utf8' });
 	assert.match(r.stdout, /A1 tests\/a\.test\.mjs::minus one is negative: not checked: the time budget ran out/); // pin: 1 (strict mode keys on these words)
-	assert.equal(r.status, 0, `a budget-out alone failed strict: ${r.stdout}`);
+	assert.equal(r.status, 1, `a budget-out alone must fail closed under --strict: ${r.stdout}${r.stderr}`);
+	assert.match(r.stdout, /Unmeasured tests \(time budget ran out\):/);
+	assert.match(r.stdout, /tests\/a\.test\.mjs::minus one is negative/);
+	const sbLine = r.stderr.split('\n').find((l) => l.trim().startsWith('{"v":"sb.v1"'));
+	assert.ok(sbLine, `strict budget-out must emit sb.v1 on stderr: ${r.stderr}`);
+	const sb = JSON.parse(sbLine.trim());
+	assert.equal(sb.v, 'sb.v1');
+	assert.equal(sb.gate, 'test-check-a2');
+	assert.equal(sb.next, 'node scripts/test-check.mjs origin/main');
+	assert.ok(Buffer.byteLength(sbLine.trim(), 'utf8') <= 250);
+	assert.equal(/[^\x20-\x7E]/.test(sbLine.trim()), false);
+	const rJson = spawnSync(process.execPath, [CHECK, base, '--strict', '--budget', '0', '--json'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(rJson.status, 1);
+	const parsed = JSON.parse(rJson.stdout.trim());
+	assert.equal(parsed.ok, false);
+	assert.equal(parsed.deadlineHit, true);
 	fs.appendFileSync(path.join(dir, 'tests', 'a.test.mjs'), "test('an untagged one', () => { assert.equal(a.neg(-2), true); });\n");
 	sh(dir, 'commit', '-qam', 'untagged');
 	assert.equal(spawnSync(process.execPath, [CHECK, base, '--strict', '--budget', '0'], { cwd: dir, encoding: 'utf8' }).status, 1, 'a real finding beside a budget-out passed strict');

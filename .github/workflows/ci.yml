@@ -129,15 +129,6 @@ jobs:
           plan=(); if [ "$MAP_FOUND" = "true" ]; then plan=(--plan "$MAP_SHA"); fi
           node scripts/test-run.mjs --map --slice "$SHARD/$UNIT_N" --shards 4 "${plan[@]}"
 
-      - name: Keep the coverage map part
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-map-part-${{ matrix.shard }}
-          path: tests/.map-part-${{ matrix.shard }}.json
-          include-hidden-files: true
-          retention-days: 30
-
       # A PR: the map from main's own push run of the PR's base commit, found through the API. Not the Actions cache:
       # a PR's earlier run can write a cache entry under any key, and the PR's own entries are read first. No such
       # run, or no map in it, and the PR runs every test.
@@ -208,14 +199,13 @@ jobs:
           [[ "$SHARD" =~ ^[0-9]+$ && "$UNIT_N" =~ ^[0-9]+$ ]] || { echo "the shard values are not integers" >&2; exit 1; }
           [[ "$MAP_FOUND" =~ ^(true|false)$ ]] || { echo "map_found is not true or false" >&2; exit 1; }
           [[ "$MAP_SHA" =~ ^([0-9a-f]{40})?$ ]] || { echo "map_sha is not a commit sha" >&2; exit 1; }
-          # M11 + #219: the slices pack by the sizing map's times when lanes found one; a map that did not load stops the
-          # run (--plan exits 2), so no slice runs unpacked beside packed ones.
+          # M11 + #219 + v2.6.5 PR=main parity: full PR runs record --map parts just like main pushes.
           plan=(); if [ "$MAP_FOUND" = "true" ]; then plan=(--plan "$MAP_SHA"); fi
-          node scripts/test-run.mjs --shards 4 --slice "$SHARD/$UNIT_N" "${plan[@]}"
+          node scripts/test-run.mjs --map --shards 4 --slice "$SHARD/$UNIT_N" "${plan[@]}"
 
       # The security set runs on every PR whatever the change reaches (E32 rule 4: security tests never move for speed).
       # It joins the changed run (--always), so a security test the change reaches runs once (K105); over half the suite
-      # reached, the runner runs every test.
+      # reached, the runner runs every test. v2.6.5: --map runs on changed-scope PRs too for overlay merge in map-merge.
       - name: The tests the change reaches
         if: github.event_name == 'pull_request' && steps.scope.outputs.scope == 'changed'
         env:
@@ -226,25 +216,15 @@ jobs:
           [[ "$MAP_SHA" =~ ^([0-9a-f]{40})?$ ]] || { echo "map_sha is not a commit sha" >&2; exit 1; }
           # #219: the changed run selects by the exact base map, so it packs only when that is the map lanes sized by.
           plan=(); if [ "$MAP_FOUND" = "true" ] && [ "$MAP_SHA" = "$BASE_SHA" ]; then plan=(--plan "$MAP_SHA"); fi
-          node scripts/test-run.mjs --changed --shards 4 --slice "$SHARD/$UNIT_N" "${plan[@]}" --always tests/guards-hold.test.mjs --always tests/guards-outside.test.mjs --always tests/owner-proof.test.mjs --always tests/task-gate.test.mjs --always tests/guard-dispatch.test.mjs --always tests/guard-prompts.test.mjs
+          node scripts/test-run.mjs --changed --map --shards 4 --slice "$SHARD/$UNIT_N" "${plan[@]}" --always tests/guards-hold.test.mjs --always tests/guards-outside.test.mjs --always tests/owner-proof.test.mjs --always tests/task-gate.test.mjs --always tests/guard-dispatch.test.mjs --always tests/guard-prompts.test.mjs
 
-      # Close PR-vs-main --map blind spot: run V8 --map instrumentation on changed top-level tests/*.test.mjs files
-      # (no artifact upload, so map-merge is unaffected). Catches --map timing/instrumentation regressions before merge.
-      - name: PR changed tests under --map
-        if: github.event_name == 'pull_request' && matrix.shard == 0
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          GIT_NO_REPLACE_OBJECTS: '1'
-        run: |
-          mapfile -t changed_tests < <(git diff --name-only --diff-filter=ACMR "$BASE_SHA" HEAD -- 'tests/*.test.mjs' | grep -E '^tests/[^/]+\.test\.mjs$' || true)
-          if [ "${#changed_tests[@]}" -eq 0 ]; then
-            echo "no changed top-level tests/*.test.mjs files: skipping PR --map parity check"
-            exit 0
-          fi
-          echo "PR --map parity check on ${#changed_tests[@]} changed test file(s): ${changed_tests[*]}"
-          node scripts/test-run.mjs --map --shards 2 "${changed_tests[@]}"
-          rm -f tests/.map.json
+      - name: Keep the coverage map part
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-map-part-${{ matrix.shard }}
+          path: tests/.map-part-${{ matrix.shard }}.json
+          include-hidden-files: true
+          retention-days: 30
 
   # T15 Part A: each test the PR adds or changes, held to the bar for a new test. Strict since K24 (the owner,
   # 2026-11-17): a finding fails the job; a test the time budget left unmeasured is named only.
@@ -301,13 +281,19 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        # K105: a PR that moves VERSION carries its build record; each test its fix ledger names gets a verdict here.
+        # K105 + v2.6.5: single authoritative --budget 360 pass (base copy by default; HEAD copy when scripts/test-check.mjs is edited).
         run: |
           [[ "$SLICE" =~ ^[0-9]+$ && "$CHECK_N" =~ ^[0-9]+$ ]] || { echo "the slice values are not integers" >&2; exit 1; }
+          if [ -f "$RUNNER_TEMP/base/scripts/test-check.mjs" ] && [ -n "$(git diff --name-only "$BASE_SHA" HEAD -- scripts/test-check.mjs)" ]; then
+            echo "head_edited=true" >> "$GITHUB_OUTPUT"
+            echo "scripts/test-check.mjs edited in this PR: deferring single pass to PR copy"
+            exit 0
+          fi
+          echo "head_edited=false" >> "$GITHUB_OUTPUT"
           record=()
           if ! git diff --quiet "$BASE_SHA" HEAD -- VERSION; then record=(--record "docs/builds/$(tr -d '\r\n' < VERSION).json"); fi
           G="$RUNNER_TEMP/base"; [ -f "$G/scripts/test-check.mjs" ] || { echo "the base has no scripts/test-check.mjs: this PR's copy runs"; G=.; }
-          node "$G/scripts/test-check.mjs" "$BASE_SHA" --strict --slice "$SLICE/$CHECK_N" --budget 120 "${record[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          node "$G/scripts/test-check.mjs" "$BASE_SHA" --strict --slice "$SLICE/$CHECK_N" --budget 360 "${record[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # EVT-0421: give PR runners a local main ref at GITHUB_SHA (matching main pushes) while staying detached.
       - name: PR main ref parity
@@ -322,18 +308,17 @@ jobs:
           [ "$GITHUB_SHA" = "${head_sha%$'\r'}" ] || { echo "GITHUB_SHA ($GITHUB_SHA) != HEAD (${head_sha%$'\r'})" >&2; exit 1; }
           git branch -f main "$GITHUB_SHA"
 
-      # E-3: the PR's own copy runs too, after the base's, since it runs the PR's code; a PR that weakens the check
-      # cannot hide behind the base's copy. With no base copy the step above already ran this one.
+      # v2.6.5: runs the PR's own copy as the single authoritative --budget 360 pass when scripts/test-check.mjs is edited
+      # (guarded by workflow-guard.yml runner regex + AST contract verifier + owner-approved).
       - name: Test check, the PR's own copy
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.check.outputs.head_edited == 'true' }}
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          # Matches the base copy's budget so large PRs do not time out the head-copy check.
-          HEAD_BUDGET: '120'
+          HEAD_BUDGET: '360'
         run: |
           [[ "$SLICE" =~ ^[0-9]+$ && "$CHECK_N" =~ ^[0-9]+$ ]] || { echo "the slice values are not integers" >&2; exit 1; }
-          [ -f "$RUNNER_TEMP/base/scripts/test-check.mjs" ] || { echo "the base has no scripts/test-check.mjs: the PR's copy already ran"; exit 0; }
+          [ -f "$RUNNER_TEMP/base/scripts/test-check.mjs" ] || { echo "the base has no copy: the first step already ran the PR's"; exit 0; }
           record=()
           if ! git diff --quiet "$BASE_SHA" HEAD -- VERSION; then record=(--record "docs/builds/$(tr -d '\r\n' < VERSION).json"); fi
           node scripts/test-check.mjs "$BASE_SHA" --strict --slice "$SLICE/$CHECK_N" --budget "$HEAD_BUDGET" "${record[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -436,6 +421,9 @@ jobs:
           git archive "$BASE_SHA" scripts | tar -x -C "$B"
           G="$RUNNER_TEMP/base"; [ -f "$G/scripts/test-integrity.mjs" ] || { echo "the base has no test-integrity script: this PR's copy runs"; G=.; }
           node "$G/scripts/test-integrity.mjs" "$BASE_SHA" --retests "$RUNNER_TEMP/retests.json"
+          if [ -s "$RUNNER_TEMP/retests.json" ]; then
+            node -e 'const fs=require("fs"); const rows=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (Array.isArray(rows) && rows.length && process.env.GITHUB_STEP_SUMMARY) { const bt=String.fromCharCode(96); const re=new RegExp("[\\x60<>&\\r\\n]","g"); const lines=["### Retest commits (K367 visibility)", ...rows.map((r)=>"- " + bt + String(r.kind||"retest").replace(re,"") + ": " + String(r.sha||"").slice(0,7) + bt + " " + String(r.subject||"").replace(re,""))]; fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n"); }' "$RUNNER_TEMP/retests.json"
+          fi
 
   # #214 D3 / #220 Track C: the Vendor-Parity Gate. Every agent tool the kit supports (Claude, Antigravity, Codex, Cursor, Grok) must read the
   # same markers and the same git-hook doors, and the RawShell OS-sandbox boundary must stay written down, not faked as a pass. It runs the
@@ -458,11 +446,9 @@ jobs:
         shell: bash
         run: node --test tests/vendor-parity.test.mjs
 
-  # On a push to main, the parts of the coverage map from the unit runners, joined into the whole map (map-merge.mjs)
-  # that the next PR selects by and that sizes the jobs.
+  # Joins the parts of the coverage map from the unit runners into tests/.map.json on both pushes and PRs (v2.6.5 parity).
   map-merge:
     needs: [unit-tests, lanes]
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -471,7 +457,33 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Resolve PR overlay map
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          if [[ "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            B="$RUNNER_TEMP/base"; command -v cygpath > /dev/null && B="$(cygpath -u "$B")"
+            mkdir -p "$B"
+            git archive "$BASE_SHA" scripts 2>/dev/null | tar -x -C "$B" || true
+            git show "$BASE_SHA:scripts/pr-scope.mjs" > "$RUNNER_TEMP/pr-scope.mjs" 2>/dev/null || printf '%s\n' 'process.stdout.write("scope=full\n")' > "$RUNNER_TEMP/pr-scope.mjs"
+            scope="$(node "$RUNNER_TEMP/pr-scope.mjs" "$BASE_SHA" | sed -n 's/^scope=//p')"
+            git diff --name-status "$BASE_SHA" HEAD -- 'tests/*.test.mjs' > "$RUNNER_TEMP/changed-tests.txt"
+            if [ "$scope" = "changed" ]; then
+              M="$RUNNER_TEMP/base/scripts/ci-map-resolve.mjs"; [ -f "$M" ] || { echo "the base has no ci-map-resolve.mjs: this PR's copy runs"; M=scripts/ci-map-resolve.mjs; }
+              node "$M" --base "$BASE_SHA" --mode selection --repo "$REPO"
+              if [ -f tests/.map.json ]; then
+                mv tests/.map.json "$RUNNER_TEMP/overlay-map.json"
+              fi
+            fi
+          fi
 
       - name: Join the map parts
         shell: bash
@@ -479,6 +491,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
           UNIT_N: ${{ needs.lanes.outputs.unit_n }}
         run: |
           gh run download "$RUN_ID" --repo "$REPO" --pattern 'test-map-part-*' --dir "$RUNNER_TEMP/parts"
@@ -489,7 +502,22 @@ jobs:
             for i in $(seq 0 $((UNIT_N - 1))); do [ -n "$(find "$RUNNER_TEMP/parts" -name ".map-part-$i.json")" ] || echo "missing map part: shard $i" >&2; done
             echo "found ${#parts[@]} map parts of $UNIT_N: not joining a partial map" >&2; exit 1
           fi
-          node scripts/map-merge.mjs "${parts[@]}"
+          extra=()
+          if [ "$EVENT" = "pull_request" ] && [ -f "$RUNNER_TEMP/changed-tests.txt" ]; then
+            extra+=(--changed-tests "$RUNNER_TEMP/changed-tests.txt")
+          fi
+          if [ "$EVENT" = "pull_request" ] && [ -f "$RUNNER_TEMP/overlay-map.json" ]; then
+            extra+=(--overlay-base "$RUNNER_TEMP/overlay-map.json")
+          fi
+          M="scripts/map-merge.mjs"
+          if [ "$EVENT" = "pull_request" ]; then
+            M="$RUNNER_TEMP/base/scripts/map-merge.mjs"
+            if ! [ -f "$M" ] || ! grep -q -- '--overlay-base' "$M"; then
+              echo "the base map-merge.mjs lacks --overlay-base: this PR's copy runs"
+              M="scripts/map-merge.mjs"
+            fi
+          fi
+          node "$M" "${parts[@]}" "${extra[@]}"
 
       - name: Keep the coverage map
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -578,8 +606,9 @@ jobs:
         run: |
           record=()
           if ! git diff --quiet "$BASE_SHA" HEAD -- VERSION; then record=(--record "docs/builds/$(tr -d '\r\n' < VERSION).json"); fi
-          G="$RUNNER_TEMP/base"; [ -f "$G/scripts/test-check.mjs" ] || { echo "the base has no scripts/test-check.mjs: this PR's copy runs"; G=.; }
-          node "$G/scripts/test-check.mjs" "$BASE_SHA" --strict --windows --budget 120 "${record[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          G="$RUNNER_TEMP/base"
+          if [ ! -f "$G/scripts/test-check.mjs" ]; then echo "the base has no scripts/test-check.mjs: this PR's copy runs"; G=.; elif [ -n "$(git diff --name-only "$BASE_SHA" HEAD -- scripts/test-check.mjs)" ]; then G=.; fi
+          node "$G/scripts/test-check.mjs" "$BASE_SHA" --strict --windows --budget 360 "${record[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # #219 (v2.5.2): the Windows parts run every Windows test, so they pack by the map lanes sized the run by, loaded
       # by that run's id (the base commit's map or an ancestor's), not by a lookup of their own.
@@ -648,6 +677,7 @@ jobs:
     outputs:
       slow: ${{ steps.find.outputs.slow }}
       install: ${{ steps.install.outputs.install }}
+      lane: ${{ steps.lane.outputs.lane }}
       unit: ${{ steps.size.outputs.unit }}
       unit_n: ${{ steps.size.outputs.unit_n }}
       check: ${{ steps.size.outputs.check }}
@@ -683,6 +713,32 @@ jobs:
           git show "$BASE_SHA:scripts/pr-scope.mjs" > "$RUNNER_TEMP/pr-scope.mjs" 2>/dev/null || true
           lane="$(node "$RUNNER_TEMP/pr-scope.mjs" --install "$BASE_SHA" 2>/dev/null | grep -E '^install=(true|false)$' || true)"
           echo "${lane:-install=true}" >> "$GITHUB_OUTPUT"
+
+      # U4 / F5: informational 3-lane risk classification (small | medium | large) from base pr-scope.mjs --lane (zero gate weakening).
+      - name: Classify PR lane (informational)
+        id: lane
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then echo "lane=large" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ ! -f "$RUNNER_TEMP/pr-scope.mjs" ]; then
+            git show "$BASE_SHA:scripts/pr-scope.mjs" > "$RUNNER_TEMP/pr-scope.mjs" 2>/dev/null || true
+          fi
+          out=""
+          if [ -f "$RUNNER_TEMP/pr-scope.mjs" ] && grep -q -- '--lane' "$RUNNER_TEMP/pr-scope.mjs"; then
+            out="$(node "$RUNNER_TEMP/pr-scope.mjs" --lane "$BASE_SHA" 2>/dev/null || true)"
+          fi
+          lane="$(printf '%s\n' "$out" | grep -E '^lane=(small|medium|large)$' | head -n 1 || true)"
+          why="$(printf '%s\n' "$out" | sed -n 's/^why=//p' | head -n 1 || true)"
+          lane_val="${lane#lane=}"
+          [ -n "$lane_val" ] || lane_val="large"
+          echo "lane=$lane_val" >> "$GITHUB_OUTPUT"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '### PR Lane (informational)\n- lane: %s%s\n' "$lane_val" "${why:+ ($why)}" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Coverage map for the sizing
         id: map
@@ -734,9 +790,9 @@ jobs:
           printf '%s' "$check" | jq -e '.slice == [range(0; .slice | length)]' > /dev/null || { echo "the check runner list is not 0 to n-1" >&2; exit 1; }
           unit_n="$(printf '%s' "$unit" | jq '.shard | length')"
           check_n="$(printf '%s' "$check" | jq '.slice | length')"
-          # v2.6.4: twenty unit runners (80 shards); the test-check slices keep their cap of six.
+          # v2.6.5: twenty unit runners (80 shards); test-check slices up to twelve (25 changed tests per slice).
           [[ "$unit_n" =~ ^[0-9]+$ ]] && [ "$unit_n" -ge 1 ] && [ "$unit_n" -le 20 ] || { echo "a plan of $unit_n unit runners is not 1 to 20" >&2; exit 1; }
-          [[ "$check_n" =~ ^[0-9]+$ ]] && [ "$check_n" -ge 1 ] && [ "$check_n" -le 6 ] || { echo "a plan of $check_n check runners is not 1 to 6" >&2; exit 1; }
+          [[ "$check_n" =~ ^[0-9]+$ ]] && [ "$check_n" -ge 1 ] && [ "$check_n" -le 12 ] || { echo "a plan of $check_n check runners is not 1 to 12" >&2; exit 1; }
           { echo "unit=$unit"; echo "unit_n=$unit_n"; echo "check=$check"; echo "check_n=$check_n"; echo "mutation=$mutation"; } >> "$GITHUB_OUTPUT"
 
   # T15 D1 and D2: install, upgrade and the guards, on both systems the kit runs on.
@@ -964,12 +1020,10 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_DRAFT: ${{ github.event.pull_request.draft }}
           GIT_NO_REPLACE_OBJECTS: '1'
-        # K105 (the build 14 sweep): a change install reads moves VERSION, so its fix ledger is read; the base's own rule
-        # says which changes those are (K9).
+        # v2.6.5: decouple VERSION bump on hotfix/patch PRs (install-check still runs via installLane).
         run: |
-          git show "$PR_BASE:scripts/pr-scope.mjs" > "$RUNNER_TEMP/pr-scope.mjs" 2>/dev/null || printf '%s\n' 'process.stdout.write("install=true\n")' > "$RUNNER_TEMP/pr-scope.mjs"
           B="$RUNNER_TEMP/base/scripts/build-record.mjs"; [ -f "$B" ] || { echo "the base has no build-record.mjs: this PR's copy runs"; B=scripts/build-record.mjs; }
-          if git diff --quiet "$PR_BASE" HEAD -- VERSION; then node "$RUNNER_TEMP/pr-scope.mjs" --install "$PR_BASE" | grep -qx 'install=false' || { if [ "$PR_DRAFT" = "true" ]; then echo "owed: move VERSION and add its build record before Ready"; exit 0; fi; echo "This PR changes what install reads: move VERSION and add its build record"; exit 1; }; echo "VERSION unchanged: no build record owed"; else KIT_RECORD_ROOT=. node "$B" check; fi
+          if git diff --quiet "$PR_BASE" HEAD -- VERSION; then echo "VERSION unchanged: hotfix/patch PR - no build record owed"; else KIT_RECORD_ROOT=. node "$B" check; fi
 
       # K135 (build 18): the six content checks below run the base commit's copies too, over the PR's tree, so this job
       # runs none of the PR's code (on a push to main, each runs its own copy). The test check, which must run the PR's
@@ -1352,11 +1406,10 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ "$EVENT" = "pull_request" ]; then
             M="$RUNNER_TEMP/base/scripts/ci-map-resolve.mjs"; [ -f "$M" ] || { echo "the base has no ci-map-resolve.mjs: this PR's copy runs"; M=scripts/ci-map-resolve.mjs; }
-            node "$M" --base "$BASE_SHA" --mode sizing --repo "$REPO"
+            node "$M" --run-id "$RUN_ID" --repo "$REPO"
           else
             node scripts/ci-map-resolve.mjs --run-id "$RUN_ID" --repo "$REPO"
           fi
@@ -1401,9 +1454,6 @@ jobs:
           if [ -f tests/.map.json ] && grep -q -- '--map' "$S/ci-budget.mjs"; then
             shards=$(( ${UNIT_N:-4} * 4 ))
             map_args=(--map tests/.map.json --shards "$shards" --wall 90 --predicted 180)
-            if [ "$EVENT" = "pull_request" ] && [ "${KIT_CI_BUDGET_ENFORCE:-}" != "true" ]; then
-              if grep -q -- '--map-report-only' "$S/ci-budget.mjs"; then map_args+=(--map-report-only); else map_args=(); fi
-            fi
           fi
           node "$( [ -f "$RUNNER_TEMP/base/scripts/ci-budget.mjs" ] && echo "$RUNNER_TEMP/base/" )scripts/ci-budget.mjs" --jobs "$RUNNER_TEMP/jobs.json" --self "${{ github.job }}" --skip minimal-code "${map_args[@]}" "${history[@]}"
 

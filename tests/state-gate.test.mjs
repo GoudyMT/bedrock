@@ -44,6 +44,17 @@ const VALID_LEAN_PR_BODY = [
   '',
 ].join('\n');
 
+function copyRegularDir(srcDir, dstDir, { exclude = new Set() } = {}) {
+  fs.mkdirSync(dstDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink() || exclude.has(entry.name)) continue;
+    const srcPath = path.join(srcDir, entry.name);
+    const dstPath = path.join(dstDir, entry.name);
+    if (entry.isDirectory()) copyRegularDir(srcPath, dstPath, { exclude });
+    else if (entry.isFile()) fs.copyFileSync(srcPath, dstPath);
+  }
+}
+
 function mkRepo({ withHooks = false, projectHook = false, extraSetup = null } = {}) {
   const root = kitTemp.makeTemp('sg232d-r6-');
   const bare = path.join(root, 'origin.git');
@@ -74,7 +85,8 @@ function mkRepo({ withHooks = false, projectHook = false, extraSetup = null } = 
   fs.writeFileSync(path.join(dir, 'memory', 'MEMORY.md'), '# Memory Index\n');
   fs.writeFileSync(path.join(dir, 'rules', 'core.md'), '# Core\n');
   fs.copyFileSync(path.join(REPO_ROOT, 'tests', 'harness.mjs'), path.join(dir, 'tests', 'harness.mjs'));
-  for (const kt of [
+  // Exclude build-totals.mjs so the unsealed sandbox keeps plan-drift.mjs HIGH while live REPO_ROOT stays CRITICAL.
+  const CORE_KIT_TOOLS = [
     'gear-dispatch.mjs',
     'trajectory-eval-core.mjs',
     'shift-left-check.mjs',
@@ -97,9 +109,24 @@ function mkRepo({ withHooks = false, projectHook = false, extraSetup = null } = 
     'tool-helpers.cjs',
     'kit-temp.cjs',
     'ci-fix-gates.mjs',
-  ]) {
-    const src = path.join(REPO_ROOT, 'user', 'kit-tools', kt);
-    if (fs.existsSync(src)) fs.copyFileSync(src, path.join(dir, 'user', 'kit-tools', kt));
+  ];
+  const HOOK_KIT_TOOLS = [
+    'state-gate.mjs',
+    'spof20-core.cjs',
+    'lock-core.cjs',
+    'agent-markers.json',
+    'safe-spawn.cjs',
+    'tool-helpers.cjs',
+    'safe-read.mjs',
+  ];
+  copyRegularDir(path.join(REPO_ROOT, 'user', 'kit-tools'), path.join(dir, 'user', 'kit-tools'), {
+    exclude: new Set(['build-totals.mjs']),
+  });
+  for (const kt of CORE_KIT_TOOLS) {
+    assert.ok(fs.existsSync(path.join(dir, 'user', 'kit-tools', kt)), `copyRegularDir copied ${kt}`);
+  }
+  for (const f of HOOK_KIT_TOOLS) {
+    assert.ok(fs.existsSync(path.join(dir, 'user', 'kit-tools', f)), `copyRegularDir copied hook tool ${f}`);
   }
   for (const tf of ['gear-dispatch.test.mjs', 'worktree-pool.test.mjs', 'merge-gate.test.mjs', 'closeout.test.mjs']) {
     fs.copyFileSync(path.join(REPO_ROOT, 'tests', tf), path.join(dir, 'tests', tf));
@@ -131,10 +158,6 @@ function mkRepo({ withHooks = false, projectHook = false, extraSetup = null } = 
       const oySrc = fs.readFileSync(oyPath, 'utf8');
       assert.ok(oySrc.includes('"{{CLAUDE_HOME}}"'), 'owner-yes.cjs template placeholder present');
       fs.writeFileSync(oyPath, oySrc.replace('"{{CLAUDE_HOME}}"', JSON.stringify(claudeHome)), 'utf8');
-    }
-    for (const f of ['state-gate.mjs', 'spof20-core.cjs', 'lock-core.cjs', 'agent-markers.json', 'safe-spawn.cjs', 'tool-helpers.cjs', 'safe-read.mjs']) {
-      const src = path.join(REPO_ROOT, 'user', 'kit-tools', f);
-      if (fs.existsSync(src)) fs.copyFileSync(src, path.join(dir, 'user', 'kit-tools', f));
     }
     fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'scripts', 'test-integrity.mjs'), 'process.exit(0);\n');

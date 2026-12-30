@@ -66,9 +66,33 @@ export function installLane(root, base) {
 	return diff.stdout.split('\0').filter(Boolean).some((f) => !INSTALL_SAFE.test(f));
 }
 
+export const TIER0_SECURITY_RE = /^(\.github\/workflows\/|\.githooks\/|user\/kit-hooks\/[^/]+\.cjs$|project\/\.claude\/[^/]+\.cjs$|user\/kit-tools\/audits\/|user\/kit-hooks\/holds\.json$|user\/kit-tools\/agent-markers\.json$|scripts\/(security-contract-verify|spawn-check|test-check)\.mjs$|project\/\.claude\/secret-shapes\.mjs$|user\/kit-tools\/safe-spawn\.cjs$)/;
+const DOCS_OR_TEST_RE = /^(docs\/|tests\/|README\.md$|CHANGELOG\.md$)/;
+
+/** U4 3-Lane Risk Classifier (small | medium | large), decoupled from installLane. */
+export function classifyLane(root, base) {
+	const git = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8' });
+	const sha = git('rev-parse', '--verify', '--end-of-options', `${base}^{commit}`).stdout.trim();
+	if (!/^[0-9a-f]{40,64}$/.test(sha)) return { lane: 'large', codeFiles: 0, why: `base ${base} is not a commit` };
+	const diff = git('diff', '-z', '--name-only', '--no-renames', `${sha}...HEAD`);
+	if (diff.status !== 0) return { lane: 'large', codeFiles: 0, why: 'the change could not be read' };
+	const files = diff.stdout.split('\0').filter(Boolean).map((f) => f.replace(/\\/g, '/'));
+	if (files.includes('VERSION')) return { lane: 'large', codeFiles: files.length, why: 'VERSION changed' };
+	const secFile = files.find((f) => TIER0_SECURITY_RE.test(f));
+	if (secFile) return { lane: 'large', codeFiles: files.length, why: `Tier-0 security surface touched (${secFile})` };
+	const codeFiles = files.filter((f) => !DOCS_OR_TEST_RE.test(f)).length;
+	if (codeFiles > 25) return { lane: 'large', codeFiles, why: `${codeFiles} changed code files (>25)` };
+	if (codeFiles >= 4) return { lane: 'medium', codeFiles, why: `${codeFiles} changed code files (4-25)` };
+	return { lane: 'small', codeFiles, why: `${codeFiles} changed code files (<=3)` };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
 	if (process.argv[2] === '--install') {
 		process.stdout.write(`install=${process.argv[3] ? installLane(process.cwd(), process.argv[3]) : true}\n`);
+	} else if (process.argv[2] === '--lane') {
+		const base = process.argv[3];
+		const r = base ? classifyLane(process.cwd(), base) : { lane: 'large', why: 'no base given' };
+		process.stdout.write(`lane=${r.lane}\nwhy=${r.why}\n`);
 	} else {
 		const base = process.argv[2];
 		const r = base ? scope(process.cwd(), base) : { scope: 'full', why: 'no base given' };

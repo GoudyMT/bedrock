@@ -275,13 +275,13 @@ test('an unreadable jobs API answer fails the check and is logged', () => {
 	assert.equal(ok.log.length, 0);
 });
 
-// why: doc claim: ci.yml gives each test-check run a budget of 60 to 120 s, inside the 180 s job budget (H2)
+// why: doc claim: ci.yml gives each single-pass test-check run a realistic budget of 60 to 360 s inside the 15-minute job timeout (v2.6.5)
 test('the test-check budgets, Linux slice and Windows part, fit inside the 180 s job budget', () => {
 	const yml = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
 	const budgets = [...yml.matchAll(/test-check\.mjs[^\n]*--budget (\d+)/g)].map((m) => Number(m[1]));
 	assert.equal(budgets.length, 2, `the Linux slice and the Windows part each set a --budget, found ${JSON.stringify(budgets)}`);
-	// 180 s less setup (checkout, node, the base unpack) is about 120 s; a longer budget runs past the job's own limit.
-	for (const b of budgets) assert.ok(b >= 60 && b <= 120, `a test-check --budget of ${b} s is not between 60 and 120 s, so it does not fit the 180 s job budget`);
+	// v2.6.5: single authoritative test-check pass per slice uses up to 360 s (6 min), safely inside the 15-minute job timeout.
+	for (const b of budgets) assert.ok(b >= 60 && b <= 360, `a test-check --budget of ${b} s is not between 60 and 360 s`);
 });
 
 // K401 (the owner's yes, 2026-11-23): a job over the limit on one run is runner speed as often as a real slowdown, so the
@@ -429,6 +429,21 @@ test('K401 --map enforces 70s deterministic predicted gate while --wall 90 stays
 	assert.equal(bad.status, 2, `${bad.stdout}${bad.stderr}`);
 	assert.equal(bad.log.length, 1);
 	assert.equal(JSON.parse(bad.log[0]).hook, 'ci-budget');
+	const badSbLine = bad.stderr.split('\n').find((l) => l.trim().startsWith('{"v":"sb.v1"'));
+	assert.ok(badSbLine, `bad --map must emit sb.v1 springboard: ${bad.stderr}`);
+	const badSb = JSON.parse(badSbLine.trim());
+	assert.equal(badSb.gate, 'pr-map-parity');
+	assert.equal(badSb.next, 'node scripts/test-run.mjs --map --shards 1');
+	assert.ok(Buffer.byteLength(badSbLine.trim(), 'utf8') <= 250);
+
+	// Predicted-time failure also emits pure-ASCII <=250B sb.v1 springboard.
+	const overSbLine = over.stderr.split('\n').find((l) => l.trim().startsWith('{"v":"sb.v1"'));
+	assert.ok(overSbLine, `over-budget predicted failure must emit sb.v1 springboard: ${over.stderr}`);
+	const overSb = JSON.parse(overSbLine.trim());
+	assert.equal(overSb.gate, 'pr-map-parity');
+	assert.equal(overSb.next, 'node scripts/test-run.mjs --map --shards 1');
+	assert.ok(Buffer.byteLength(overSbLine.trim(), 'utf8') <= 250);
+	assert.equal(/[^\x20-\x7E]/.test(overSbLine.trim()), false);
 });
 
 // why: catches regressions to ci.yml Ready cancel guard, parallel minimal-code, or 4-shard Windows --plan

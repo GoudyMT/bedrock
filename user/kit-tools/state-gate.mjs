@@ -136,11 +136,14 @@ export const CRITICAL_SCRIPTS = Object.freeze(new Set([
   'kit-agy-install.mjs',
   'ci-install-check.mjs',
   'ci-map-resolve.mjs',
+  'map-merge.mjs',
   'cross-os-codeql-check.mjs',
   'release-tag-verify.mjs',
   'release-verify.mjs',
   'safe-git.mjs',
+  'security-contract-verify.mjs',
   'spawn-check.mjs',
+  'test-check.mjs',
   'test-integrity.mjs',
   'test-run.mjs',
   'merge-on-green.mjs',
@@ -3368,6 +3371,112 @@ export function evaluateHookInput(input, env = process.env) {
   return verifySevenStageGate(repoDir, { env });
 }
 
+function isSecurityInvariantPath(rel) {
+  const norm = String(rel || '').replace(/\\/g, '/');
+  if (!norm) return false;
+  if (norm.startsWith('.github/workflows/')) return true;
+  if (norm.startsWith('.githooks/')) return true;
+  if (
+    norm === 'project/.claude/safe-spawn.cjs'
+    || norm === 'user/kit-hooks/safe-spawn.cjs'
+    || norm === 'user/kit-tools/safe-spawn.cjs'
+    || norm === 'user/kit-tools/audits/safe-spawn.cjs'
+  ) return true;
+  if (/^user\/kit-hooks\/[^/]+\.cjs$/.test(norm)) return true;
+  if (/^project\/\.claude\/[^/]+\.cjs$/.test(norm)) return true;
+  if (norm === 'user/kit-tools/audits' || norm.startsWith('user/kit-tools/audits/')) return true;
+  if (norm === 'user/kit-hooks/holds.json' || norm === 'user/kit-tools/agent-markers.json') return true;
+  if (
+    norm === 'scripts/security-contract-verify.mjs'
+    || norm === 'scripts/spawn-check.mjs'
+    || norm === 'project/.claude/secret-shapes.mjs'
+    || norm === 'scripts/test-check.mjs'
+  ) return true;
+  return false;
+}
+
+export function computeSecurityDiffHash(changedPaths, { baseRoot, headOverlay = null } = {}) {
+  const baseReader = createDiskReader(baseRoot);
+  const headReader = headOverlay ? createDiskReader(baseRoot, headOverlay) : baseReader;
+  const upstream = new Set([
+    ...baseReader.getUpstreamCriticalSet(),
+    ...headReader.getUpstreamCriticalSet(),
+  ]);
+  const uniqueChanged = [...new Set((changedPaths || []).map((p) => String(p || '').replace(/\\/g, '/')).filter(Boolean))].sort();
+  const touchedSecurityFiles = uniqueChanged.filter((rel) => (
+    isSecurityInvariantPath(rel)
+    || isCriticalManifestPath(rel)
+    || upstream.has(rel)
+  ));
+
+  const hashBlob = (reader, rel) => {
+    const res = reader.read(rel);
+    if (!res || (!res.exists && !res.fault)) return 'ABSENT';
+    if (res.fault) return `ERR:${res.reason || 'FAULT'}`;
+    return crypto.createHash('sha256').update(String(res.content ?? ''), 'utf8').digest('hex');
+  };
+
+  const hash = crypto.createHash('sha256');
+  for (const rel of touchedSecurityFiles) {
+    const baseSha = hashBlob(baseReader, rel);
+    const headSha = hashBlob(headReader, rel);
+    hash.update(`${rel}\0${baseSha}\0${headSha}\n`, 'utf8');
+  }
+  return {
+    securityDiffHash: hash.digest('hex'),
+    touchedSecurityFiles,
+  };
+}
+
+function readCiBundle(ciBundleDirArg) {
+  const ciBundleDir = path.resolve(ciBundleDirArg);
+  const changedFile = path.join(ciBundleDir, 'changed.txt');
+  if (!fs.existsSync(changedFile)) return { error: 'missing changed.txt' };
+  const changedPaths = fs.readFileSync(changedFile, 'utf8').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const headOverlay = Object.create(null);
+  const manifestPath = path.join(ciBundleDir, 'manifest.tsv');
+  if (fs.existsSync(manifestPath)) {
+    const lines = fs.readFileSync(manifestPath, 'utf8').split(/\r?\n/).filter(Boolean);
+    for (const line of lines) {
+      const [rel, status, blobName] = line.split('\t');
+      if (!rel) continue;
+      if (status === 'removed') {
+        headOverlay[rel] = { status: 'removed' };
+      } else if (status === 'symlink') {
+        headOverlay[rel] = { status: 'error', reason: 'CI_SYMLINK_120000' };
+      } else if (status === 'present' && blobName && /^[A-Za-z0-9._-]+$/.test(blobName)) {
+        const bp = path.join(ciBundleDir, 'blobs', blobName);
+        if (!fs.existsSync(bp)) {
+          headOverlay[rel] = { status: 'error' };
+        } else {
+          const rawB64 = fs.readFileSync(bp, 'utf8').trim();
+          const content = rawB64 ? Buffer.from(rawB64, 'base64').toString('utf8') : '';
+          headOverlay[rel] = { status: 'present', content };
+        }
+      } else {
+        headOverlay[rel] = { status: 'error' };
+      }
+    }
+  }
+  return { changedPaths, headOverlay };
+}
+
+function runCiSecurityHashCli(baseRootArg, ciBundleDirArg) {
+  if (!baseRootArg || !ciBundleDirArg) {
+    process.stderr.write('state-gate --ci-security-hash: missing baseRoot or ciBundleDir\n');
+    return 2;
+  }
+  const baseRoot = path.resolve(baseRootArg);
+  const bundle = readCiBundle(ciBundleDirArg);
+  if (bundle.error) {
+    process.stderr.write(`state-gate --ci-security-hash: ${bundle.error}\n`);
+    return 2;
+  }
+  const res = computeSecurityDiffHash(bundle.changedPaths, { baseRoot, headOverlay: bundle.headOverlay });
+  process.stdout.write(`${JSON.stringify(res)}\n`);
+  return 0;
+}
+
 function runCiClassifyCli(baseRootArg, ciBundleDirArg) {
   if (!baseRootArg || !ciBundleDirArg) {
     process.stderr.write('state-gate --ci-classify: missing baseRoot or ciBundleDir\n');
@@ -3418,6 +3527,11 @@ function runCiClassifyCli(baseRootArg, ciBundleDirArg) {
 }
 
 function main() {
+  const ciSecIdx = process.argv.indexOf('--ci-security-hash');
+  if (ciSecIdx >= 0) {
+    process.exit(runCiSecurityHashCli(process.argv[ciSecIdx + 1], process.argv[ciSecIdx + 2]));
+  }
+
   const ciIdx = process.argv.indexOf('--ci-classify');
   if (ciIdx >= 0) {
     process.exit(runCiClassifyCli(process.argv[ciIdx + 1], process.argv[ciIdx + 2]));

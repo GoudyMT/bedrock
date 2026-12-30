@@ -48,22 +48,26 @@ test('predicted 330 s gives 3 unit runners, 100 s gives 1, cap 6', () => {
 	assert.match(past.stderr, /\b661\b[^\n]*\bover\b/, `661 s: overage not named: ${past.stderr}`);
 });
 
-// why: catches 600 changed tests give 6 test-check slices, 0 give 1 (CI-A S2)
-test('600 changed tests give 6 test-check slices, 0 give 1', () => {
+// why: guards rule:ci-gate (300 changed tests give 12 test-check slices at 25/slice, cap 12, 0 give 1, v2.6.5 U2)
+test('300 changed tests give 12 test-check slices at 25 per slice, 0 give 1', () => {
 	const m = map([['tests/a.test.mjs::one', 1000]]);
-	const six = run(m.dir, m.file, ['--changed-tests', '600']);
-	assert.equal(six.status, 0, `600 changed: exit ${six.status}, stderr: ${six.stderr}`);
-	assert.ok(six.lines.includes('check={"slice":[0,1,2,3,4,5]}'), `600 changed: output ${JSON.stringify(six.lines)}`);
+	const twelve = '[0,1,2,3,4,5,6,7,8,9,10,11]';
+	const full = run(m.dir, m.file, ['--changed-tests', '300']);
+	assert.equal(full.status, 0, `300 changed: exit ${full.status}, stderr: ${full.stderr}`);
+	assert.ok(full.lines.includes(`check={"slice":${twelve}}`), `300 changed: output ${JSON.stringify(full.lines)}`);
 	const zero = run(m.dir, m.file, ['--changed-tests', '0']);
 	assert.equal(zero.status, 0, `0 changed: exit ${zero.status}, stderr: ${zero.stderr}`);
 	assert.ok(zero.lines.includes('check={"slice":[0]}'), `0 changed: output ${JSON.stringify(zero.lines)}`);
-	// 101 is the first count past one slice (ceil(1.01) = 2); 700 would be 7 slices and must be capped at 6.
-	const edge = run(m.dir, m.file, ['--changed-tests', '101']);
-	assert.equal(edge.status, 0, `101 changed: exit ${edge.status}, stderr: ${edge.stderr}`);
-	assert.ok(edge.lines.includes('check={"slice":[0,1]}'), `101 changed: output ${JSON.stringify(edge.lines)}`);
+	// 25 fits 1 slice; 26 is the first count past one slice (ceil(26/25) = 2); 700 caps at 12.
+	const exact = run(m.dir, m.file, ['--changed-tests', '25']);
+	assert.equal(exact.status, 0, `25 changed: exit ${exact.status}, stderr: ${exact.stderr}`);
+	assert.ok(exact.lines.includes('check={"slice":[0]}'), `25 changed: output ${JSON.stringify(exact.lines)}`);
+	const edge = run(m.dir, m.file, ['--changed-tests', '26']);
+	assert.equal(edge.status, 0, `26 changed: exit ${edge.status}, stderr: ${edge.stderr}`);
+	assert.ok(edge.lines.includes('check={"slice":[0,1]}'), `26 changed: output ${JSON.stringify(edge.lines)}`);
 	const capped = run(m.dir, m.file, ['--changed-tests', '700']);
 	assert.equal(capped.status, 0, `700 changed: exit ${capped.status}, stderr: ${capped.stderr}`);
-	assert.ok(capped.lines.includes('check={"slice":[0,1,2,3,4,5]}'), `700 changed: output ${JSON.stringify(capped.lines)}`);
+	assert.ok(capped.lines.includes(`check={"slice":${twelve}}`), `700 changed: output ${JSON.stringify(capped.lines)}`);
 });
 
 // why: catches 655 flips give 4 minimal-code slices, 3 give 1 (CI-A S3)
@@ -137,12 +141,12 @@ test('a test missing from the map counts the map median', () => {
 	assert.ok(mixed.lines.includes('predicted=115'), `mixed: output ${JSON.stringify(mixed.lines)}`);
 });
 
-// why: catches output is GitHub matrix JSON on GITHUB_OUTPUT lines (CI-A S6)
+// why: guards rule:ci-gate (output is GitHub matrix JSON on GITHUB_OUTPUT lines, CI-A S6)
 test('output is GitHub matrix JSON on GITHUB_OUTPUT lines', () => {
 	const m = map([['tests/a.test.mjs::one', 330000]]);
 	const out = path.join(m.dir, 'github-output.txt');
 	fs.writeFileSync(out, 'keep=1\n');
-	const r = spawnSync(process.execPath, [SCRIPT, '--map', m.file, '--github-output', out, '--changed-tests', '250', '--flips', '450'], { encoding: 'utf8' });
+	const r = spawnSync(process.execPath, [SCRIPT, '--map', m.file, '--github-output', out, '--changed-tests', '75', '--flips', '450'], { encoding: 'utf8' });
 	assert.equal(r.status, 0, `matrices: exit ${r.status}, stderr: ${r.stderr}`);
 	const lines = fs.readFileSync(out, 'utf8').split('\n').filter(Boolean);
 	const expected = ['keep=1', 'predicted=330', 'unit={"shard":[0,1,2]}', 'check={"slice":[0,1,2]}', 'mutation={"slice":[1,2,3]}'];
@@ -187,7 +191,7 @@ function repoOf(before, after) {
 }
 const plain = (n) => Array.from({ length: n }, (_, i) => `test('t${i}', () => {});`).join('\n') + '\n';
 
-// why: catches changed-test count read from test-check's own parse so loops count and unchanged tests do not (M10)
+// why: guards rule:ci-gate (changed-test count read from test-check parse so loops count and unchanged tests do not, M10)
 test('the changed-test count comes from the test parse of base against head, loops counted', () => {
 	const m = map([['tests/a.test.mjs::one', 1000]]);
 	// Runs the script in the repo with --base (the flag that asks for the count) and returns the status, stderr and lines.
@@ -196,9 +200,9 @@ test('the changed-test count comes from the test parse of base against head, loo
 		const r = spawnSync(process.execPath, [SCRIPT, '--map', m.file, '--base', repo.base, '--github-output', out], { cwd: repo.dir, encoding: 'utf8' });
 		return { status: r.status, stderr: r.stderr, lines: fs.existsSync(out) ? fs.readFileSync(out, 'utf8').split('\n').filter(Boolean) : [] };
 	};
-	// 100 new plain tests and a loop that makes more: 101 changed units is past one slice. A grep for test( at the margin
-	// finds 100 and misses the loop, so it would size one slice.
-	const looped = sized(repoOf(null, plain(100) + 'for (const x of [1, 2]) {\n\ttest(`loop ${x}`, () => {});\n}\n'), 'looped.txt');
+	// 25 new plain tests and a loop that makes more: 26 changed units is past one slice (25/slice). A grep for test( at the margin
+	// finds 25 and misses the loop, so it would size one slice.
+	const looped = sized(repoOf(null, plain(25) + 'for (const x of [1, 2]) {\n\ttest(`loop ${x}`, () => {});\n}\n'), 'looped.txt');
 	assert.equal(looped.status, 0, `looped: exit ${looped.status}, stderr: ${looped.stderr}`);
 	assert.ok(looped.lines.includes('check={"slice":[0,1]}'), `looped: output ${JSON.stringify(looped.lines)}`);
 	// 150 tests already on the base and one new: one changed unit. A grep counts every test in the changed file (151).
@@ -254,7 +258,7 @@ test('ci-size reads tests() from why-rule.cjs directly and ci.yml tars whole bas
 	fs.mkdirSync(path.join(iso, 'user', 'kit-hooks'), { recursive: true });
 	fs.copyFileSync(SCRIPT, path.join(iso, 'scripts', 'ci-size.mjs'));
 	fs.copyFileSync(path.resolve('user/kit-hooks/why-rule.cjs'), path.join(iso, 'user', 'kit-hooks', 'why-rule.cjs'));
-	const repo = repoOf(null, plain(101));
+	const repo = repoOf(null, plain(26));
 	const m = map([['tests/a.test.mjs::one', 1000]]);
 	const out = path.join(m.dir, 'iso-out.txt');
 	const r = spawnSync(process.execPath, [path.join(iso, 'scripts', 'ci-size.mjs'), '--map', m.file, '--base', repo.base, '--github-output', out], { cwd: repo.dir, encoding: 'utf8' });
@@ -270,7 +274,7 @@ test('ci-size reads tests() from why-rule.cjs directly and ci.yml tars whole bas
 // v2.6.4: auto-scale CI runner ceiling to 20 runners (80 shards) with an 80% early warning (>= 16/20 on stderr).
 // --max-runners lowers it for a run that wants fewer, never past twenty. The test-check cap stays 6.
 // renamed from: the unit cap is 10 runners: 1100 s gives 10, past it caps at 10 and names the overage; --max-runners only lowers it
-// why: catches the unit cap still at 10 runners (2200 s gives 10, not 20), missing 80% capacity warning, or --max-runners lifting it past 20
+// why: guards rule:ci-gate (unit cap is 20 runners with 80% early warning and --max-runners only lowers it)
 test('the unit cap is 20 runners with 80% early warning: 2200 s gives 20, >= 16 warns on stderr, past it caps at 20; --max-runners only lowers it', () => {
 	const rangeStr = (n) => `[${Array.from({ length: n }, (_, i) => i).join(',')}]`;
 	const twenty = rangeStr(20);
@@ -301,9 +305,9 @@ test('the unit cap is 20 runners with 80% early warning: 2200 s gives 20, >= 16 
 	assert.ok(past.lines.includes(`unit={"shard":${twenty}}`), `2201 s: output ${JSON.stringify(past.lines)}`);
 	assert.match(past.stderr, /\b2201\b[^\n]*\bover 20 runners\b/, `2201 s: overage not named: ${past.stderr}`);
 	assert.match(past.stderr, /::warning::ci-size: planned 20\/20 unit runners/, `2201 s: missing capacity warning: ${past.stderr}`);
-	// The test-check slices keep their own cap of 6 (one per 100 changed tests).
+	// The test-check slices keep their own cap of 12 (one per 25 changed tests).
 	const checks = run(over.dir, over.file, ['--changed-tests', '1000']);
-	assert.ok(checks.lines.includes('check={"slice":[0,1,2,3,4,5]}'), `1000 changed: output ${JSON.stringify(checks.lines)}`);
+	assert.ok(checks.lines.includes('check={"slice":[0,1,2,3,4,5,6,7,8,9,10,11]}'), `1000 changed: output ${JSON.stringify(checks.lines)}`);
 	// --max-runners 10 and 6 hold lower caps; a value past 20, zero or not a number is a usage error.
 	const ten = run(over.dir, over.file, ['--max-runners', '10']);
 	assert.equal(ten.status, 0, `--max-runners 10: exit ${ten.status}, stderr: ${ten.stderr}`);

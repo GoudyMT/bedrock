@@ -238,7 +238,8 @@
     "tests/tool-latency-audit.test.mjs",
     "tests/use-check.test.mjs",
     "tests/vendor-parity.test.mjs",
-    "tests/watch.test.mjs"
+    "tests/watch.test.mjs",
+    "tests/workflow-guard-v21.test.mjs"
    ],
    "workflows": []
   },
@@ -398,7 +399,8 @@
     "tests/pr-visuals-bespoke.test.mjs",
     "tests/release-check.test.mjs",
     "tests/release-visuals-gate.test.mjs",
-    "tests/visuals.test.mjs"
+    "tests/visuals.test.mjs",
+    "tests/workflow-guard-v21.test.mjs"
    ],
    "workflows": []
   },
@@ -691,6 +693,7 @@
     "tests/resume-packet.test.mjs",
     "tests/safe-read.test.mjs",
     "tests/script-helpers.test.mjs",
+    "tests/security-contract-verify.test.mjs",
     "tests/settings-hardening.test.mjs",
     "tests/skill-scan.test.mjs",
     "tests/slop-audit.test.mjs",
@@ -746,6 +749,7 @@
     "tests/ci-workflows.test.mjs",
     "tests/closeout.test.mjs",
     "tests/cloud-skips.test.mjs",
+    "tests/coherence-audit-perf.test.mjs",
     "tests/coherence-audit.test.mjs",
     "tests/cross-os-codeql-check.test.mjs",
     "tests/diff-residue.test.mjs",

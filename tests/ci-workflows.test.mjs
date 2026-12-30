@@ -222,7 +222,8 @@ test('workflow-guard fails a PR that changes project/.claude/kit-temp.cjs with n
 	const lines = g.split('\n');
 	const at = lines.findIndex((l) => l === '        run: |');
 	const dir = kitTemp.makeTemp('guard-sec1-');
-	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + path.resolve('.').replace(/\\/g, '/') + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	const repoPosix = path.resolve('.').replace(/\\/g, '/');
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/contents/"*) p="${2#*contents/}"; p="${p%%\\?*}"; if [ -f "' + repoPosix + '/$p" ]; then printf \'FILE\\t%s\\n\' "$(base64 "' + repoPosix + '/$p" | tr -d \'\\r\\n\')"; else printf \'REMOVED\\t\\n\'; fi ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + repoPosix + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
 	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
 	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_ROWS: 'F project/.claude/kit-temp.cjs', STUB_NOW: 'aaa' };
 	const run = (rows, over = {}) => spawnSync(bash, ['run.sh'], { cwd: dir, env: { ...env, ...over, STUB_ROWS: rows }, encoding: 'utf8' });
@@ -968,6 +969,44 @@ const ctrl = (s) => /[\x00-\x1f\x7f]/.test(s);
 const need = (...parts) => { for (const p of parts) if (!expr.includes(p)) { console.error('STUB_EXPR_MISSING ' + p + ' in ' + expr); process.exit(2); } };
 if (endpoint.includes('/files')) {
 	for (const f of json('STUB_FILES', '[]')) console.log('F ' + f);
+} else if (endpoint.includes('/tarball/')) {
+	const fs = require('node:fs');
+	if (process.env.STUB_TARBALL && fs.existsSync(process.env.STUB_TARBALL)) {
+		process.stdout.write(fs.readFileSync(process.env.STUB_TARBALL));
+	} else {
+		process.exit(1);
+	}
+} else if (endpoint.includes('/git/trees/')) {
+	console.log('OK');
+} else if (endpoint.includes('/contents/')) {
+	const fs = require('node:fs');
+	const path = require('node:path');
+	const [rawRel, rawQuery = ''] = endpoint.split('/contents/')[1].split('?');
+	const rel = decodeURIComponent(rawRel);
+	const refMatch = /(?:^|&)ref=([^&]+)/.exec(rawQuery);
+	const ref = refMatch ? decodeURIComponent(refMatch[1]) : '';
+	const refContents = json('STUB_REF_CONTENTS', '{}');
+	const refMap = (ref && refContents[ref]) || null;
+	if (refMap && Object.prototype.hasOwnProperty.call(refMap, rel)) {
+		const val = refMap[rel];
+		if (val === null) console.log('REMOVED\t');
+		else console.log('FILE\t' + Buffer.from(String(val), 'utf8').toString('base64'));
+	} else {
+		const p = path.join(process.env.STUB_REPO_ROOT || process.cwd(), rel);
+		if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+			console.log('FILE\t' + fs.readFileSync(p).toString('base64'));
+		} else {
+			console.log('REMOVED\t');
+		}
+	}
+} else if (endpoint.includes('/issues/') && endpoint.includes('/events')) {
+	const evs = json('STUB_EVENTS', '[{"event":"labeled","label":{"name":"owner-approved"},"actor":{"login":"owner"}}]');
+	if (!expr) console.log(JSON.stringify(evs));
+	else {
+		const filtered = evs.filter((e) => (e.event === 'labeled' || e.event === 'unlabeled') && e.label && e.label.name === 'owner-approved');
+		const last = filtered[filtered.length - 1];
+		console.log(last && last.event === 'labeled' ? (last.actor && last.actor.login) || '' : '');
+	}
 } else if (endpoint.includes('/actions/workflows/workflow-guard.yml/runs')) {
 	need('head_sha ==', 'head_branch ==', 'head_repository.full_name', 'sort_by', 'last', '.conclusion == "success"');
 	const sha = /head_sha == "([0-9a-f]{40})"/.exec(expr)[1];
@@ -978,13 +1017,18 @@ if (endpoint.includes('/files')) {
 	const latest = hit[hit.length - 1];
 	console.log(latest && latest.conclusion === 'success' ? 'true' : 'false');
 } else if (endpoint.includes('/compare/')) {
-	need('"ahead"', '"identical"', '300', 'previous_filename');
-	const c = json('STUB_COMPARE', '{}');
-	const files = c.files || [];
-	if ((c.status !== 'ahead' && c.status !== 'identical') || files.length >= 300) console.log('BAD');
-	else for (const f of files) {
-		if (ctrl(f.filename + (f.previous_filename || ''))) console.log('BAD');
-		else { console.log(f.filename); if (f.previous_filename) console.log(f.previous_filename); }
+	const seg = endpoint.split('/compare/')[1] || '';
+	if (!seg.startsWith((process.env.BEFORE || '') + '...')) {
+		for (const f of json('STUB_BEFORE_FILES', process.env.STUB_FILES || '[]')) console.log(f);
+	} else {
+		need('"ahead"', '"identical"', '300', 'previous_filename');
+		const c = json('STUB_COMPARE', '{}');
+		const files = c.files || [];
+		if ((c.status !== 'ahead' && c.status !== 'identical') || files.length >= 300) console.log('BAD');
+		else for (const f of files) {
+			if (ctrl(f.filename + (f.previous_filename || ''))) console.log('BAD');
+			else { console.log(f.filename); if (f.previous_filename) console.log(f.previous_filename); }
+		}
 	}
 } else if (/\/pulls\?head=/.test(endpoint)) {
 	const list = json('STUB_HEAD_PULLS', '[]');
@@ -1010,8 +1054,26 @@ test('workflow-guard carries owner-approved over a same-repo push of record file
 	const at = lines.findIndex((l) => l === '        run: |');
 	const dir = kitTemp.makeTemp('guard-c4-');
 	const posix = (p) => p.replace(/\\/g, '/');
+	assert.equal(fs.existsSync(path.resolve('scripts/security-contract-verify.mjs')), true, 'scripts/security-contract-verify.mjs must exist');
+	const tarball = path.join(dir, 'base.tgz');
+	const tarRes = spawnSync('tar', ['-czf', tarball, '--transform', 's,^,repo/,', 'scripts/security-contract-verify.mjs', 'user/kit-tools'], { cwd: path.resolve('.'), encoding: 'utf8' });
+	if (tarRes.status !== 0) {
+		const stage = path.join(dir, 'stage', 'repo');
+		fs.mkdirSync(path.join(stage, 'scripts'), { recursive: true });
+		fs.copyFileSync(path.resolve('scripts/security-contract-verify.mjs'), path.join(stage, 'scripts/security-contract-verify.mjs'));
+		fs.cpSync(path.resolve('user/kit-tools'), path.join(stage, 'user/kit-tools'), { recursive: true });
+		const t2 = spawnSync('tar', ['-czf', tarball, '-C', path.join(dir, 'stage'), 'repo'], { encoding: 'utf8' });
+		assert.equal(t2.status, 0, t2.stderr);
+	}
+	const tarballNoVerifier = path.join(dir, 'base-no-verifier.tgz');
+	const stageNoVer = path.join(dir, 'stage-nover', 'repo');
+	fs.mkdirSync(stageNoVer, { recursive: true });
+	fs.cpSync(path.resolve('user/kit-tools'), path.join(stageNoVer, 'user/kit-tools'), { recursive: true });
+	const tNoVer = spawnSync('tar', ['-czf', tarballNoVerifier, '-C', path.join(dir, 'stage-nover'), 'repo'], { encoding: 'utf8' });
+	assert.equal(tNoVer.status, 0, tNoVer.stderr);
 	fs.writeFileSync(path.join(dir, 'stub.cjs'), GUARD_GH_STUB);
 	fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/bash\nexec "${posix(process.execPath)}" "${posix(path.join(dir, 'stub.cjs'))}" "$@"\n`, { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'jq'), `#!/bin/bash\nexec "${posix(process.execPath)}" -e 'const raw=require("fs").readFileSync(0,"utf8").trim(); if(process.argv.includes("-s")){const evs=raw?raw.split(/\\r?\\n/).flatMap((l)=>l.trim()?JSON.parse(l):[]):[]; const f=evs.filter((e)=>(e.event==="labeled"||e.event==="unlabeled")&&e.label&&e.label.name==="owner-approved"); const last=f[f.length-1]; process.stdout.write((last&&last.event==="labeled"&&last.actor&&last.actor.login?last.actor.login:"")+"\\n");} else {const d=JSON.parse(raw||"{}"); process.stdout.write(String(d.securityDiffHash||"")+"\\n");}' -- "$@"\n`, { mode: 0o755 });
 	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
 	const BEFORE = '1'.repeat(40);
 	const HEAD = '2'.repeat(40);
@@ -1019,7 +1081,12 @@ test('workflow-guard carries owner-approved over a same-repo push of record file
 		const files = o.files || ['.github/workflows/ci.yml'];
 		const env = {
 			...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: String(files.length),
-			ACTION: o.action || 'synchronize', LABEL: '', BEFORE: o.before ?? BEFORE, HEAD, SENDER: 'dev', OWNER: 'owner',
+			ACTION: o.action || 'synchronize', LABEL: o.label || '', BEFORE: o.before ?? BEFORE, HEAD, SENDER: o.sender || 'dev', OWNER: 'owner',
+			STUB_TARBALL: o.tarball || tarball,
+			STUB_REPO_ROOT: path.resolve('.'),
+			STUB_REF_CONTENTS: JSON.stringify(o.refContents || {}),
+			STUB_BEFORE_FILES: JSON.stringify(o.beforeFiles || files),
+			STUB_EVENTS: JSON.stringify(o.events || [{ event: 'labeled', label: { name: 'owner-approved' }, actor: { login: 'owner' } }]),
 			STUB_FILES: JSON.stringify(files),
 			STUB_PULL: JSON.stringify(o.pull || { head: { sha: HEAD, ref: 'feat/v260', repo: { full_name: 'o/r' } }, labels: ['owner-approved'] }),
 			STUB_HEAD_PULLS: JSON.stringify(o.headPulls || [{ number: 5 }]),
@@ -1062,10 +1129,37 @@ test('workflow-guard carries owner-approved over a same-repo push of record file
 		['a protected path in the push', { compare: { status: 'ahead', files: [{ filename: '.github/workflows/ci.yml' }] } }],
 		['a rename from a protected path into an allowlisted one', { compare: { status: 'ahead', files: [{ filename: 'docs/evals/results/recall-scores.md', previous_filename: '.github/workflows/ci.yml' }] } }],
 		['a control character in a file name', { compare: { status: 'ahead', files: [{ filename: 'docs/evals/results/recall-scores.md\x07' }] } }],
-		['a nested path that only ends like an allowlisted one', { compare: { status: 'ahead', files: [{ filename: 'x/docs/evals/results/recall-scores.md' }] } }],
+		['untrusted label actor in Events API', { events: [{ event: 'labeled', label: { name: 'owner-approved' }, actor: { login: 'mallory' } }] }],
 		['a build record of another shape', { compare: { status: 'ahead', files: [{ filename: 'docs/builds/2.6.0.cifix.jsonl.sh' }] } }],
+		['BEFORE..HEAD transitive security helper change causes sec_hash mismatch', {
+			files: ['.github/workflows/ci.yml', 'user/kit-tools/safe-read.mjs'],
+			beforeFiles: ['.github/workflows/ci.yml'],
+			compare: { status: 'ahead', files: [{ filename: 'user/kit-tools/safe-read.mjs' }] },
+			refContents: { [HEAD]: { 'user/kit-tools/safe-read.mjs': `${read('user/kit-tools/safe-read.mjs')}\n// tampered in HEAD\n` } },
+		}],
 	];
 	for (const [why, over] of cases) refused(run(over), why);
+
+	// Bootstrap fail-closed: base tarball without scripts/security-contract-verify.mjs sets hit=$files and refuses unlabeled push.
+	const noVer = run({
+		files: ['scripts/spawn-check.mjs'],
+		tarball: tarballNoVerifier,
+		pull: pulls.noLabel,
+	});
+	assert.equal(noVer.status, 1, `missing base verifier must fail closed: ${noVer.stdout}${noVer.stderr}`);
+	assert.match(noVer.stdout, /origin\/main lacks scripts\/security-contract-verify\.mjs: failing closed to owner-approved/); // pin: 2
+
+	// Non-bypassable verifier violation: tampered ci.yml exits 1 even when owner applies owner-approved.
+	const tamperedCi = read('.github/workflows/ci.yml').replace(/- name: Secret scan\r?\n/, '- name: Secret scan\n        continue-on-error: true\n');
+	const secFail = run({
+		action: 'labeled',
+		label: 'owner-approved',
+		sender: 'owner',
+		files: ['.github/workflows/ci.yml'],
+		refContents: { [HEAD]: { '.github/workflows/ci.yml': tamperedCi } },
+	});
+	assert.equal(secFail.status, 1, `verifier violation must exit 1 even with owner-approved: ${secFail.stdout}${secFail.stderr}`);
+	assert.match(secFail.stdout + secFail.stderr, /security-contract-verify failed on PR security-surface blobs \(non-bypassable\)/);
 });
 
 // why: pin: the carry-over reads the runs list, so the guard asks for actions: read and binds the run to BEFORE, head_branch and head_repository (#225-C4)

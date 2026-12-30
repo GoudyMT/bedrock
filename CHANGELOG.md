@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.6.5 - CI and Gate Reset (2026-12-29)
+
+Aligns PR timing maps to main, fails closed on test-check timeouts, adds zero-execution security contract verification, decouples hotfixes with bounded reruns, and automates retest visibility.
+
+### Added
+- Adds 3-lane PR classification, unchanged-VERSION hotfix decoupling, bounded targeted CI reruns (attempts 1..3), 1-shard fastpath for 1-2 explicit test files, dynamic kit-tools fixture copy, and large map-part perf pinning.
+
+### Changed
+- Aligns PR map overlay merge and 180s predicted budget enforcement with main, fails closed on strict test-check A2 timeouts with sb.v1, and sizes check slices at 25 tests up to 12 slices.
+
+### Security
+- Adds zero-execution pattern/YAML security-contract-verify.mjs, state-gate security diff hashing and CRITICAL_SCRIPTS pins, workflow-guard 4-condition carry-over, single-pass pr-body audits, and CI step-summary K367 retest visibility.
+
 ## 2.6.4 - Board and Memory Plane (2026-12-29)
 
 Adds live SSE and HTTP dashboard streaming, hub-bus cursors, five-adapter memory parity with AGY prompt stripping, a fail-closed read-only memory feed, a T3 surface probe, and faster coherence audits.

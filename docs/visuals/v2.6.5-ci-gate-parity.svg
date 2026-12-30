@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="Bedrock v2.6.5 Equal Checks and Faster Test Groups">
+  <rect width="960" height="540" fill="#f5f3ee"/>
+  <rect x="24" y="20" width="912" height="500" rx="16" fill="#ffffff" stroke="#d4ccc0" stroke-width="1.5"/>
+
+  <!-- TOP BANNER -->
+  <rect x="24" y="20" width="912" height="82" rx="16" fill="#18364d"/>
+  <rect x="24" y="76" width="912" height="26" fill="#18364d"/>
+  <text x="52" y="56" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Equal Checks and Faster Test Groups</text>
+  <text x="52" y="80" fill="#c9d9e8" font-family="Segoe UI, Arial, sans-serif" font-size="13">Bedrock v2.6.5 runs the same speed checks on proposed changes as the main branch and blocks silent timeouts.</text>
+
+  <!-- 4-COLUMN COMPARISON GRID -->
+  <rect x="48" y="122" width="204" height="224" rx="10" fill="#f8fafc" stroke="#c7d5e4" stroke-width="1.2"/>
+  <rect x="48" y="122" width="204" height="36" rx="10" fill="#e6eff8"/>
+  <text x="150" y="145" text-anchor="middle" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Speed Records</text>
+  <text x="64" y="182" fill="#8f341b" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Before:</text>
+  <text x="64" y="200" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Warning-only on changes</text>
+  <line x1="64" y1="218" x2="236" y2="218" stroke="#dce4ee" stroke-width="1"/>
+  <text x="64" y="240" fill="#1b6b50" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Now in v2.6.5:</text>
+  <text x="64" y="258" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">Combines new timings with</text>
+  <text x="64" y="274" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">saved records and blocks</text>
+  <text x="64" y="290" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">any unmeasured test edit.</text>
+
+  <rect x="268" y="122" width="204" height="224" rx="10" fill="#f8fafc" stroke="#c7d5e4" stroke-width="1.2"/>
+  <rect x="268" y="122" width="204" height="36" rx="10" fill="#e6eff8"/>
+  <text x="370" y="145" text-anchor="middle" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Strict Timeouts</text>
+  <text x="284" y="182" fill="#8f341b" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Before:</text>
+  <text x="284" y="200" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Skipped silently on timeout</text>
+  <line x1="284" y1="218" x2="456" y2="218" stroke="#dce4ee" stroke-width="1"/>
+  <text x="284" y="240" fill="#1b6b50" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Now in v2.6.5:</text>
+  <text x="284" y="258" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">Stops the build on timeout</text>
+  <text x="284" y="274" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">and lists every test left</text>
+  <text x="284" y="290" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">unmeasured before approval.</text>
+
+  <rect x="488" y="122" width="204" height="224" rx="10" fill="#f8fafc" stroke="#c7d5e4" stroke-width="1.2"/>
+  <rect x="488" y="122" width="204" height="36" rx="10" fill="#e6eff8"/>
+  <text x="590" y="145" text-anchor="middle" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Small Fixes</text>
+  <text x="504" y="182" fill="#8f341b" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Before:</text>
+  <text x="504" y="200" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Forced version updates</text>
+  <line x1="504" y1="218" x2="676" y2="218" stroke="#dce4ee" stroke-width="1"/>
+  <text x="504" y="240" fill="#1b6b50" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Now in v2.6.5:</text>
+  <text x="504" y="258" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">Changes leaving version</text>
+  <text x="504" y="274" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">untouched skip version</text>
+  <text x="504" y="290" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">checks; 2 targeted reruns</text>
+  <text x="504" y="306" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">(attempts 2-3; 4+ blocked).</text>
+
+  <rect x="708" y="122" width="204" height="224" rx="10" fill="#f8fafc" stroke="#c7d5e4" stroke-width="1.2"/>
+  <rect x="708" y="122" width="204" height="36" rx="10" fill="#e6eff8"/>
+  <text x="810" y="145" text-anchor="middle" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Small Local Runs</text>
+  <text x="724" y="182" fill="#8f341b" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Before:</text>
+  <text x="724" y="200" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">4 groups for 1 test file</text>
+  <line x1="724" y1="218" x2="896" y2="218" stroke="#dce4ee" stroke-width="1"/>
+  <text x="724" y="240" fill="#1b6b50" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Now in v2.6.5:</text>
+  <text x="724" y="258" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">Runs 1-2 named test files</text>
+  <text x="724" y="274" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">in 1 group while keeping</text>
+  <text x="724" y="290" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">full-suite splitting intact.</text>
+
+  <!-- MEASURED METRICS BAR PANEL -->
+  <rect x="48" y="366" width="864" height="134" rx="12" fill="#eef6f2" stroke="#9ecbb9" stroke-width="1.2"/>
+  <text x="70" y="394" fill="#1b6b50" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Measured Test Grouping Improvements</text>
+
+  <text x="70" y="424" fill="#2f3942" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Parallel test groups</text>
+  <rect x="250" y="411" width="180" height="16" rx="4" fill="#d9c6bc"/>
+  <text x="438" y="423" fill="#6b4436" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">6 before</text>
+  <rect x="520" y="411" width="320" height="16" rx="4" fill="#1b6b50"/>
+  <text x="848" y="423" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">12 now</text>
+
+  <text x="70" y="456" fill="#2f3942" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Tests per group</text>
+  <rect x="250" y="443" width="320" height="16" rx="4" fill="#d9c6bc"/>
+  <text x="578" y="455" fill="#6b4436" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">100 before</text>
+  <rect x="670" y="443" width="80" height="16" rx="4" fill="#1e4976"/>
+  <text x="758" y="455" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">25 now (4x smaller)</text>
+
+  <text x="70" y="486" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="11.8">Verified across 4,859 automated tests (11 new tests across 4 new test files) with zero new outside packages.</text>
+</svg>
