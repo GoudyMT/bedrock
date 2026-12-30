@@ -737,7 +737,7 @@ jobs:
           [ -n "$lane_val" ] || lane_val="large"
           echo "lane=$lane_val" >> "$GITHUB_OUTPUT"
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            printf '### PR Lane (informational)\n- lane: `%s`%s\n' "$lane_val" "${why:+ ($why)}" >> "$GITHUB_STEP_SUMMARY"
+            printf '### PR Lane (informational)\n- lane: %s%s\n' "$lane_val" "${why:+ ($why)}" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Coverage map for the sizing
