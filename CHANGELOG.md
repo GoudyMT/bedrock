@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.6.6 - Board Streams and Drift (2026-12-30)
+
+Adds single-pass board stream readers, gap telemetry with safe local visuals, drift recurrence grouping, weak-areas audit, and a 1..6 slot hardware governor.
+
+### Added
+- Adds live-snapshot.mjs single-pass reader, stream-readers.mjs seven board streams, gap-telemetry.mjs seven gap views, and board.mjs SSE wiring.
+- Adds drift-detail.mjs recurrence grouping across ledgers and worktrees, and scripts/weak-areas-audit.mjs unified read-only auditor.
+
+### Security
+- Adds GET /api/visuals/<path> scoped SVG route with sanitization and passkey URL rails, plus hw-concurrency.mjs 1..6 slot governor.
+
 ## 2.6.5 - CI and Gate Reset (2026-12-29)
 
 Aligns PR timing maps to main, fails closed on test-check timeouts, adds zero-execution security contract verification, decouples hotfixes with bounded reruns, and automates retest visibility.

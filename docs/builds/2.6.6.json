@@ -1,0 +1,472 @@
+{
+  "version": "2.6.6",
+  "date": "2026-12-30",
+  "level": "patch",
+  "buildTitle": "Board Streams and Drift",
+  "brand": "Bedrock",
+  "area": "Single-pass live log snapshots, seven core board stream readers, gap telemetry and safe local SVG route, deterministic drift recurrence detail, unified weak-areas audit CLI, and bounded 1..6 slot hardware concurrency governor",
+  "title": "feat: v2.6.6 board streams, drift, and safety rails",
+  "headline": "Adds single-pass board stream readers, gap telemetry with safe local visuals, drift recurrence grouping, weak-areas audit, and a 1..6 slot hardware governor.",
+  "alignment": "Delivers all 7 V265-LEDGERS-DRIFT units across the exact 15 brief files from c357e6cb with zero recall cost, zero new dependencies, 0 CRITICAL slop, and 21/21 sweep highs fixed.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "single-pass-streams-and-gap-telemetry",
+    "drift-detail-and-weak-areas-audit",
+    "safe-visuals-route-and-hardware-concurrency"
+  ],
+  "noMetricItems": [],
+  "card": {
+    "brief": "Bedrock v2.6.6 reads shared logs once per update so all nine live board views stay in sync and label gaps plainly. It also adds safe local charts, repeat-issue grouping across worktrees, unified audits, and worker pacing.",
+    "areas": [
+      {
+        "title": "One-Pass Live Streams and Honest Gap Telemetry",
+        "what": "Reads shared live logs and ledgers once per update to feed seven status streams and gap telemetry, pushing only changed views to board tabs.",
+        "why": "Repeated log scans wasted disk work, risked mismatched counts across board tabs, and could broadcast unchanged frames.",
+        "before": "The board exposed only summary and memory feeds, with no shared live snapshot, core stream readers, or gap-telemetry panel.",
+        "after": "All nine board views share one read-only snapshot per poll with matching counts, honest gap markers, deterministic dedupe, and per-client initial sends.",
+        "impact": "Gives one consistent live view of every build stage without duplicate disk reads or fabricated zeros.",
+        "itemIds": [
+          "single-pass-streams-and-gap-telemetry"
+        ]
+      },
+      {
+        "title": "Repeat Issue Tracking and Unified Weak-Area Audit",
+        "what": "Groups recurring findings and asks across releases and worktrees without remote lookups, and combines hygiene, coherence, and speed checks into one CLI.",
+        "why": "Repeated problems and slowdowns were scattered across scripts, and raw logged paths could trigger unwanted network lookups.",
+        "before": "Drift ledgers lacked grouped cross-worktree recurrence, and weak-area checks ran separate scripts with no unified brief.",
+        "after": "Drift detail groups active findings in O(N log N) time using pure-text path normalization, and weak-areas-audit merges locked repo auditors into short ASCII briefs.",
+        "impact": "Surfaces repeat issues and weak spots in one read-only pass while blocking remote path leaks and override flags.",
+        "itemIds": [
+          "drift-detail-and-weak-areas-audit"
+        ]
+      },
+      {
+        "title": "Safe Local Charts and Hardware Worker Pacing",
+        "what": "Serves verified current-release SVG diagrams from the local board under a strict sandbox, and caps read-only worker slots at 1..6 from live PC load.",
+        "why": "Local charts must never run embedded scripts or read other releases, and parallel read-only work needs a load-aware ceiling.",
+        "before": "The board had no sanitized local chart route, and read-only helper concurrency had no hardware-aware cap or kill switch.",
+        "after": "Local charts enforce scope, encoding, BOM, and active-tag blocking under sandbox headers; the hardware governor caps read-only slots at 1..6 under 200 ms.",
+        "impact": "Renders plain-English release charts safely and gives read-only workers a fast, fail-closed hardware ceiling.",
+        "itemIds": [
+          "safe-visuals-route-and-hardware-concurrency"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Live board data views served from one snapshot pass",
+        "before": 2,
+        "after": 9,
+        "unit": "streams",
+        "basis": "measured",
+        "source": "tests/board-v265-streams.test.mjs",
+        "itemIds": [
+          "single-pass-streams-and-gap-telemetry"
+        ]
+      },
+      {
+        "name": "Disk reads per shared live log per board snapshot",
+        "before": 2,
+        "after": 1,
+        "unit": "reads",
+        "basis": "measured",
+        "source": "tests/board-v265-streams.test.mjs",
+        "itemIds": [
+          "single-pass-streams-and-gap-telemetry"
+        ]
+      },
+      {
+        "name": "Bounded read-only hardware concurrency slots supported",
+        "before": 1,
+        "after": 6,
+        "unit": "slots",
+        "basis": "measured",
+        "source": "tests/hw-concurrency.test.mjs",
+        "itemIds": [
+          "safe-visuals-route-and-hardware-concurrency"
+        ]
+      }
+    ],
+    "supportingMetrics": [
+      {
+        "name": "New and hardened automated tests across all seven units",
+        "before": 0,
+        "after": 126,
+        "unit": "tests",
+        "basis": "measured",
+        "source": "tests/board-v265-streams.test.mjs",
+        "itemIds": [
+          "single-pass-streams-and-gap-telemetry",
+          "drift-detail-and-weak-areas-audit",
+          "safe-visuals-route-and-hardware-concurrency"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: One-Pass Live Board Data and Honest Gaps across all nine live board views",
+        "src": "https://github.com/GoudyMT/bedrock/raw/064203e00c9b07927e70cdd2bc44f3c170abac6a/docs/visuals/v2.6.6/v2.6.6-single-pass-streams-overview.svg",
+        "look": "How Bedrock reads every local status log and ledger once per update so all nine live board views stay in sync and label missing files honestly."
+      },
+      {
+        "alt": "Chart: Safe Charts, Repeat Issue Tracking, and Hardware Pacing safety rails",
+        "src": "https://github.com/GoudyMT/bedrock/raw/064203e00c9b07927e70cdd2bc44f3c170abac6a/docs/visuals/v2.6.6/v2.6.6-drift-and-safety-rails.svg",
+        "look": "How v2.6.6 blocks unsafe local chart content, groups repeat issues without network lookups, locks weak-area scans, and caps parallel read-only work to live machine capacity."
+      }
+    ]
+  },
+  "decisions": [
+    {
+      "decision": "Share one read-only snapshot, guard log, and ledger read across all nine streams",
+      "why": "Guarantees matching counts across readers and telemetry while halving poll I/O and preventing tail drift."
+    },
+    {
+      "decision": "Use pure-text logged path normalization with worktree discovery and zero row fs calls",
+      "why": "Blocks UNC/SMB host lookups from untrusted log rows while resolving sibling worktree paths accurately."
+    },
+    {
+      "decision": "Fail closed on unset scopes, invalid owner-act URLs, truncated logs, and active locks",
+      "why": "Blocks cross-PR charts, avoids silent localhost fallback, and holds workers back on active locks."
+    }
+  ],
+  "verification": [
+    "All 7 units pass (126 new/hardened + 35 board/board-sse); sweep 43da5ecffd3b3cda fixed 21/21 highs (0 critical); slop-audit 0 CRITICAL.",
+    "retest: 9c61ac2, retest: 48f1457, retest: 34586ea, retest: 191c8f8, retest: 4cedad6",
+    "retest: bc3fd1d, retest: f7a80a3, retest: cdbcf17, retest: fcf138f"
+  ],
+  "items": [
+    {
+      "id": "single-pass-streams-and-gap-telemetry",
+      "kind": "added",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds live-snapshot.mjs single-pass reader, stream-readers.mjs seven board streams, gap-telemetry.mjs seven gap views, and board.mjs SSE wiring.",
+      "evidence": "user/kit-tools/live-snapshot.mjs, user/kit-tools/stream-readers.mjs, user/kit-tools/gap-telemetry.mjs, user/kit-tools/board.mjs, tests/live-snapshot.test.mjs, tests/stream-readers.test.mjs, tests/gap-telemetry.test.mjs, tests/board-v265-streams.test.mjs",
+      "where": "Live log snapshot, seven core stream readers, gap-telemetry aggregator, and board SSE server",
+      "before": "Board exposed only summary and memory streams with no shared live snapshot or gap telemetry",
+      "after": "One bounded read-only snapshot feeds all nine streams with provenance, dedupe, per-client SSE sends, and honest gaps",
+      "tests": [
+        "tests/live-snapshot.test.mjs::readLiveSnapshot reads all 7 live logs once with single-pass parity, lineSha16s, and resolveLiveSnapshot reuse",
+        "tests/stream-readers.test.mjs::reuses an injected live-snapshot with zero extra disk reads and single-pass parity across all streams",
+        "tests/gap-telemetry.test.mjs::buildGapTelemetry consumes injected live-snapshot with single-pass parity and zero re-reads of shared logs",
+        "tests/board-v265-streams.test.mjs::SSE /api/stream?streams=... publishes all 9 v2.6.6 streams with schemaVersion 1 and strict stream filtering"
+      ]
+    },
+    {
+      "id": "drift-detail-and-weak-areas-audit",
+      "kind": "added",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds drift-detail.mjs recurrence grouping across ledgers and worktrees, and scripts/weak-areas-audit.mjs unified read-only auditor.",
+      "evidence": "user/kit-tools/drift-detail.mjs, scripts/weak-areas-audit.mjs, tests/board-drift-detail.test.mjs, tests/weak-areas-audit.test.mjs",
+      "where": "Drift recurrence detail reader and unified weak-areas audit CLI",
+      "before": "No grouped cross-worktree drift recurrence view and no unified read-only weak-areas auditor",
+      "after": "Pure-text path rules block UNC lookups across worktrees, ledgers fail closed at 512 KiB, and weak-areas-audit pins sub-auditors to repo",
+      "tests": [
+        "tests/board-drift-detail.test.mjs::U2 empty ledgers and absent logs return clean zeroed driftDetail with frozen descriptor and zero exploring states",
+        "tests/weak-areas-audit.test.mjs::unifies slop, exit-1 coherence JSON, latency, and 30% corrupt fleet log into <=480B ASCII briefs"
+      ]
+    },
+    {
+      "id": "safe-visuals-route-and-hardware-concurrency",
+      "kind": "security",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds GET /api/visuals/<path> scoped SVG route with sanitization and passkey URL rails, plus hw-concurrency.mjs 1..6 slot governor.",
+      "evidence": "user/kit-tools/board.mjs, user/kit-tools/gap-telemetry.mjs, user/kit-tools/hw-concurrency.mjs, tests/board-visuals-route.test.mjs, tests/hw-concurrency.test.mjs",
+      "where": "Board visuals route, SVG sanitizer, passkey URL validator, and hardware concurrency governor",
+      "before": "Board lacked a sandboxed local SVG route and read-only worker hardware concurrency governor",
+      "after": "Visuals route enforces scope, sandbox CSP, Allow: GET, and active-SVG blocking; hw-concurrency caps RO slots at 1..6 fail-closed",
+      "tests": [
+        "tests/board-visuals-route.test.mjs::GET /api/visuals/<path> serves current-PR SVG with sandbox CSP and blocks cross-PR, root, and unset scopes",
+        "tests/hw-concurrency.test.mjs::hardware caps throttle correctly for idle, CPU, RAM, threads, GPU, and unknown GPU"
+      ]
+    }
+  ],
+  "upgrading": "Run install user from the v2.6.6 tag first, then install project in each repo to pick up the new read-only board streams, visuals route, drift detail, weak-areas audit, and hardware governor.",
+  "limits": "All 7 units ship read-only across the 15 brief files with no writes, network calls, or recall cost; host boot wiring for hw-concurrency shadow telemetry is deferred to a follow-up.",
+  "tests": {
+    "before": 4859,
+    "after": 4985,
+    "flips": "Added 126 tests across 8 suites (live-snapshot, stream-readers, gap-telemetry, drift-detail, visuals route, board streams, weak-areas, hw-concurrency)"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.6.6 adds one-pass board streams, safe local charts, repeat issue tracking, and worker pacing.",
+    "items": [
+      "Reads shared logs once per update so all nine live board views stay in sync with honest gap labels.",
+      "Adds safe local chart serving, worktree repeat-issue grouping, unified weak-area scans, and 1..6 slot worker pacing."
+    ],
+    "supportingItems": [
+      "Fixes all 21 high-priority findings from an 18-role pre-release sweep with regression tests.",
+      "Ships strictly read-only with zero writes, zero remote lookups, and zero new packages."
+    ],
+    "safety": "Pure-text path rules, sandboxed local charts, locked auditors, and fail-closed kill switches.",
+    "visualCaption": "Two plain-English diagrams of one-pass board streams and safety rails."
+  },
+  "sweep": {
+    "tier": "Feature (critical)",
+    "commit": "32c26bb15592e2604a7d09f5b57d318bc5ac90ce",
+    "deltaReview": {
+      "from": "32c26bb15592e2604a7d09f5b57d318bc5ac90ce",
+      "to": "fcf138f784223d0bb366ba384f9e0544e03bbcc0",
+      "reviewers": 1,
+      "outcome": "pass"
+    },
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Pure ASCII across 15 files and 2 visuals; UNC realpath removed (3bf670d9); canary unopened (f78f04f3); positive scrub controls proven."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new packages; Node built-ins only; import allowlists verified; rollbackLatchPath null."
+      },
+      {
+        "name": "Legal",
+        "result": "Apache-2.0 preserved; pure ASCII across modified files and visuals; clean human authorship."
+      },
+      {
+        "name": "Code security",
+        "result": "Closed SVG namespace/BOM/SMIL (8d75d2f2), unset scope/URL fails (077f5520), CLI override removal (8a77b44c), kill switch (2335bba8), provenance (4fb29ff1)."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "126/126 new/hardened plus 35/35 board tests; single-pass reads (077f5520); test-integrity exit 0; slop-audit 0 CRITICAL."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 21,
+      "medium": 0,
+      "low": 0
+    },
+    "deferred": [
+      "R1.F1 secondary note (audits/visuals.mjs:314): outside 15-file scope; serving gate fixed in 8d75d2f2.",
+      "R4.F6 (weak-areas-audit tracking-code mapping): low, exact id/ref/slug contract kept.",
+      "R8.F4 (hw-concurrency boot wiring): low, outside 15-file scope; 55 medium and 38 low items fixed in Wave F1+F2."
+    ],
+    "accepted": [],
+    "fixes": [
+      {
+        "id": "fix-R2.F1",
+        "finding": "R2.F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Blocked UNC realpath SMB lookups in drift observations",
+        "commit": "3bf670d9",
+        "test": "tests/board-drift-detail.test.mjs::U2 rejects UNC paths without calling fs.realpathSync and scrubs POSIX and UNC host paths across logs and findings"
+      },
+      {
+        "id": "fix-R3.F1",
+        "finding": "R3.F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Removed CLI script-override flags in weak-areas-audit",
+        "commit": "8a77b44c",
+        "test": "tests/weak-areas-audit.test.mjs::R3.F1: rejects CLI script flags with exit 2, pins defaults to SELF_ROOT, and strips NODE_OPTIONS and secrets"
+      },
+      {
+        "id": "fix-R11.F1",
+        "finding": "R11.F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Added POSIX and UNC scrub proof in drift-detail tests",
+        "commit": "cb601ed8",
+        "test": "tests/board-drift-detail.test.mjs::U2 rejects UNC paths without calling fs.realpathSync and scrubs POSIX and UNC host paths across logs and findings"
+      },
+      {
+        "id": "fix-R11.F2",
+        "finding": "R11.F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Pinned exact ledgerErrors and absent-ledger assertions",
+        "commit": "cb601ed8",
+        "test": "tests/board-drift-detail.test.mjs::U2 ignores torn trailing ledger line, returns clean zero errors when docs/ledger is absent, enforces strict ISO timestamps, and matches evaluateDriftClosure on asks"
+      },
+      {
+        "id": "fix-R12.F1",
+        "finding": "R12.F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Added positive scrub survival checks across board streams",
+        "commit": "71e10c04",
+        "test": "tests/board-v265-streams.test.mjs::v2.6.6 streams scrub secrets and host paths across /api/snapshot and SSE /api/stream"
+      },
+      {
+        "id": "fix-R12.F2",
+        "finding": "R12.F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Isolated kitToolsDir and homeDir in board stream tests",
+        "commit": "cdbcf176",
+        "test": "tests/board-v265-streams.test.mjs::v2.6.6 streams handle empty workspace, corrupt JSONL, symlink/hardlink, oversize logs, and gap flip cleanly"
+      },
+      {
+        "id": "fix-R13.F1",
+        "finding": "R13.F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Checked parsed JSON path scrubbing and opaque visual errors",
+        "commit": "71e10c04",
+        "test": "tests/board-visuals-route.test.mjs::GET /api/visuals/<path> enforces static opaque error codes, Allow: GET on 405, and rejects edge input shapes"
+      },
+      {
+        "id": "fix-R13.F2",
+        "finding": "R13.F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Pinned exact statuses and 200 controls in visuals link tests",
+        "commit": "cdbcf176",
+        "test": "tests/board-visuals-route.test.mjs::GET /api/visuals/<path> rejects traversal, encoded paths, symlinks/junctions, and hardlinks fail-closed"
+      },
+      {
+        "id": "fix-R13.F3",
+        "finding": "R13.F3",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Added 200 control, non-echo, and extended active-SVG checks",
+        "commit": "71e10c04",
+        "test": "tests/board-visuals-route.test.mjs::GET /api/visuals/<path> blocks extended active SVG vectors and oversized SVGs without echoing payload"
+      },
+      {
+        "id": "fix-R14.F1",
+        "finding": "R14.F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Tested existing outside SVG traversal and NUL rejections",
+        "commit": "4aa6aab1",
+        "test": "tests/gap-telemetry.test.mjs::resolveSafeLocalSvg rejects existing ../outside.svg, nested traversal, backslash, absolute, and NUL paths"
+      },
+      {
+        "id": "fix-R14.F2",
+        "finding": "R14.F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Added host spoof, NODE_BARRED_FLAGS, and metacharacter tests",
+        "commit": "4aa6aab1",
+        "test": "tests/gap-telemetry.test.mjs::owner-act URL validation rejects look-alike spoofs, fails closed to pc-only on invalid explicit url, and blocks all NODE_BARRED_FLAGS and shell metacharacters"
+      },
+      {
+        "id": "fix-R14.F3",
+        "finding": "R14.F3",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Proved kit-sweep-rules.json stays unopened with hostile fixture",
+        "commit": "f7a80a3a",
+        "test": "tests/gap-telemetry.test.mjs::readBlindReviewerProgress scopes open-round sha16 slots, caps historicalRoundDirs at 64, clears pause on resume, never reads canary, and readCheckTelemetry is strictly RO"
+      },
+      {
+        "id": "fix-R15.F1",
+        "finding": "R15.F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Decoupled hw-concurrency probes with injected hooks",
+        "commit": "9c61ac26",
+        "test": "tests/hw-concurrency.test.mjs::sync and async hardware probes finish under 200ms and evaluateShadowSlotsSync plus CLI work"
+      },
+      {
+        "id": "fix-R15.F2",
+        "finding": "R15.F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Covered deterministic GPU sync and async probe failures",
+        "commit": "5f9c3d01",
+        "test": "tests/hw-concurrency.test.mjs::GPU sync and async probes handle all failure modes deterministically with injected hooks"
+      },
+      {
+        "id": "fix-R15.F3",
+        "finding": "R15.F3",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Pinned SystemRoot traversal and non-Windows rejections",
+        "commit": "5f9c3d01",
+        "test": "tests/hw-concurrency.test.mjs::resolveNvidiaSmiPath supports WSL2 path on Linux and rejects non-C:\\Windows SystemRoot"
+      },
+      {
+        "id": "fix-R16.F1",
+        "finding": "R16.F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Enforced strict read-only spyFs, fd, hash, and import checks",
+        "commit": "71be1def",
+        "test": "tests/live-snapshot.test.mjs::strict read-only spyFs blocks write flags, verifies zero fd leaks, hashes all 7 logs, and allowlists imports"
+      },
+      {
+        "id": "fix-R16.F2",
+        "finding": "R16.F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Tested resolveLiveSnapshot fallback, forged input, and provenance",
+        "commit": "71be1def",
+        "test": "tests/live-snapshot.test.mjs::resolveLiveSnapshot enforces commonSha16 provenance, rejects forged snapshots, and is idempotent across fresh reads"
+      },
+      {
+        "id": "fix-R17.F1",
+        "finding": "R17.F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Proved scrub controls across all stream-readers surfaces",
+        "commit": "7e9a1f03",
+        "test": "tests/stream-readers.test.mjs::R17.F1: scrubs secrets, host paths, and traversal across every free-text stream surface with positive survival control"
+      },
+      {
+        "id": "fix-R17.F2",
+        "finding": "R17.F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Added shadowTrial denial cases and streakTarget 15 check",
+        "commit": "7e9a1f03",
+        "test": "tests/stream-readers.test.mjs::R17.F2: scorecard shadowTrial denies 9 clean, hookFault, canary, and streak-reset cases and respects streakTarget 15 vs 10"
+      },
+      {
+        "id": "fix-R18.F1",
+        "finding": "R18.F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Added parsed JSON scrub checks in weak-areas-audit tests",
+        "commit": "6a4ce181",
+        "test": "tests/weak-areas-audit.test.mjs::R18.F1: scrubs POSIX paths, C:/Users paths, AKIA and sk- tokens from parsed JSON cid and faults"
+      },
+      {
+        "id": "fix-R18.F2",
+        "finding": "R18.F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Covered invalid JSON, empty stdout, exit 3, and timeout faults",
+        "commit": "6a4ce181",
+        "test": "tests/weak-areas-audit.test.mjs::R4.F7/R18.F2: fails closed across auditors on invalid JSON (preserving scrubbed excerpt), empty stdout, exit 3, and timeout"
+      }
+    ]
+  }
+}
