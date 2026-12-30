@@ -799,3 +799,446 @@ test('gap-telemetry CLI outputs valid read-only JSON and exits 2 on unknown sect
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+
+// why: catches R1.F1 namespace-prefixed SVG/SMIL/CDATA/style/use bypasses, R1.F2 UTF-16/32 BOM/NUL/non-UTF-8 encoding, and R1.F3 backslash-authority/SMIL dynamic URLs.
+test('resolveSafeLocalSvg blocks namespace-prefixed active/SMIL tags, CDATA, style/@import, external use, bad encodings/BOM/NUL, and backslash/SMIL URLs', () => {
+	const { dir } = mkFixture();
+	try {
+		const visDir = path.join(dir, 'docs', 'visuals', 'v2.6.6');
+		fs.mkdirSync(visDir, { recursive: true });
+
+		// Valid SVGs with safe fragment url(#grad), local <use href="#id"/>, and UTF-8 XML declaration must pass
+		const safeSvg = '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><linearGradient id="g"/><rect id="r" width="5" height="5"/></defs><style>.a{fill:url(#g);}</style><use href="#r"/></svg>';
+		fs.writeFileSync(path.join(visDir, 'safe-defs.svg'), safeSvg, 'utf8');
+		const okRes = resolveSafeLocalSvg('v2.6.6/safe-defs.svg', { root: dir, currentPrDir: 'v2.6.6' });
+		assert.equal(okRes.ok, true, okRes.reason);
+		assert.equal(okRes.status, 200);
+
+		const textVectors = {
+			'ns-script.svg': '<svg xmlns:s="http://www.w3.org/2000/svg"><s:script>alert(1)</s:script></svg>',
+			'ns-foreign.svg': '<svg xmlns:s="http://www.w3.org/2000/svg"><s:foreignObject><body/></s:foreignObject></svg>',
+			'ns-iframe.svg': '<svg xmlns:x="http://www.w3.org/1999/xhtml"><x:iframe src="about:blank"/></svg>',
+			'ns-handler.svg': '<svg xmlns:x="http://www.w3.org/2000/svg"><x:handler/></svg>',
+			'ns-listener.svg': '<svg xmlns:x="http://www.w3.org/2000/svg"><x:listener/></svg>',
+			'ns-applet.svg': '<svg xmlns:x="http://www.w3.org/1999/xhtml"><x:applet/></svg>',
+			'ns-base.svg': '<svg xmlns:x="http://www.w3.org/1999/xhtml"><x:base href="https://evil.example/"/></svg>',
+			'ns-meta.svg': '<svg xmlns:x="http://www.w3.org/1999/xhtml"><x:meta http-equiv="refresh"/></svg>',
+			'ns-link.svg': '<svg xmlns:x="http://www.w3.org/1999/xhtml"><x:link rel="stylesheet"/></svg>',
+			'ns-smil-set.svg': '<svg xmlns:s="http://www.w3.org/2000/svg"><rect><s:set attributeName="x" to="1"/></rect></svg>',
+			'ns-smil-anim.svg': '<svg xmlns:s="http://www.w3.org/2000/svg"><rect><s:animate attributeName="x" from="0" to="1"/></rect></svg>',
+			'ns-smil-xform.svg': '<svg xmlns:s="http://www.w3.org/2000/svg"><rect><s:animateTransform attributeName="transform"/></rect></svg>',
+			'ns-smil-motion.svg': '<svg xmlns:s="http://www.w3.org/2000/svg"><rect><s:animateMotion path="M0,0"/></rect></svg>',
+			'ns-smil-color.svg': '<svg xmlns:s="http://www.w3.org/2000/svg"><rect><s:animateColor attributeName="fill"/></rect></svg>',
+			'ns-smil-discard.svg': '<svg xmlns:s="http://www.w3.org/2000/svg"><s:discard begin="1s"/></svg>',
+			'ns-smil-mpath.svg': '<svg xmlns:s="http://www.w3.org/2000/svg"><s:mpath href="#p"/></svg>',
+			'cdata.svg': '<svg><![CDATA[<script>alert(1)</script>]]></svg>',
+			'bom-entity.svg': '\uFEFF<!DOCTYPE svg [<!ENTITY a "x">]><svg>&a;</svg>',
+			'style-import.svg': '<svg><style>@import url("https://evil.example/a.css");</style></svg>',
+			'style-url-ext.svg': '<svg><style>.a{background:url(https://evil.example/a.png);}</style></svg>',
+			'use-ext.svg': '<svg><use href="https://evil.example/a.svg#x"/></svg>',
+			'use-rel.svg': '<svg><use xlink:href="other.svg#x"/></svg>',
+			'enc-utf16.svg': '<?xml version="1.0" encoding="UTF-16"?><svg><rect width="5" height="5"/></svg>',
+			'enc-latin1.svg': '<?xml version="1.0" encoding="ISO-8859-1"?><svg><rect width="5" height="5"/></svg>',
+			'backslash-href.svg': '<svg><a href="\\\\evil.example/a"><rect width="5" height="5"/></a></svg>',
+			'mixed-slash-href.svg': '<svg><a xlink:href="/\\evil.example/a"><rect width="5" height="5"/></a></svg>',
+			'smil-to-js.svg': '<svg><rect to="javascript:alert(1)"/></svg>',
+			'smil-values-https.svg': '<svg><rect values="https://evil.example/a"/></svg>',
+			'smil-from-bs.svg': '<svg><rect from="\\\\evil.example/a"/></svg>',
+		};
+		for (const [name, body] of Object.entries(textVectors)) {
+			fs.writeFileSync(path.join(visDir, name), body, 'utf8');
+			const res = resolveSafeLocalSvg(`v2.6.6/${name}`, { root: dir, currentPrDir: 'v2.6.6' });
+			assert.equal(res.ok, false, `expected ${name} to fail`);
+			assert.equal(res.status, 403, `expected 403 for ${name}, got ${res.status}`);
+		}
+
+		// Raw byte encoding vectors: UTF-16 LE/BE BOM, UTF-32 BOM, embedded NUL, invalid UTF-8
+		const byteVectors = {
+			'utf16le-bom.svg': Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('<svg></svg>', 'utf16le')]),
+			'utf16be-bom.svg': Buffer.from([0xfe, 0xff, 0x00, 0x3c, 0x00, 0x73, 0x00, 0x76, 0x00, 0x67, 0x00, 0x3e]),
+			'utf32be-bom.svg': Buffer.from([0x00, 0x00, 0xfe, 0xff, 0x00, 0x00, 0x00, 0x3c]),
+			'nul-byte.svg': Buffer.from('<svg><rect\x00/></svg>', 'latin1'),
+			'invalid-utf8.svg': Buffer.concat([Buffer.from('<svg>'), Buffer.from([0xc3, 0x28]), Buffer.from('</svg>')]),
+		};
+		for (const [name, buf] of Object.entries(byteVectors)) {
+			fs.writeFileSync(path.join(visDir, name), buf);
+			const res = resolveSafeLocalSvg(`v2.6.6/${name}`, { root: dir, currentPrDir: 'v2.6.6' });
+			assert.equal(res.ok, false, `expected ${name} to fail`);
+			assert.equal(res.status, 403, `expected 403 for ${name}, got ${res.status}`);
+		}
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// why: catches R14.F1 traversal paths targeting existing outside.svg, backslash forms, absolute paths, and NUL bytes.
+test('resolveSafeLocalSvg rejects existing ../outside.svg, nested traversal, backslash, absolute, and NUL paths', () => {
+	const { dir } = mkFixture();
+	try {
+		const visDir = path.join(dir, 'docs', 'visuals');
+		const prDir = path.join(visDir, 'v2.6.6');
+		fs.mkdirSync(prDir, { recursive: true });
+		const goodSvg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="5" height="5"/></svg>';
+		const outsideSvg = path.join(dir, 'docs', 'outside.svg');
+		fs.writeFileSync(outsideSvg, goodSvg);
+		fs.writeFileSync(path.join(prDir, 'overview.svg'), goodSvg);
+
+		const badPaths = [
+			'../outside.svg',
+			'v2.6.6/../../outside.svg',
+			'v2.6.6\\overview.svg',
+			'..\\outside.svg',
+			outsideSvg,
+			'/etc/passwd.svg',
+			'v2.6.6/overview.svg\0.svg',
+		];
+		for (const p of badPaths) {
+			const res = resolveSafeLocalSvg(p, { root: dir, currentPrDir: 'v2.6.6' });
+			assert.equal(res.ok, false, `expected ${p} to fail`);
+			assert.ok(res.status === 400 || res.status === 403, `expected 400/403 for ${p}, got ${res.status}`);
+		}
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// why: catches R5.F3/R7.F1 unscoped docs/visuals scan and unbounded directory walk.
+test('readPrVisualsGap fails closed when scope is unset and caps directory walk at 256 entries', () => {
+	const { dir } = mkFixture();
+	try {
+		const prDir = path.join(dir, 'docs', 'visuals', 'v2.6.6');
+		fs.mkdirSync(prDir, { recursive: true });
+		const goodSvg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="5" height="5"/></svg>';
+		fs.writeFileSync(path.join(prDir, 'a.svg'), goodSvg);
+
+		const unset = readPrVisualsGap(dir);
+		assert.deepEqual(unset.visuals, []);
+		assert.equal(unset.scopeUnset, true);
+		assert.equal(unset.gapReason.includes('[GAP]'), true);
+
+		const nullScope = readPrVisualsGap(dir, { currentPrDir: null });
+		assert.deepEqual(nullScope.visuals, []);
+		assert.equal(nullScope.scopeUnset, true);
+
+		for (let i = 0; i < 260; i += 1) {
+			fs.writeFileSync(path.join(prDir, `img-${String(i).padStart(3, '0')}.svg`), goodSvg);
+		}
+		const capped = readPrVisualsGap(dir, { currentPrDir: 'v2.6.6' });
+		assert.equal(capped.scopeUnset, false);
+		assert.equal(capped.truncated, true);
+		assert.equal(capped.visuals.length <= 256, true);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// why: catches R5.F1 volatile cacheExpiresMs, R7.F3/F4 dishonest livenessGap on unreadable leases and context sources, and R14.F7 rollback latch bypasses.
+test('readAgentTelemetry emits deterministic cacheExpiresAt, marks livenessGap on unreadable leases/context sources, and fails closed on corrupt/linked rollback latches', () => {
+	const { dir, common } = mkFixture('enforce');
+	try {
+		const now1 = Date.parse('2026-12-30T12:05:00.000Z');
+		const now2 = Date.parse('2026-12-30T12:05:30.000Z');
+		fs.writeFileSync(path.join(common, 'kit-events.jsonl'), [
+			JSON.stringify({ kind: 'spawn', at: '2026-12-30T12:02:00.000Z', unit: 'U2', role: 'worker', msg: 'start' }),
+			JSON.stringify({ kind: 'lease', at: '2026-12-30T12:02:10.000Z', unit: 'U1', role: 'checker', msg: 'acquire chk-1' }),
+		].join('\n') + '\n');
+		// Corrupt leases file -> !leasesOk
+		fs.writeFileSync(path.join(common, 'kit-leases.json'), '{corrupt-leases');
+		const ctxDir = path.join(dir, 'ctx-only');
+		fs.mkdirSync(ctxDir, { recursive: true });
+		fs.writeFileSync(path.join(ctxDir, 'usage.json'), JSON.stringify({
+			turns: [{ inputTokens: 1000, cachedReadTokens: 1000, outputTokens: 100 }],
+		}));
+
+		const opts1 = {
+			nowMs: now1,
+			agentMeta: { 'worker:U2': { model: 'claude-sonnet-5-5', family: 'C1M' } },
+			contextSources: { 'ctx-agent': path.join(ctxDir, 'usage.json') },
+		};
+		const r1 = readAgentTelemetry(dir, common, opts1);
+		const r2 = readAgentTelemetry(dir, common, { ...opts1, nowMs: now2 });
+
+		const w1 = r1.agents.find((a) => a.id === 'spawn:worker:U2');
+		const w2 = r2.agents.find((a) => a.id === 'spawn:worker:U2');
+		assert.equal(w1.cacheExpiresAt, '2026-12-30T12:07:00.000Z');
+		assert.equal(w2.cacheExpiresAt, w1.cacheExpiresAt);
+		assert.equal('cacheExpiresMs' in w1, false);
+
+		// R7.F3: acquire-only record when leases unreadable must have livenessGap: true
+		const chk = r1.agents.find((a) => a.id === 'checker:U1');
+		assert.equal(chk.livenessGap, true);
+		assert.equal(chk.livenessGapReason.includes('[GAP]'), true);
+
+		// R7.F4: context-only source must have livenessGap: true
+		const ctxAgent = r1.agents.find((a) => a.id === 'ctx-agent');
+		assert.equal(ctxAgent.source, 'context');
+		assert.equal(ctxAgent.livenessGap, true);
+		assert.equal(ctxAgent.livenessGapReason.includes('[GAP]'), true);
+
+		// R14.F7: rollback latch cases
+		const latchPath = path.join(common, 'g8-golden-rollback.json');
+		fs.writeFileSync(latchPath, JSON.stringify({ active: false }));
+		const inactive = readAgentTelemetry(dir, common, opts1).agents.find((a) => a.id === 'spawn:worker:U2');
+		assert.equal(inactive.rollbackActive, false);
+		assert.equal(inactive.keeperEnabled, true);
+
+		// Corrupt JSON latch -> fail closed
+		fs.writeFileSync(latchPath, '{corrupt');
+		const corrupt = readAgentTelemetry(dir, common, opts1).agents.find((a) => a.id === 'spawn:worker:U2');
+		assert.equal(corrupt.rollbackActive, true);
+		assert.equal(corrupt.keeperEnabled, false);
+
+		// Hardlink latch -> fail closed
+		fs.unlinkSync(latchPath);
+		const extLatch = path.join(dir, 'ext-latch.json');
+		fs.writeFileSync(extLatch, JSON.stringify({ active: false }));
+		fs.linkSync(extLatch, latchPath);
+		const hard = readAgentTelemetry(dir, common, opts1).agents.find((a) => a.id === 'spawn:worker:U2');
+		assert.equal(hard.rollbackActive, true);
+		assert.equal(hard.keeperEnabled, false);
+
+		// Junction latch -> fail closed
+		fs.unlinkSync(latchPath);
+		const juncTarget = path.join(dir, 'latch-junc-dir');
+		fs.mkdirSync(juncTarget, { recursive: true });
+		linkDir(juncTarget, latchPath);
+		const junc = readAgentTelemetry(dir, common, opts1).agents.find((a) => a.id === 'spawn:worker:U2');
+		assert.equal(junc.rollbackActive, true);
+		assert.equal(junc.keeperEnabled, false);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// why: catches R5.F4 invalid explicit ownerActUrl fallback to localhost and R14.F2 spoof URLs, NODE_BARRED_FLAGS, and shell/newline/-- cmd injections.
+test('owner-act URL validation rejects look-alike spoofs, fails closed to pc-only on invalid explicit url, and blocks all NODE_BARRED_FLAGS and shell metacharacters', () => {
+	const { dir, common } = mkFixture();
+	try {
+		const spoofUrls = [
+			'https://evil.com/.ts.net',
+			'https://x.ts.net.evil.com',
+			'https://x.ts.net@evil.com',
+			'https://ts.net',
+			'http://localhost:47832',
+			'http://localhost:47831.evil.com',
+			'http://localhost:47831/path',
+			'http://localhost:47831?q=1',
+			'http://localhost:47831#frag',
+			'https://x.ts.net.',
+			'https://x.ts.net:8443',
+			'http://localhost.:47831',
+		];
+		for (const u of spoofUrls) {
+			const v = validateOwnerActUrl(u);
+			assert.equal(v.ok, false, `expected spoof URL rejected: ${u}`);
+		}
+
+		// R5.F4: invalid explicit url fails closed (no localhost fallback)
+		const badRes = resolveOwnerActUrl({ url: 'https://evil.example.com' });
+		assert.equal(badRes.ok, false);
+		assert.equal(badRes.url, null);
+		assert.equal(badRes.origin, null);
+		assert.equal(badRes.passkeyOrigin, null);
+		assert.deepEqual(badRes.passkeyOrigins, []);
+
+		const badLink = buildPasskeyLink('run-script', 'node tools/check.mjs', { url: 'https://evil.example.com' });
+		assert.equal(badLink.eligible, false);
+		assert.equal(badLink.mode, 'pc-only');
+		assert.equal(badLink.ownerActUrl, null);
+		assert.equal(badLink.passkeyOrigin, null);
+		assert.deepEqual(badLink.passkeyOrigins, []);
+		assert.equal(badLink.tailscaleOrigin, null);
+		assert.equal(badLink.cliCommand, null);
+
+		const badNeeds = buildNeedsYouPasskeyLinks(dir, common, { url: 'https://evil.example.com' });
+		assert.equal(badNeeds.ownerActUrl, null);
+		assert.equal(badNeeds.passkeyOrigin, null);
+		assert.equal(badNeeds.gapReason.includes('[GAP]'), true);
+
+		// R14.F2: every flag in NODE_BARRED_FLAGS blocked as both `f` and `f=x`
+		for (const f of NODE_BARRED_FLAGS) {
+			const r1 = buildPasskeyLink('run-script', `node ${f} tools/check.mjs`);
+			assert.equal(r1.mode, 'pc-only', `expected barred flag ${f} rejected`);
+			assert.equal(r1.eligible, false);
+			const r2 = buildPasskeyLink('run-script', `node ${f}=x tools/check.mjs`);
+			assert.equal(r2.mode, 'pc-only', `expected barred flag ${f}=x rejected`);
+			assert.equal(r2.eligible, false);
+		}
+
+		// Shell metacharacters, newlines, and -- option-terminator injection
+		const badCmds = [
+			'node tools/check.mjs; echo pwn',
+			'node tools/check.mjs && echo pwn',
+			'node tools/check.mjs || echo pwn',
+			'node tools/check.mjs | cat',
+			'node tools/check.mjs `id`',
+			'node tools/check.mjs $(id)',
+			'node tools/check.mjs > out.txt',
+			'node tools/check.mjs < in.txt',
+			'node tools/check.mjs\necho pwn',
+			'node tools/check.mjs\recho pwn',
+			'node tools/check.mjs -- --evil',
+		];
+		for (const cmd of badCmds) {
+			const res = buildPasskeyLink('run-script', cmd);
+			assert.equal(res.mode, 'pc-only', `expected unsafe cmd rejected: ${JSON.stringify(cmd)}`);
+			assert.equal(res.eligible, false);
+		}
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// why: catches R7.F2/R9.F1 cross-contract round closing, R7.F6 content reads or lexical-only hist sort, and R14.F4 pause/resume ordering.
+test('readBlindReviewerProgress isolates per-contract open rounds via contractId, sorts historical dirs by mtime desc, counts slots via lstat only, and tracks pause/resume order', () => {
+	const { dir, common } = mkFixture();
+	try {
+		const headSha = 'c'.repeat(40);
+		const wt1 = ['', 'wt1', 'reports', 'sweeps', 'same-contract.json'].join('/');
+		const wt2 = ['', 'wt2', 'reports', 'sweeps', 'same-contract.json'].join('/');
+		const cA = JSON.stringify({
+			time: '2026-12-30T12:00:00.000Z', kind: 'decision', decision: 'approved',
+			contract: wt1, agents: 2, head: headSha, prev: '',
+		});
+		const cB = JSON.stringify({
+			time: '2026-12-30T12:01:00.000Z', kind: 'decision', decision: 'approved',
+			contract: wt2, agents: 2, head: headSha, prev: '',
+		});
+		const outB = JSON.stringify({
+			time: '2026-12-30T12:02:00.000Z', kind: 'outcome',
+			contract: wt2, findings: 1, real: 1, duplicates: 0, tokens: 1000, roles: [], prev: '',
+		});
+		// Pause after resume (equal timestamp and later) -> paused: true with scrubbed reason
+		const secret = ['sk', 'ant', 'p'.repeat(24)].join('-');
+		const r1 = JSON.stringify({ time: '2026-12-30T12:03:00.000Z', kind: 'resume', proof: 'popup', prev: '' });
+		const p1 = JSON.stringify({ time: '2026-12-30T12:03:00.000Z', kind: 'pause', reason: `paused leak ${secret}`, prev: '' });
+
+		fs.writeFileSync(
+			path.join(common, 'kit-sweep-approvals.jsonl'),
+			[cA, cB, outB, r1, p1].join('\n') + '\n',
+		);
+
+		// Open slot dir for cA with a large >4KB file (proves lstat-only counting, no 4KB read cap failure)
+		const shaA = sha16(cA);
+		const openDir = path.join(common, 'kit-sweep-starts', shaA);
+		fs.mkdirSync(openDir, { recursive: true });
+		fs.writeFileSync(path.join(openDir, 'big-slot-1'), 'x'.repeat(10000));
+
+		// 66 historical dirs: make z-newest-0 and z-newest-1 newest by mtime, and a-oldest-0 oldest
+		const baseSec = Math.floor(Date.parse('2026-12-30T10:00:00.000Z') / 1000);
+		for (let i = 0; i < 66; i += 1) {
+			const name = i < 2 ? `a-oldest-${i}` : `z-hist-${String(i).padStart(3, '0')}`;
+			const hDir = path.join(common, 'kit-sweep-starts', name);
+			fs.mkdirSync(hDir, { recursive: true });
+			fs.writeFileSync(path.join(hDir, 'slot-1'), 'ok');
+			const t = baseSec + i * 10;
+			fs.utimesSync(hDir, t, t);
+		}
+
+		const prog = readBlindReviewerProgress(common);
+		assert.deepEqual(prog.openRoundShas, [shaA]);
+		assert.equal(prog.startedSlots, 1);
+		assert.equal(prog.paused, true);
+		assert.ok(prog.lastPause && prog.lastPause.reason.startsWith('paused leak '));
+		assert.equal(prog.lastPause.reason.includes(secret), false);
+		assert.equal(prog.historicalRoundDirs.length, 64);
+		assert.equal(prog.historicalRoundDirs.some((d) => d.sha === 'a-oldest-0'), false);
+		assert.equal(prog.historicalRoundDirs.some((d) => d.sha === 'z-hist-065'), true);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// why: catches R10.F2 unvalidated asks.jsonl or missing opts.asks seam, R14.F5 tail-wins/400B cap, R14.F6 positive scrub gaps, and R14.F8 ETA boundaries.
+test('buildNeedsYouPasskeyLinks validates asks.jsonl with opts.asks seam, readCheckTelemetry enforces tail-wins and 400B cap, scrub covers all secret shapes, and readLiveEta checks exact bounds', () => {
+	const { dir, common } = mkFixture();
+	try {
+		const validAsk = {
+			id: 'ASK-OK',
+			build: 'v2.6.6',
+			ts: '2026-12-30T12:00:00.000Z',
+			evRef: 'ev-1',
+			kind: 'permission',
+			askSha256: 'a'.repeat(64),
+			rootCause: 'Valid root cause text exceeding twenty characters',
+		};
+		const badAsk = { id: 'ASK-BAD', rootCause: 'too short' };
+		const asksFile = path.join(dir, 'docs', 'ledger', 'asks.jsonl');
+		fs.writeFileSync(asksFile, `${JSON.stringify(validAsk)}\n${JSON.stringify(badAsk)}\n{"torn-tail":`);
+
+		const validated = buildNeedsYouPasskeyLinks(dir, common);
+		assert.equal(validated.totalAsks, 1);
+		assert.equal(validated.asks[0].id, 'ASK-OK');
+		assert.equal(validated.skippedLines, 1);
+
+		// Pre-read opts.asks seam bypasses disk read
+		const preRead = buildNeedsYouPasskeyLinks(dir, common, {
+			asks: [validAsk],
+			asksMeta: { skippedLines: 4, truncated: false, symlinkBlocked: false, readError: null },
+		});
+		assert.equal(preRead.totalAsks, 1);
+		assert.equal(preRead.skippedLines, 4);
+
+		// Oversize asks.jsonl fails closed with FILE_OVERSIZE
+		fs.writeFileSync(asksFile, `${JSON.stringify(validAsk)}\n`.repeat(Math.ceil((MAX_GAP_LOG_BYTES + 4096) / 150)));
+		const overAsks = buildNeedsYouPasskeyLinks(dir, common);
+		assert.equal(overAsks.totalAsks, 0);
+		assert.equal(overAsks.truncated, true);
+		assert.equal(overAsks.readError, 'FILE_OVERSIZE');
+
+		// R14.F5: oversize kit-events.jsonl tail-wins + 5000-char msg capped <= 400B
+		const headRow = JSON.stringify({ kind: 'verify', tool: 'verify-quick', ok: true, faults: 0, msg: 'old-head', at: '2026-12-30T10:00:00.000Z' }) + '\n';
+		const padRow = JSON.stringify({ kind: 'verify', tool: 'audit', ok: true, faults: 0, msg: 'p'.repeat(180), at: '2026-12-30T11:00:00.000Z' }) + '\n';
+		const tailRow = JSON.stringify({ kind: 'verify', tool: 'verify-quick', ok: false, faults: 1, msg: `tail-marker ${'z'.repeat(5000)}`, at: '2026-12-30T12:00:00.000Z' }) + '\n';
+		fs.writeFileSync(
+			path.join(common, 'kit-events.jsonl'),
+			headRow + padRow.repeat(Math.ceil((MAX_GAP_LOG_BYTES + 4096) / padRow.length)) + tailRow,
+		);
+		const chk = readCheckTelemetry(common);
+		assert.equal(chk.truncated, true);
+		assert.equal(chk.checks['verify-quick'].ok, false);
+		assert.equal(chk.checks['verify-quick'].msg.startsWith('tail-marker '), true);
+		assert.equal(chk.checks['verify-quick'].msg.includes('old-head'), false);
+		assert.equal(Buffer.byteLength(JSON.stringify(chk.checks['verify-quick']), 'utf8') <= 400, true);
+
+		// R14.F6: positive scrub assertions across secret shapes & host paths
+		const aws = ['AKIA', '0123456789ABCDEF'].join('');
+		const bearer = ['Bearer ', 'tok_', 'b'.repeat(24)].join('');
+		const urlCred = ['https://', 'user', ':', 'pass123456', '@example.com/a'].join('');
+		const jwt = ['eyJ', 'a'.repeat(12), '.eyJ', 'b'.repeat(12), '.', 'c'.repeat(12)].join('');
+		const winMixed = ['C:', 'Users', 'Bob', 'Secret', 'f.txt'].join('\\');
+		const fileUrl = ['file://', '/Users/Bob/secret.txt'].join('');
+		for (const sample of [aws, bearer, urlCred, jwt, winMixed, fileUrl]) {
+			const cleaned = sanitizeGapText(`leak ${sample}`);
+			assert.equal(cleaned.startsWith('leak '), true, `prefix lost for ${sample}`);
+			assert.equal(cleaned.includes(sample), false, `secret not scrubbed: ${sample}`);
+			assert.ok(cleaned.includes('[redacted]') || cleaned.includes('<path>'), `missing redaction marker for ${cleaned}`);
+		}
+
+		// R14.F8: exact lowMin/highMin + REFUSED/UNMEASURED for seat/c mismatch and <3 samples
+		const samples = [
+			{ seat8: 'a1b2c3d4', c: 4, minutes: 10 },
+			{ seat8: 'a1b2c3d4', c: 4, minutes: 12 },
+			{ seat8: 'a1b2c3d4', c: 4, minutes: 14 },
+		];
+		const cal = readLiveEta(common, { history: samples, expectedSeat: 'a1b2c3d4', c: 4, rem: 1, model: 'claude-haiku-5-5' });
+		assert.equal(cal.status, 'CALIBRATED');
+		assert.equal(cal.lowMin, 10);
+		assert.equal(cal.highMin, 14);
+
+		const seatMismatch = readLiveEta(common, { history: samples, expectedSeat: 'ffffffff', c: 4, rem: 1, model: 'claude-haiku-5-5' });
+		assert.equal(seatMismatch.ok, false);
+		assert.ok(seatMismatch.status === 'UNMEASURED' || seatMismatch.status === 'REFUSED');
+
+		const cMismatch = readLiveEta(common, { history: samples, expectedSeat: 'a1b2c3d4', c: 8, rem: 1, model: 'claude-haiku-5-5' });
+		assert.equal(cMismatch.ok, false);
+		assert.ok(cMismatch.status === 'UNMEASURED' || cMismatch.status === 'REFUSED');
+
+		const tooFew = readLiveEta(common, { history: samples.slice(0, 2), expectedSeat: 'a1b2c3d4', c: 4, rem: 1, model: 'claude-haiku-5-5' });
+		assert.equal(tooFew.ok, false);
+		assert.equal(tooFew.status, 'UNMEASURED');
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
