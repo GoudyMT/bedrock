@@ -57,8 +57,14 @@ test('U2 empty ledgers and absent logs return clean zeroed driftDetail with froz
 		assert.equal(d.findings.groupCount, 0);
 		assert.equal(d.findings.recurringCount, 0);
 		assert.equal(d.findings.ledgerErrors, 0);
+		assert.equal(d.findings.truncated, false);
+		assert.equal(d.findings.symlinkBlocked, false);
+		assert.equal(d.findings.readError, null);
 		assert.equal(d.asks.groupCount, 0);
 		assert.equal(d.asks.ledgerErrors, 0);
+		assert.equal(d.asks.truncated, false);
+		assert.equal(d.asks.symlinkBlocked, false);
+		assert.equal(d.asks.readError, null);
 		assert.deepEqual(d.ledgerErrors, { findings: 0, asks: 0 });
 		assert.ok(!JSON.stringify(d).includes('"exploring"'));
 		assert.equal(mod.MAX_LOG_BYTES, CANONICAL_CAP);
@@ -175,6 +181,18 @@ test('U2 deterministic O(N log N) recurrence groups findings by rootId, keeps as
 	];
 	const dupAg = mod.groupAsksRecurrence(dupAsks);
 	assert.equal(new Set(dupAg.groups.map((g) => g.groupKey)).size, 3, 'duplicate ungrouped ask IDs produce 3 unique groupKeys');
+	assert.equal(dupAg.totalCount, 3, 'duplicate ungrouped ask IDs preserve exact totalCount');
+	for (const g of dupAg.groups) {
+		assert.equal(g.occurrences, 1, `ungrouped ask ${g.groupKey} has occurrences === 1`);
+	}
+	assert.deepEqual(
+		dupAg.groups.map((g) => [g.groupKey, g.rootCause]),
+		[
+			['ask:A-dup', 'first base ask id without rootId'],
+			['ask:A-dup-1', 'literal suffixed ask id placed first'],
+			['ask:A-dup-2', 'second base ask id colliding with suffixed id'],
+		],
+	);
 });
 
 // why: catches plain fixed recurrence masking, dropped verify recurrences, mixed build prefixes, key collisions, raw secret or host-path leakage in groupKey, or timezone tie-break drift
@@ -210,6 +228,9 @@ test('U2 handles plain fixed regressions, verify recurrences, mixed build prefix
 		{ id: 'A-p1-1', build: 'v2.6.0', ts: '2026-12-20T00:00:00Z', evRef: 'EVT-AP1-1', kind: 'correction', askSha256: sha256('ask-p1-1'), rootCause: 'missing guard check on push bound path', guardTarget: 'app/sample-guard.mjs', rootId: 'A-plain-fixed-regress' },
 		{ id: 'A-p1-2', build: 'v2.6.2', ts: '2026-12-22T00:00:00Z', evRef: 'EVT-AP1-2', kind: 'correction', askSha256: sha256('ask-p1-2'), rootCause: 'verified guard check on push bound path', guardTarget: 'app/sample-guard.mjs', rootId: 'A-plain-fixed-regress', verdict: 'fixed', trackedIn: 'pr#226', verifiedInBuild: 'v2.6.2' },
 		{ id: 'A-p1-3', build: 'v2.6.3', ts: '2026-12-24T00:00:00Z', evRef: 'EVT-AP1-3', kind: 'correction', askSha256: sha256('ask-p1-3'), rootCause: 'recurrence fixed same PR without verify', guardTarget: 'app/sample-guard.mjs', rootId: 'A-plain-fixed-regress', verdict: 'fixed' },
+		{ id: 'A-vr-1', build: 'v2.6.0', ts: '2026-12-20T02:00:00Z', evRef: 'EVT-AVR-1', kind: 'ruling', askSha256: sha256('ask-vr-1'), rootCause: 'initial ask before verified closure', guardTarget: 'app/vr-guard.mjs', rootId: 'A-verify-then-recur' },
+		{ id: 'A-vr-2', build: 'v2.6.1', ts: '2026-12-21T02:00:00Z', evRef: 'EVT-AVR-2', kind: 'ruling', askSha256: sha256('ask-vr-2'), rootCause: 'verified ask closure in build v2.6.1', guardTarget: 'app/vr-guard.mjs', rootId: 'A-verify-then-recur', verdict: 'fixed', trackedIn: 'pr#231', verifiedInBuild: 'v2.6.1' },
+		{ id: 'A-vr-3', build: 'v2.6.3', ts: '2026-12-24T02:00:00Z', evRef: 'EVT-AVR-3', kind: 'ruling', askSha256: sha256('ask-vr-3'), rootCause: 'confirmed ask recurrence after verify', guardTarget: 'app/vr-guard.mjs', rootId: 'A-verify-then-recur' },
 		{ id: 'A-sec-1', build: 'v2.6.1', ts: '2026-12-21T01:00:00Z', evRef: 'EVT-ASEC-1', kind: 'correction', askSha256: sha256('ask-sec-1'), rootCause: 'secret token appeared in rootId field', guardTarget: 'app/drift-sample.mjs', rootId: secretRootId },
 	];
 
@@ -263,14 +284,19 @@ test('U2 handles plain fixed regressions, verify recurrences, mixed build prefix
 	const aByKey = new Map(ag.groups.map((g) => [g.groupKey, g]));
 	assert.equal(aByKey.get('root:A-plain-fixed-regress').status, 'regressed');
 	assert.equal(aByKey.get('root:A-plain-fixed-regress').occurrences, 2);
-	assert.equal(ag.totalCount, 3, 'closing verify row A-p1-2 excluded from totalCount');
+	assert.equal(aByKey.get('root:A-verify-then-recur').status, 'regressed');
+	assert.equal(aByKey.get('root:A-verify-then-recur').occurrences, 2);
+	assert.deepEqual(aByKey.get('root:A-verify-then-recur').builds, ['v2.6.0', 'v2.6.3']);
+	assert.equal(ag.totalCount, 5, 'closing verify rows A-p1-2 and A-vr-2 excluded from totalCount');
 	assert.equal(ag.byKind.correction, 3, 'closing verify row A-p1-2 excluded from byKind');
+	assert.equal(ag.byKind.ruling, 2, 'closing verify row A-vr-2 excluded from byKind');
 	assert.equal(ag.byGuardTarget['app/sample-guard.mjs'], 2, 'closing verify row A-p1-2 excluded from byGuardTarget');
+	assert.equal(ag.byGuardTarget['app/vr-guard.mjs'], 2, 'closing verify row A-vr-2 excluded from byGuardTarget');
 	assert.equal(aByKey.has(secretKey), true, 'ask secret rootId emits redacted groupKey with sha8');
 	assert.equal(aByKey.get(secretKey).displayRootId, 'leak-[redacted]');
 	assert.ok(!JSON.stringify(ag).includes(glTok), 'glpat token must not leak in ask groupKey or displayRootId');
 
-	// Agreement with direct evaluateDriftClosure export
+	// Agreement with direct evaluateDriftClosure export (findings and rootId-bearing asks)
 	const toPublicKey = (k) => (
 		k === `root:${longA}` ? longKeyA
 			: k === `root:${longB}` ? longKeyB
@@ -286,6 +312,15 @@ test('U2 handles plain fixed regressions, verify recurrences, mixed build prefix
 		assert.equal(g3.occurrences, g2.occurrences, `finding occurrences mismatch on ${k}`);
 		assert.equal(g3.totalCount, g2.occurrences, `finding totalCount mismatch on ${k}`);
 		assert.deepEqual(g3.builds, g2.seenInBuilds, `finding builds mismatch on ${k}`);
+	}
+	const evalA = new Map(mod.evaluateDriftClosure(asks).map((g) => [toPublicKey(g.key), g]));
+	assert.deepEqual([...aByKey.keys()].sort(), [...evalA.keys()].sort());
+	for (const [k, g2] of evalA.entries()) {
+		const g3 = aByKey.get(k);
+		assert.equal(g3.status, g2.status, `ask status mismatch on ${k}`);
+		assert.equal(g3.occurrences, g2.occurrences, `ask occurrences mismatch on ${k}`);
+		assert.equal(g3.totalCount, g2.occurrences, `ask totalCount mismatch on ${k}`);
+		assert.deepEqual(g3.builds, g2.seenInBuilds, `ask builds mismatch on ${k}`);
 	}
 });
 
@@ -325,12 +360,19 @@ test('U2 guard-open and drift-observations scrub secrets and host paths, normali
 
 		const gRes = mod.readGuardOpenLog(common);
 		assert.equal(gRes.totalRows, 7);
-		assert.equal(gRes.skippedLines, 3);
-		assert.equal(gRes.truncated, false);
+		assert.equal(gRes.skippedLines, 4);
+		assert.equal(gRes.truncated, true);
 		assert.equal(gRes.symlinkBlocked, false);
 		assert.equal(gRes.readError, null);
 		assert.equal(gRes.byHook['edit-fence'], 3);
 		assert.equal(gRes.recent[0].hook, 'lock-guard', 'recent is newest-first');
+		// Clean newline-terminated log (without torn tail) reports truncated: false and exact 3 skippedLines.
+		fs.writeFileSync(path.join(common, 'kit-guard-open.log'), `${guardLines.slice(0, guardLines.lastIndexOf('\n') + 1)}`, 'utf8');
+		const gClean = mod.readGuardOpenLog(common);
+		assert.equal(gClean.totalRows, 7);
+		assert.equal(gClean.skippedLines, 3);
+		assert.equal(gClean.truncated, false);
+		assert.equal(gClean.readError, null);
 		const gJson = JSON.stringify(gRes);
 		assert.ok(!gJson.includes(secretTok), 'anthropic secret leaked from kit-guard-open.log');
 		assert.ok(!gJson.includes(ghTok), 'github token leaked from kit-guard-open.log');
@@ -379,12 +421,17 @@ test('U2 guard-open and drift-observations scrub secrets and host paths, normali
 		assert.deepEqual(oRes.counts, { staleSha: 1, dupRead: 2, rotate: 1 });
 		assert.equal(oRes.recent[0].path, '[outside-repo]/outside-secret.txt');
 		assert.equal(oRes.recent[1].path, '[outside-repo]/notes.md');
-		assert.equal(oRes.recent[2].path, 'app/detail-mod.mjs');
+		assert.equal(oRes.recent[2].path, '[outside-repo]/detail-mod.mjs');
 		assert.equal(oRes.recent[3].path, '.');
 		assert.equal(oRes.recent[4].path, ['app', 'root', 'check.mjs'].join('/'));
 		assert.equal(oRes.recent[5].path, ['src', 'home', 'index.js'].join('/'));
 		assert.equal(oRes.recent[6].path, ['tests', 'tmp', 'fixture.mjs'].join('/'));
 		assert.equal(oRes.recent[7].path, 'app/sample-mod.mjs');
+
+		// When the symlink alias itself is passed as root, it is canonicalized ONCE up front without per-row fs calls.
+		const oViaAlias = mod.readDriftObservationsDetail(common, { root: rootAlias });
+		assert.equal(oViaAlias.recent[2].path, 'app/detail-mod.mjs');
+		assert.equal(oViaAlias.recent[7].path, 'app/sample-mod.mjs');
 
 		const oNoRoot = mod.readDriftObservationsDetail(common);
 		assert.equal(oNoRoot.recent[0].path, '[outside-repo]/outside-secret.txt');
@@ -395,24 +442,30 @@ test('U2 guard-open and drift-observations scrub secrets and host paths, normali
 		assert.equal(mod.normalizeLoggedPath(`../../${secretTok}.txt`, root), '[outside-repo]/[redacted].txt');
 		assert.equal(mod.normalizeLoggedPath('', root), '(unknown)');
 
-		// Oversize refusal via safe-read.mjs canonical 512 KiB cap (and custom smaller maxBytes).
+		// Tail-on-oversize via live-snapshot readSafeJsonl (custom smaller maxBytes and canonical 512 KiB cap).
 		const bigLine = JSON.stringify({ at: '2026-12-25T03:00:00Z', hook: 'big', cause: 'x'.repeat(200) }) + '\n';
-		fs.writeFileSync(path.join(common, 'kit-guard-open.log'), bigLine.repeat(10), 'utf8');
+		const bigTail = JSON.stringify({ at: '2026-12-25T03:00:59Z', hook: 'big-tail', cause: 'latest' }) + '\n';
+		fs.writeFileSync(path.join(common, 'kit-guard-open.log'), bigLine.repeat(10) + bigTail, 'utf8');
 		const smallCap = mod.readGuardOpenLog(common, { maxBytes: 512 });
 		assert.equal(smallCap.truncated, true);
-		assert.equal(smallCap.totalRows, 0);
 		assert.equal(smallCap.symlinkBlocked, false);
-		assert.equal(smallCap.readError, 'FILE_OVERSIZE');
+		assert.equal(smallCap.readError, null);
+		assert.ok(smallCap.bytes <= 512, 'smallCap bytes bounded by maxBytes');
+		assert.equal(smallCap.totalRows, 2);
+		assert.equal(smallCap.recent[0].hook, 'big-tail');
 
-		// File exceeding canonical 512 KiB cap is refused even if caller asks for a larger maxBytes.
+		// File exceeding canonical 512 KiB cap reads at most 512 KiB tail even if caller asks for a larger maxBytes.
 		const overLine = JSON.stringify({ at: '2026-12-25T03:05:00Z', mode: 'observe', path: 'app/a.mjs', pad: 'z'.repeat(1000) }) + '\n';
+		const overTail = JSON.stringify({ at: '2026-12-25T03:05:59Z', mode: 'observe', path: 'app/tail.mjs', staleSha: true }) + '\n';
 		const overCount = Math.ceil((CANONICAL_CAP + 4096) / Buffer.byteLength(overLine, 'utf8'));
-		fs.writeFileSync(path.join(common, 'kit-drift-observations.jsonl'), overLine.repeat(overCount), 'utf8');
+		fs.writeFileSync(path.join(common, 'kit-drift-observations.jsonl'), overLine.repeat(overCount) + overTail, 'utf8');
 		const overRes = mod.readDriftObservationsDetail(common, { root, maxBytes: CANONICAL_CAP * 2 });
 		assert.equal(overRes.truncated, true);
-		assert.equal(overRes.totalRows, 0);
 		assert.equal(overRes.symlinkBlocked, false);
-		assert.equal(overRes.readError, 'FILE_OVERSIZE');
+		assert.equal(overRes.readError, null);
+		assert.ok(overRes.bytes <= CANONICAL_CAP, 'overRes bytes bounded by canonical 512 KiB cap');
+		assert.ok(overRes.totalRows > 0, 'tail rows preserved on oversize drift observations');
+		assert.equal(overRes.recent[0].path, 'app/tail.mjs');
 
 		// Symlink/junction at kit-guard-open.log is refused fail-closed.
 		fs.symlinkSync(outside, path.join(linkDir, 'kit-guard-open.log'), 'junction');
@@ -429,16 +482,21 @@ test('U2 guard-open and drift-observations scrub secrets and host paths, normali
 		assert.equal(hardBlocked.totalRows, 0);
 
 		let madeFileSym = false;
+		let fileSymSkipCode = null;
 		try {
 			fs.symlinkSync(fileTarget, path.join(fileSymDir, 'kit-guard-open.log'), 'file');
 			madeFileSym = true;
 		} catch (e) {
 			if (!e || (e.code !== 'EPERM' && e.code !== 'EACCES')) throw e;
+			fileSymSkipCode = e.code;
 		}
 		if (madeFileSym) {
 			const fileSymBlocked = mod.readGuardOpenLog(fileSymDir);
 			assert.equal(fileSymBlocked.symlinkBlocked, true);
 			assert.equal(fileSymBlocked.totalRows, 0);
+		} else {
+			// Explicitly record privilege-gated Windows file-symlink skip (junction + hardlink above ran unconditionally).
+			assert.ok(fileSymSkipCode === 'EPERM' || fileSymSkipCode === 'EACCES');
 		}
 	} finally {
 		rmSafe(root);
@@ -452,25 +510,50 @@ test('U2 guard-open and drift-observations scrub secrets and host paths, normali
 
 // why: catches deterministic O(N log N) grouping dropping rows or miscounting groups on 2,000 ledger entries
 test('U2 deterministic O(N log N) recurrence index groups 2,000 ledger rows with exact counts and ordering', () => {
-	const rows = Array.from({ length: 2000 }, (_, i) => ({
-		id: `F-${i}`,
-		build: `v2.6.${Math.floor(i / 40) % 5}`,
-		ts: `2026-12-25T10:${String(i % 60).padStart(2, '0')}:00Z`,
-		evRef: 'EVT-9',
-		stage: 'sweep',
-		severity: 'medium',
-		verdict: 'confirmed',
-		rootId: `root-${String(i % 40).padStart(2, '0')}`,
-		count: 1,
+	// Vary distinct build counts (1..5), per-root row counts (with ties exercising groupKey asc), and timestamps totaling 2,000 rows.
+	// Sum(r=0..19: 40 + r%10) = 890; Sum(r=20..39: 51 + r%10) = 1110; total = 2000.
+	const rootSpecs = Array.from({ length: 40 }, (_, r) => ({
+		rootId: `root-${String(r).padStart(2, '0')}`,
+		buildCount: (r % 5) + 1,
+		rowCount: (r < 20 ? 40 : 51) + (r % 10),
 	}));
+	const rows = [];
+	let seq = 0;
+	for (const spec of rootSpecs) {
+		for (let j = 0; j < spec.rowCount; j += 1) {
+			const bIdx = j % spec.buildCount;
+			const day = 10 + (seq % 15);
+			const hour = String(seq % 24).padStart(2, '0');
+			const min = String((seq * 7) % 60).padStart(2, '0');
+			rows.push({
+				id: `F-${seq}`,
+				build: `v2.6.${bIdx}`,
+				ts: `2026-12-${day}T${hour}:${min}:00Z`,
+				evRef: 'EVT-9',
+				stage: 'sweep',
+				severity: 'medium',
+				verdict: 'confirmed',
+				rootId: spec.rootId,
+				count: 1,
+			});
+			seq += 1;
+		}
+	}
+	assert.equal(rows.length, 2000);
+	const expectedOrder = [...rootSpecs]
+		.sort((a, b) => (b.buildCount - a.buildCount) || (b.rowCount - a.rowCount) || (`root:${a.rootId}`).localeCompare(`root:${b.rootId}`))
+		.map((s) => s.rootId);
+
 	const out = mod.groupFindingsRecurrence(rows);
 	assert.equal(out.totalRows, 2000);
 	assert.equal(out.totalCount, 2000);
 	assert.equal(out.groupCount, 40);
-	assert.equal(out.recurringCount, 40);
-	assert.equal(out.groups[0].rootId, 'root-00');
+	assert.equal(out.recurringCount, 32);
+	assert.deepEqual(out.groups.map((g) => g.rootId), expectedOrder);
+	assert.equal(out.groups[0].rootId, 'root-29');
+	assert.equal(out.groups[1].rootId, 'root-39');
 	assert.equal(out.groups[0].repeatLabel, 'Repeat 5x');
-	assert.equal(out.groups[0].totalCount, 50);
+	assert.equal(out.groups[0].totalCount, 60);
 });
 
 // why: catches standalone CLI failing to emit valid JSON, following symlinked/hardlinked/oversized ledgers, leaking forbidden telemetry, or creating persistence files
@@ -480,6 +563,8 @@ test('U2 standalone CLI emits valid driftDetail JSON, enforces 512 KiB and link 
 	const symRepo = fs.realpathSync.native(makeTempDir('drift-ledg-sym-'));
 	const hardRepo = fs.realpathSync.native(makeTempDir('drift-ledg-hard-'));
 	const overRepo = fs.realpathSync.native(makeTempDir('drift-ledg-over-'));
+	const fakeHome = fs.realpathSync.native(makeTempDir('drift-home-'));
+	const cliEnv = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome };
 	try {
 		git(root, 'init', '-q', '-b', 'main');
 		writeParts(root, ['docs', 'ledger', 'findings.jsonl'], jsonl([
@@ -498,8 +583,10 @@ test('U2 standalone CLI emits valid driftDetail JSON, enforces 512 KiB and link 
 		]));
 		writeParts(root, ['.git', 'triage-spans.jsonl'], jsonl([{ at: '2026-12-25T10:02:00Z', mark: 'FORBIDDEN_SHADOW_LEAK' }]));
 
-		const r = spawnSync(process.execPath, [DRIFT_DETAIL, '--root', root, '--json'], { cwd: root, encoding: 'utf8', windowsHide: true });
+		const r = spawnSync(process.execPath, [DRIFT_DETAIL, '--root', root, '--json'], { cwd: root, env: cliEnv, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+		assert.equal(r.signal, null);
 		assert.equal(r.status, 0, `drift-detail CLI failed: ${r.stderr}`);
+		assert.deepEqual(fs.readdirSync(fakeHome), [], 'CLI must write nothing into HOME/USERPROFILE');
 		assert.ok(!r.stdout.includes('FORBIDDEN_SHADOW_LEAK'), 'forbidden shadow telemetry leaked into drift-detail output');
 		assert.ok(!r.stdout.includes('"exploring"'), 'fake exploring state leaked into drift-detail output');
 		const snap = JSON.parse(r.stdout);
@@ -508,10 +595,16 @@ test('U2 standalone CLI emits valid driftDetail JSON, enforces 512 KiB and link 
 		assert.equal(snap.driftObservations.counts.staleSha, 1);
 		assert.equal(snap.findings.recurringCount, 1);
 		assert.equal(snap.findings.ledgerErrors, 0);
+		assert.equal(snap.findings.truncated, false);
+		assert.equal(snap.findings.symlinkBlocked, false);
+		assert.equal(snap.findings.readError, null);
 		assert.equal(snap.findings.groups[0].repeatLabel, 'Repeat 3x');
 		assert.equal(snap.findings.groups[0].seenInLabel, 'Seen in v2.5.4, v2.5.5, v2.6.0');
 		assert.equal(snap.asks.recurringCount, 0, 'ask without rootId is not counted as recurring');
 		assert.equal(snap.asks.ledgerErrors, 0);
+		assert.equal(snap.asks.truncated, false);
+		assert.equal(snap.asks.symlinkBlocked, false);
+		assert.equal(snap.asks.readError, null);
 		assert.equal(snap.asks.groups[0].repeatLabel, null);
 		assert.deepEqual(snap.ledgerErrors, { findings: 0, asks: 0 });
 		// NG #265: zero persistence files written
@@ -526,12 +619,13 @@ test('U2 standalone CLI emits valid driftDetail JSON, enforces 512 KiB and link 
 		// Refused ledger rows surface in ledgerErrors instead of silently disappearing
 		fs.appendFileSync(path.join(root, 'docs', 'ledger', 'findings.jsonl'), '{"id":"F-bad","verdict":"bogus"}\n');
 		fs.appendFileSync(path.join(root, 'docs', 'ledger', 'asks.jsonl'), '{corrupt ask json\n');
-		const rErr = spawnSync(process.execPath, [DRIFT_DETAIL, '--root', root, '--json'], { cwd: root, encoding: 'utf8', windowsHide: true });
+		const rErr = spawnSync(process.execPath, [DRIFT_DETAIL, '--root', root, '--json'], { cwd: root, env: cliEnv, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+		assert.equal(rErr.signal, null);
 		assert.equal(rErr.status, 0, `drift-detail CLI with refused rows failed: ${rErr.stderr}`);
 		const snapErr = JSON.parse(rErr.stdout);
 		assert.equal(snapErr.findings.recurringCount, 1, 'clean rows still grouped');
 		assert.ok(snapErr.findings.ledgerErrors >= 1, 'findings refused row surfaced');
-		assert.ok(snapErr.asks.ledgerErrors >= 1, 'asks refused row surfaced');
+		assert.equal(snapErr.asks.ledgerErrors, 1, 'asks refused row surfaced with exact error count');
 		assert.equal(snapErr.ledgerErrors.findings, snapErr.findings.ledgerErrors);
 		assert.equal(snapErr.ledgerErrors.asks, snapErr.asks.ledgerErrors);
 
@@ -545,55 +639,63 @@ test('U2 standalone CLI emits valid driftDetail JSON, enforces 512 KiB and link 
 		git(symRepo, 'init', '-q', '-b', 'main');
 		fs.mkdirSync(path.join(symRepo, 'docs'), { recursive: true });
 		fs.symlinkSync(outside, path.join(symRepo, 'docs', 'ledger'), 'junction');
-		const rSym = spawnSync(process.execPath, [DRIFT_DETAIL, '--root', symRepo, '--json'], { cwd: symRepo, encoding: 'utf8', windowsHide: true });
+		const rSym = spawnSync(process.execPath, [DRIFT_DETAIL, '--root', symRepo, '--json'], { cwd: symRepo, env: cliEnv, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+		assert.equal(rSym.signal, null);
 		assert.equal(rSym.status, 0, `CLI on symlinked ledger dir failed: ${rSym.stderr}`);
 		assert.ok(!rSym.stdout.includes('OUTSIDE_LEDGER_LEAK'));
 		assert.ok(!rSym.stdout.includes('OUTSIDE_ASK_LEAK'));
 		const snapSym = JSON.parse(rSym.stdout);
 		assert.equal(snapSym.findings.groupCount, 0);
 		assert.equal(snapSym.asks.groupCount, 0);
-		assert.ok(snapSym.findings.ledgerErrors >= 1);
-		assert.ok(snapSym.asks.ledgerErrors >= 1);
+		assert.equal(snapSym.findings.ledgerErrors, 1);
+		assert.equal(snapSym.asks.ledgerErrors, 1);
+		assert.equal(snapSym.findings.symlinkBlocked, true);
+		assert.equal(snapSym.asks.symlinkBlocked, true);
+		assert.equal(snapSym.findings.truncated, false);
+		assert.equal(snapSym.asks.truncated, false);
+		assert.equal(snapSym.findings.readError, 'SYMLINK_REJECTED');
+		assert.equal(snapSym.asks.readError, 'SYMLINK_REJECTED');
 
-		// Hardlinked ledger file (nlink > 1) and file symlink (when platform permits) refused fail-closed
+		// Hardlinked ledger files (nlink > 1) for BOTH findings and asks refused fail-closed unconditionally
 		git(hardRepo, 'init', '-q', '-b', 'main');
 		fs.mkdirSync(path.join(hardRepo, 'docs', 'ledger'), { recursive: true });
 		fs.linkSync(path.join(outside, 'findings.jsonl'), path.join(hardRepo, 'docs', 'ledger', 'findings.jsonl'));
-		let madeAskSym = false;
-		try {
-			fs.symlinkSync(path.join(outside, 'asks.jsonl'), path.join(hardRepo, 'docs', 'ledger', 'asks.jsonl'), 'file');
-			madeAskSym = true;
-		} catch (e) {
-			if (!e || (e.code !== 'EPERM' && e.code !== 'EACCES')) throw e;
-		}
-		const rHard = spawnSync(process.execPath, [DRIFT_DETAIL, '--root', hardRepo, '--json'], { cwd: hardRepo, encoding: 'utf8', windowsHide: true });
+		fs.linkSync(path.join(outside, 'asks.jsonl'), path.join(hardRepo, 'docs', 'ledger', 'asks.jsonl'));
+		const rHard = spawnSync(process.execPath, [DRIFT_DETAIL, '--root', hardRepo, '--json'], { cwd: hardRepo, env: cliEnv, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+		assert.equal(rHard.signal, null);
 		assert.equal(rHard.status, 0, `CLI on hardlinked ledger failed: ${rHard.stderr}`);
 		assert.ok(!rHard.stdout.includes('OUTSIDE_LEDGER_LEAK'));
+		assert.ok(!rHard.stdout.includes('OUTSIDE_ASK_LEAK'));
 		const snapHard = JSON.parse(rHard.stdout);
 		assert.equal(snapHard.findings.groupCount, 0);
-		assert.ok(snapHard.findings.ledgerErrors >= 1);
-		if (madeAskSym) {
-			assert.ok(!rHard.stdout.includes('OUTSIDE_ASK_LEAK'));
-			assert.equal(snapHard.asks.groupCount, 0);
-			assert.ok(snapHard.asks.ledgerErrors >= 1);
-		}
+		assert.equal(snapHard.asks.groupCount, 0);
+		assert.equal(snapHard.findings.ledgerErrors, 1);
+		assert.equal(snapHard.asks.ledgerErrors, 1);
+		assert.equal(snapHard.findings.symlinkBlocked, true);
+		assert.equal(snapHard.asks.symlinkBlocked, true);
+		assert.equal(snapHard.findings.truncated, false);
+		assert.equal(snapHard.asks.truncated, false);
+		assert.equal(snapHard.findings.readError, 'HARDLINK_REJECTED');
+		assert.equal(snapHard.asks.readError, 'HARDLINK_REJECTED');
+		assert.deepEqual(fs.readdirSync(fakeHome), [], 'CLI still wrote nothing into HOME/USERPROFILE across all runs');
 
 		// Bounded 512 KiB canonical cap refusal in readLedgerSafe (small custom cap + >512 KiB file)
 		const capRes = mod.readLedgerSafe(root, 'findings', 16);
-		assert.deepEqual(capRes, { rows: [], ledgerErrors: 1 }, 'oversized ledger refused with ledgerErrors: 1');
+		assert.deepEqual(capRes, { rows: [], ledgerErrors: 1, truncated: true, symlinkBlocked: false, readError: 'FILE_OVERSIZE' }, 'oversized ledger refused with ledgerErrors: 1');
 
 		git(overRepo, 'init', '-q', '-b', 'main');
 		const validRow = JSON.stringify({ id: 'F-big', build: 'v2.6.0', ts: '2026-12-25T10:00:00Z', evRef: 'EVT-BIG', stage: 'sweep', severity: 'low', verdict: 'confirmed', rootId: 'big-ledger-root', count: 1 }) + '\n';
 		const needRows = Math.ceil((CANONICAL_CAP + 4096) / Buffer.byteLength(validRow, 'utf8'));
 		writeParts(overRepo, ['docs', 'ledger', 'findings.jsonl'], validRow.repeat(needRows));
 		const overLedgerRes = mod.readLedgerSafe(overRepo, 'findings', CANONICAL_CAP * 2);
-		assert.deepEqual(overLedgerRes, { rows: [], ledgerErrors: 1 }, 'ledger over canonical 512 KiB cap is refused even with larger requested cap');
+		assert.deepEqual(overLedgerRes, { rows: [], ledgerErrors: 1, truncated: true, symlinkBlocked: false, readError: 'FILE_OVERSIZE' }, 'ledger over canonical 512 KiB cap is refused even with larger requested cap');
 	} finally {
 		rmSafe(root);
 		rmSafe(outside);
 		rmSafe(symRepo);
 		rmSafe(hardRepo);
 		rmSafe(overRepo);
+		rmSafe(fakeHome);
 	}
 });
 
