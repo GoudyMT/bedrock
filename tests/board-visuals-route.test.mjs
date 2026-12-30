@@ -8,8 +8,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
+import kitTemp from '../project/.claude/kit-temp.cjs';
 import {
 	BOARD_CSP_HEADER,
 	BOARD_SCHEMA_VERSION,
@@ -26,17 +26,12 @@ const VALID_SVG = [
 	'</svg>',
 ].join('\n');
 
-function sandboxBase() {
-	const root = process.env.KIT_TEST_SANDBOX_ROOT;
-	if (typeof root === 'string' && root.trim() !== '') {
-		fs.mkdirSync(root, { recursive: true });
-		return root;
-	}
-	return os.tmpdir();
-}
-
 function makeWorkspace(prefix = 'board-vis-') {
-	const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(sandboxBase(), prefix)));
+	const rootEnv = process.env.KIT_TEST_SANDBOX_ROOT;
+	const rawDir = typeof rootEnv === 'string' && rootEnv.trim() !== ''
+		? (fs.mkdirSync(rootEnv, { recursive: true }), fs.mkdtempSync(path.join(rootEnv, prefix)))
+		: kitTemp.makeTemp(prefix);
+	const dir = fs.realpathSync.native(rawDir);
 	const root = path.join(dir, 'repo');
 	const common = path.join(dir, 'common');
 	fs.mkdirSync(root, { recursive: true });

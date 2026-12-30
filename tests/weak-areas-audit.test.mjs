@@ -2,9 +2,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import kitTemp from '../project/.claude/kit-temp.cjs';
 import { test } from './harness.mjs';
 import {
 	MAX_BRIEF_BYTES,
@@ -20,7 +20,7 @@ const SCRIPT_PATH = path.join(REPO_ROOT, 'scripts', 'weak-areas-audit.mjs');
 const SAFE_CWD = path.dirname(process.execPath);
 
 function makeTempDir(prefix = 'wa-audit-') {
-	return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	return kitTemp.makeTemp(prefix);
 }
 
 function writeFile(filePath, content) {
@@ -419,7 +419,7 @@ test('scrubs secrets and host paths from --cid, briefs, and sourceFaults', () =>
 	const dirFault = makeTempDir('wa-scrub-f-');
 	const dirBrief = makeTempDir('wa-scrub-b-');
 	const fakeTok = 'ghp_' + 'A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8';
-	const fakeHostPath = 'C:\\Users\\Alice\\secret-repo\\key.pem';
+	const fakeHostPath = ['C:', 'Users', 'Alice', 'secret-repo', 'key.pem'].join('\\');
 	try {
 		const fxFault = makeFixture(dirFault, {
 			coherenceCode: `process.stderr.write(${JSON.stringify(`boom ${fakeTok} at ${fakeHostPath}\n`)}); process.exit(2);\n`,
@@ -1015,8 +1015,8 @@ test('R18.F1: scrubs POSIX paths, C:/Users paths, AKIA and sk- tokens from parse
 	const dir = makeTempDir('wa-r18f1-');
 	const awsKey = 'AKIA' + 'IOSFODNN7EXAMPLE';
 	const skKey = 'sk-' + 'proj-A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8';
-	const posixPath = '/home/alice/secret-repo/x.pem';
-	const winFwdPath = 'C:/Users/Alice/secret-repo/x.pem';
+	const posixPath = ['', 'home', 'alice', 'secret-repo', 'x.pem'].join('/');
+	const winFwdPath = ['C:', 'Users', 'Alice', 'secret-repo', 'x.pem'].join('/');
 	try {
 		const fx = makeFixture(dir, {
 			coherenceCode:

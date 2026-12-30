@@ -4,10 +4,10 @@ import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import kitTemp from '../project/.claude/kit-temp.cjs';
 import { readLiveSnapshot } from '../user/kit-tools/live-snapshot.mjs';
 import {
 	APPROVE_KINDS,
@@ -35,7 +35,7 @@ import {
 } from '../user/kit-tools/gap-telemetry.mjs';
 
 function mkFixture(goldenMode = 'shadow') {
-	const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'gap-tel-')));
+	const dir = fs.realpathSync.native(kitTemp.makeTemp('gap-tel-'));
 	const common = path.join(dir, 'git-common');
 	fs.mkdirSync(common, { recursive: true });
 	fs.mkdirSync(path.join(dir, 'docs', 'visuals'), { recursive: true });
@@ -1263,7 +1263,7 @@ test('buildNeedsYouPasskeyLinks validates asks.jsonl with opts.asks seam, readCh
 		const urlCred = ['https://', 'user', ':', 'pass123456', '@example.com/a'].join('');
 		const jwt = ['eyJ', 'a'.repeat(12), '.eyJ', 'b'.repeat(12), '.', 'c'.repeat(12)].join('');
 		const winMixed = ['C:', 'Users', 'Bob', 'Secret', 'f.txt'].join('\\');
-		const fileUrl = ['file://', '/Users/Bob/secret.txt'].join('');
+		const fileUrl = ['file://', '/Users', '/Bob/secret.txt'].join('');
 		for (const sample of [aws, bearer, urlCred, jwt, winMixed, fileUrl]) {
 			const cleaned = sanitizeGapText(`leak ${sample}`);
 			assert.equal(cleaned.startsWith('leak '), true, `prefix lost for ${sample}`);

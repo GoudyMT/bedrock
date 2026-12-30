@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import kitTemp from '../project/.claude/kit-temp.cjs';
 import { test } from './harness.mjs';
 import {
 	REDACTED_PATH,
@@ -32,7 +32,7 @@ import {
 } from '../user/kit-tools/stream-readers.mjs';
 
 function mkTempFixture() {
-	const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'stream-readers-')));
+	const dir = fs.realpathSync.native(kitTemp.makeTemp('stream-readers-'));
 	const common = path.join(dir, 'git-common');
 	fs.mkdirSync(common, { recursive: true });
 	fs.mkdirSync(path.join(dir, 'docs', 'ledger'), { recursive: true });

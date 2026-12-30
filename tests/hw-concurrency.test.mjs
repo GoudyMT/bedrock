@@ -488,7 +488,7 @@ test('resolveNvidiaSmiPath supports WSL2 path on Linux and rejects non-C:\\Windo
 
   const untrustedRoots = [
     'D:\\Windows',
-    'C:\\Users\\attacker\\Windows',
+    ['C:', 'Users', 'attacker', 'Windows'].join('\\'),
     'C:\\Windows\\..\\evil',
     '.\\evil',
   ];

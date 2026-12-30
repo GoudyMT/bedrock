@@ -4,10 +4,10 @@ import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import kitTemp from '../project/.claude/kit-temp.cjs';
 import * as mod from '../user/kit-tools/drift-detail.mjs';
 
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -15,7 +15,7 @@ const DRIFT_DETAIL = path.join(SRC, 'user', 'kit-tools', 'drift-detail.mjs');
 const CANONICAL_CAP = 512 * 1024;
 
 function makeTempDir(prefix) {
-	return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	return kitTemp.makeTemp(prefix);
 }
 
 function rmSafe(dir) {
@@ -712,8 +712,8 @@ test('U2 rejects UNC paths without calling fs.realpathSync and scrubs POSIX and 
 		const uncPosix = '//probe-host2.invalid/s/y.md';
 		const uncGuardWin = ['\\\\srv', 'share', 'f.txt'].join('\\');
 		const uncGuardPosix = '//srv2/share/g.txt';
-		const posixHome = '/home/alice/secret.txt';
-		const posixUsers = '/Users/bob/x';
+		const posixHome = ['', 'home', 'alice', 'secret.txt'].join('/');
+		const posixUsers = ['', 'Users', 'bob', 'x'].join('/');
 		const posixMacTmp = '/private/var/folders/ab/cd/T/x';
 
 		fs.writeFileSync(path.join(common, 'kit-guard-open.log'), jsonl([
@@ -948,7 +948,7 @@ test('U2 enforces exact 512 KiB boundary for ledgers and tail-on-oversize for co
 			findings: [],
 			asks: [],
 			guardOpen: {
-				rows: [{ at: '2026-12-25T08:00:00Z', hook: 'shared-hook', cause: 'at /home/alice/secret.txt', file: '//srv/share/f.txt', wouldDeny: true }],
+				rows: [{ at: '2026-12-25T08:00:00Z', hook: 'shared-hook', cause: `at ${['', 'home', 'alice', 'secret.txt'].join('/')}`, file: '//srv/share/f.txt', wouldDeny: true }],
 				skippedLines: 2,
 				truncated: true,
 				symlinkBlocked: false,

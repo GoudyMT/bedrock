@@ -5,8 +5,8 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import kitTemp from '../project/.claude/kit-temp.cjs';
 import { test } from './harness.mjs';
 import {
 	LIVE_LOG_FILES,
@@ -28,7 +28,7 @@ import {
 } from '../user/kit-tools/live-snapshot.mjs';
 
 function mkTempDir(prefix = 'live-snapshot-') {
-	return fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+	return fs.realpathSync.native(kitTemp.makeTemp(prefix));
 }
 
 function sha16(text) {
@@ -554,7 +554,7 @@ test('guarantees read-only operation with zero writes and pure ASCII source', ()
 	}
 });
 
-// why: guards R2.F5 unterminated JSONL tail ignore, R9.F2 contractId disambiguation, R9.F3 CRLF sha16 parity, and R9.F6 opaque READ_FAULT
+// why: catches R2.F5 unterminated JSONL tail leaks, R9.F2 contractId collisions, R9.F3 CRLF sha16 drift, and R9.F6 raw error leaks
 test('ignores unterminated JSONL tails, emits contractId across worktrees, hashes CRLF raw bytes, and maps non-SafeReadError to READ_FAULT', () => {
 	const dir = mkTempDir();
 	try {
@@ -645,7 +645,7 @@ test('ignores unterminated JSONL tails, emits contractId across worktrees, hashe
 	}
 });
 
-// why: guards R9.F4 exact newline-boundary tail preservation and R16.F3 monotonic newest-tail ordering
+// why: catches R9.F4 dropped newline-boundary tail rows and R16.F3 non-monotonic tail ordering
 test('tail mode keeps newest monotonic seq rows and preserves first complete row on exact newline boundary', () => {
 	const dir = mkTempDir();
 	try {
@@ -717,7 +717,7 @@ test('tail mode keeps newest monotonic seq rows and preserves first complete row
 	}
 });
 
-// why: guards R9.F5 commonSha16 provenance enforcement and R16.F2 resolveLiveSnapshot fallback, forged rejection, and idempotence
+// why: catches R9.F5 missing commonSha16 provenance and R16.F2 forged or non-idempotent resolveLiveSnapshot results
 test('resolveLiveSnapshot enforces commonSha16 provenance, rejects forged snapshots, and is idempotent across fresh reads', () => {
 	const dir = mkTempDir();
 	try {
@@ -773,7 +773,7 @@ test('resolveLiveSnapshot enforces commonSha16 provenance, rejects forged snapsh
 	}
 });
 
-// why: guards R16.F1 strict read-only spyFs, file hash/mtime immutability, import allowlist, and R16.F5 zero fd leaks
+// why: catches R16.F1 unexpected writes, mutated file hashes/mtimes, disallowed imports, and R16.F5 fd leaks
 test('strict read-only spyFs blocks write flags, verifies zero fd leaks, hashes all 7 logs, and allowlists imports', () => {
 	const dir = mkTempDir();
 	try {
@@ -856,7 +856,7 @@ test('strict read-only spyFs blocks write flags, verifies zero fd leaks, hashes 
 	}
 });
 
-// why: guards R16.F4 mocked symlink/ancestor/TOCTOU dev+nlink+size faults and R16.F5 zero fd leaks on every error path
+// why: catches R16.F4 bypassed symlink/ancestor/TOCTOU dev+nlink+size swaps and R16.F5 fd leaks on error paths
 test('rejects mocked file symlink, mid-path symlink ancestor, and TOCTOU dev/nlink/size swaps without fd leaks', () => {
 	const dir = mkTempDir();
 	try {
@@ -971,7 +971,7 @@ test('rejects mocked file symlink, mid-path symlink ancestor, and TOCTOU dev/nli
 	}
 });
 
-// why: guards R16.F6 scrubbing across all 7 logs including nested arrays, object keys, and exact non-ASCII replacement
+// why: catches R16.F6 unscrubbed secrets, host paths, nested keys, or non-ASCII leaks across all 7 logs
 test('scrubs secrets, host paths, traversal segments, and non-ASCII across all 7 logs including nested arrays and object keys', () => {
 	const dir = mkTempDir();
 	try {
@@ -1027,7 +1027,7 @@ test('scrubs secrets, host paths, traversal segments, and non-ASCII across all 7
 	}
 });
 
-// why: guards R16.F7 edge inputs (empty, array/null JSON, BOM, invalid maxBytes) and R16.F8 no-arg host isolation
+// why: catches R16.F7 edge input crashes (empty, array/null JSON, BOM, invalid maxBytes) and R16.F8 host HOME leakage
 test('handles edge inputs (empty, []/null JSON, BOM, bad maxBytes, laneState cap) and isolates no-arg calls from host HOME', () => {
 	const dir = mkTempDir();
 	const prevHome = process.env.HOME;
