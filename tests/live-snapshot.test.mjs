@@ -401,13 +401,13 @@ test('tolerates 30 percent corrupt JSONL lines and torn tails with exact skipped
 		// 7 valid + 3 corrupt ending cleanly with newline (not a torn tail).
 		fs.writeFileSync(path.join(common, 'kit-fix-rounds.jsonl'), [...good, ...bad].join('\n') + '\n');
 
-		// Single valid line with no trailing newline (valid, not torn).
+		// Single line with no trailing newline is ignored as an in-progress torn tail (R2.F5).
 		fs.writeFileSync(path.join(common, 'kit-sweep-approvals.jsonl'), JSON.stringify({ kind: 'decision', decision: 'approved' }));
 
 		const snap = readLiveSnapshot({ commonDir: common });
 
 		assert.equal(snap.logs.events.rows.length, 7);
-		assert.equal(snap.logs.events.skippedLines, 4);
+		assert.equal(snap.logs.events.skippedLines, 3);
 		assert.equal(snap.logs.events.tornTail, true);
 		assert.equal(snap.logs.events.truncated, true);
 		assert.equal(snap.logs.events.readError, null);
@@ -418,12 +418,13 @@ test('tolerates 30 percent corrupt JSONL lines and torn tails with exact skipped
 		assert.equal(snap.logs.fixRounds.truncated, false);
 		assert.equal(snap.logs.fixRounds.readError, null);
 
-		assert.equal(snap.logs.sweepApprovals.rows.length, 1);
+		assert.equal(snap.logs.sweepApprovals.rows.length, 0);
+		assert.deepEqual(snap.logs.sweepApprovals.lineSha16s, []);
 		assert.equal(snap.logs.sweepApprovals.skippedLines, 0);
-		assert.equal(snap.logs.sweepApprovals.tornTail, false);
-		assert.equal(snap.logs.sweepApprovals.truncated, false);
+		assert.equal(snap.logs.sweepApprovals.tornTail, true);
+		assert.equal(snap.logs.sweepApprovals.truncated, true);
 
-		assert.equal(snap.summary.skippedLines, 7);
+		assert.equal(snap.summary.skippedLines, 6);
 		assert.equal(snap.summary.truncated, true);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
@@ -667,8 +668,9 @@ test('tail mode keeps newest monotonic seq rows and preserves first complete row
 		fs.writeFileSync(textPath, textContent);
 
 		// Case 1: Mid-line tail offset (not on \n boundary) keeps newest contiguous seqs and drops seq 0.
-		const rowBytes = Buffer.byteLength(jsonlLines[0] + '\n', 'utf8');
-		const midCap = rowBytes * 10 + Math.floor(rowBytes / 2);
+		const last10Bytes = Buffer.byteLength(jsonlLines.slice(70).join('\n') + '\n', 'utf8');
+		const rowBytes = Buffer.byteLength(jsonlLines[79] + '\n', 'utf8');
+		const midCap = last10Bytes + Math.floor(rowBytes / 2);
 		const midSnap = readLiveSnapshot({ commonDir: common, maxBytes: midCap });
 
 		const midRows = midSnap.logs.events.rows;
@@ -692,7 +694,7 @@ test('tail mode keeps newest monotonic seq rows and preserves first complete row
 		assert.equal(midGate.some((l) => l.includes('seq=000')), false);
 
 		// Case 2 (R9.F4): Exact \n-boundary tail offset preserves the first complete row in the window.
-		const exactJsonlCap = rowBytes * 10;
+		const exactJsonlCap = last10Bytes;
 		const exactJsonl = readSafeJsonl(jsonlPath, { stopAt: common, maxBytes: exactJsonlCap });
 		assert.equal(exactJsonl.truncated, true);
 		assert.equal(exactJsonl.rows.length, 10);
@@ -998,7 +1000,7 @@ test('scrubs secrets, host paths, traversal segments, and non-ASCII across all 7
 		}) + '\n');
 		fs.writeFileSync(path.join(common, 'kit-lane-state.json'), JSON.stringify({
 			epoch: 2,
-			[`lane_${winPath}`]: [fakeGh, unixPath],
+			[`lane-${winPath}`]: [fakeGh, unixPath],
 		}) + '\n');
 		fs.writeFileSync(path.join(common, 'kit-spend-state.json'), JSON.stringify({
 			run: fakeGl,
