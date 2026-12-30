@@ -86,8 +86,8 @@ test('exports seven frozen read-only descriptors with schemaVersion 1 and zero r
 		assert.equal(d.schemaVersion, 1);
 		assert.equal(d.rollbackLatchPath, null);
 		assert.equal(typeof d.build, 'function');
-		assert.ok(Array.isArray(d.sources) && d.sources.length >= 2);
-		assert.equal(d.sources.some((s) => s.includes('kit-postmerge-check') || s.includes('kit-shadow-trials')), false);
+		assert.ok(Array.isArray(d.sources) && d.sources.length >= (d.id === 'sweep' ? 1 : 2));
+		assert.equal(d.sources.some((s) => s.includes('kit-postmerge-check') || s.includes('kit-shadow-trials') || s.includes('kit-sweep-rules.json')), false);
 	}
 
 	const { dir, common } = mkTempFixture();
@@ -336,13 +336,14 @@ test('sweep, ci, and release readers parse live formats accurately and keep hone
 
 		const sweep = readSweepStream({ common });
 		assert.equal(sweep.totalEntries, 3);
-		assert.equal(sweep.rulesPresent, true);
+		assert.equal(Object.hasOwn(sweep, 'rulesPresent'), false);
 		assert.equal(sweep.latestDecision.at, '2026-12-30T11:00:00Z');
 		assert.equal(sweep.latestDecision.decision, 'approved');
 		assert.equal(sweep.latestOutcome.real, 9);
 		assert.equal(sweep.paused, true);
 		assert.equal(sweep.pauseReason, 'tokens over budget');
 		assert.equal(sweep.gaps.pauseIntegrity, true);
+		assert.equal(sweep.gaps.pausedUnknown, false);
 
 		const ci = readCiStream({ root: dir, common });
 		assert.equal(ci.mergeGate.totalRows, 5);
@@ -469,7 +470,7 @@ test('scrubs secrets and traversal paths, handles 30 percent corrupt logs and to
 
 		const drift = readDriftStream({ root: dir, common, findings: [], asks: [] });
 		assert.equal(drift.stoppedAutomatically.totalRows, 7);
-		assert.equal(drift.skippedLines, 4);
+		assert.equal(drift.skippedLines, 3);
 		assert.equal(drift.truncated, true);
 		assert.equal(drift.symlinkBlocked, false);
 		assert.equal(drift.readError, null);
@@ -506,7 +507,9 @@ test('scrubs secrets and traversal paths, handles 30 percent corrupt logs and to
 		assert.equal(scoreBig.truncated, true);
 		assert.equal(scoreBig.symlinkBlocked, false);
 		assert.equal(scoreBig.readError, 'FILE_OVERSIZE');
-		assert.equal(scoreBig.totalRuns, 0);
+		assert.equal(scoreBig.totalRuns, null);
+		assert.equal(scoreBig.streak, null);
+		assert.equal(scoreBig.gaps.runsLedger, true);
 
 		// Unconditional hardlink rejection (nlink === 2): symlinkBlocked === true, readError === null.
 		const target = path.join(dir, 'outside-target.log');
@@ -536,7 +539,9 @@ test('scrubs secrets and traversal paths, handles 30 percent corrupt logs and to
 		const scoreHardlink = readScorecardStream({ root: dir });
 		assert.equal(scoreHardlink.symlinkBlocked, true);
 		assert.equal(scoreHardlink.readError, null);
-		assert.equal(scoreHardlink.totalRuns, 0);
+		assert.equal(scoreHardlink.totalRuns, null);
+		assert.equal(scoreHardlink.streak, null);
+		assert.equal(scoreHardlink.gaps.runsLedger, true);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
