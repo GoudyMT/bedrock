@@ -2,10 +2,13 @@
 // and CLI tests for all 7 read-only stream readers built over live-snapshot.mjs and safe-read.mjs.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import { test } from './harness.mjs';
+import * as streamReadersMod from '../user/kit-tools/stream-readers.mjs';
 import {
 	REDACTED_PATH,
 	REDACTED_SECRET,
@@ -781,7 +784,7 @@ test('R2.F6 and R6.F6: readDriftStream counts active ledger rows only, accepts f
 
 // why: catches R10.F2 missing export or torn trailing line counted as skippedLine in readLedgerSafe
 test('R10.F2: exported readLedgerSafe ignores torn trailing line without counting skippedLines and fails closed on oversize', async () => {
-	const mod = await import('../user/kit-tools/stream-readers.mjs');
+	const mod = streamReadersMod;
 	assert.equal(typeof mod.readLedgerSafe, 'function');
 	const { dir } = mkTempFixture();
 	try {
@@ -986,8 +989,6 @@ test('R17.F3: CLI discovers .git common dir after git init, returns seeded unit,
 
 // why: catches R17.F4 filesystem mutations, unallowlisted imports, or write-method calls during snapshot execution
 test('R17.F4: zero-writes invariant verified by content hashes, mtimes, throwing fs Proxy, and source import allowlist', async () => {
-	const crypto = await import('node:crypto');
-	const { fileURLToPath } = await import('node:url');
 	const { dir, common } = mkTempFixture();
 	try {
 		const evFile = path.join(common, 'kit-events.jsonl');
@@ -1051,6 +1052,23 @@ test('R17.F4: zero-writes invariant verified by content hashes, mtimes, throwing
 		for (const spec of imports) {
 			assert.ok(allowlist.has(spec), `unexpected import specifier: ${spec}`);
 		}
+		// F4: verify copied lane constants in gap-telemetry.mjs and stream-readers.mjs match lane-ctl.mjs.
+		const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+		const laneCtlSrc = fs.readFileSync(path.join(repoRoot, 'user', 'kit-tools', 'lane-ctl.mjs'), 'utf8');
+		const gapSrc = fs.readFileSync(path.join(repoRoot, 'user', 'kit-tools', 'gap-telemetry.mjs'), 'utf8');
+		const readConst = (text, re, label) => {
+			const m = text.match(re);
+			assert.ok(m, `missing ${label}`);
+			return Number(m[1]);
+		};
+		const laneMax = readConst(laneCtlSrc, /export\s+const\s+MAX_LANES\s*=\s*(\d+)\s*;/, 'lane-ctl MAX_LANES');
+		const laneStateMax = readConst(laneCtlSrc, /export\s+const\s+STATE_MAX_BYTES\s*=\s*(\d+)\s*;/, 'lane-ctl STATE_MAX_BYTES');
+		assert.equal(laneMax, 4);
+		assert.equal(laneStateMax, 16384);
+		assert.equal(readConst(gapSrc, /const\s+MAX_LANES\s*=\s*(\d+)\s*;/, 'gap-telemetry MAX_LANES'), laneMax);
+		assert.equal(readConst(gapSrc, /const\s+LANE_STATE_MAX_BYTES\s*=\s*(\d+)\s*;/, 'gap-telemetry LANE_STATE_MAX_BYTES'), laneStateMax);
+		assert.equal(readConst(src, /const\s+MAX_LANES\s*=\s*(\d+)\s*;/, 'stream-readers MAX_LANES'), laneMax);
+		assert.equal(readConst(src, /const\s+STATE_MAX_BYTES\s*=\s*(\d+)\s*;/, 'stream-readers STATE_MAX_BYTES'), laneStateMax);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}

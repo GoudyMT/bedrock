@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import { test } from './harness.mjs';
+import * as weakAreasMod from '../scripts/weak-areas-audit.mjs';
 import {
 	MAX_BRIEF_BYTES,
 	parseArgs,
@@ -875,7 +876,7 @@ test('R4.F1: resolves git worktree .git file and commondir to pass guard-log to 
 
 // why: catches dishonest clean report when latency scans 0 guard logs and 0 transcripts (R4.F2).
 test('R4.F2: propagates latency scan counts and reports honest [GAP] and latency: no data when 0 files scanned', async () => {
-	const { formatHumanReport } = await import('../scripts/weak-areas-audit.mjs');
+	const { formatHumanReport } = weakAreasMod;
 	const dir = makeTempDir('wa-r4f2-');
 	try {
 		const fx = makeFixture(dir, {
@@ -1161,7 +1162,7 @@ test('R18.F3: main() captures clean exit 0 output and ignores bypass env vars on
 
 // why: catches formatBrief exceeding 480B or emitting non-ASCII, unclamped --limit, accepted --limit 0, or broken tie-break sort (R18.F4).
 test('R18.F4: formatBrief truncates 2KB non-ASCII to <=480B ASCII ending in ..., clamps --limit 9999, rejects --limit 0, and sorts score-desc then id-asc', async () => {
-	const { formatBrief } = await import('../scripts/weak-areas-audit.mjs');
+	const { formatBrief } = weakAreasMod;
 	const nonAscii = String.fromCharCode(0x2014, 0x00e9, 0x2603);
 	const longChunk = `${'X'.repeat(2048)}${nonAscii}`;
 	const brief = formatBrief({

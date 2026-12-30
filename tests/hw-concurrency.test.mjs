@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import cp from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as hwMod from '../user/kit-tools/hw-concurrency.mjs';
 import {
   MIN_SLOTS,
   MAX_SLOTS,
@@ -109,6 +110,8 @@ test('RO_ROLES is a frozen read-only facade that cannot be mutated', () => {
   }
   assert.equal(RO_ROLES.has('write'), false);
   assert.equal(RO_ROLES.has('lock'), false);
+  assert.equal(Object.isFrozen(hwMod.HW_CONCURRENCY_ROLLBACK_CONFIG), true);
+  assert.equal(hwMod.HW_CONCURRENCY_ROLLBACK_CONFIG.rollbackLatchPath, null);
   assert.equal(RO_ROLES.has(''), false);
   assert.equal(RO_ROLES.has(null), false);
 
@@ -513,7 +516,7 @@ test('resolveNvidiaSmiPath supports WSL2 path on Linux and rejects non-C:\\Windo
 
 // why: catches GPU probe failure modes leaking raw exit codes or failing to cap gpu-unknown in computeAllowedSlots.
 test('GPU sync and async probes handle all failure modes deterministically with injected hooks', async () => {
-  const mod = await import('../user/kit-tools/hw-concurrency.mjs');
+  const mod = hwMod;
   assert.equal(typeof mod.probeGpuSync, 'function');
   assert.equal(typeof mod.probeGpuAsync, 'function');
 

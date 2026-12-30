@@ -70,6 +70,9 @@ test('U2 empty ledgers and absent logs return clean zeroed driftDetail with froz
 		assert.equal(mod.MAX_LOG_BYTES, CANONICAL_CAP);
 		assert.equal(mod.MAX_LEDGER_BYTES, CANONICAL_CAP);
 		assert.equal(Object.isFrozen(mod.DRIFT_DETAIL_STREAM_DESCRIPTOR), true);
+		assert.equal(Object.isFrozen(mod.DRIFT_DETAIL_ROLLBACK_CONFIG), true);
+		assert.equal(mod.DRIFT_DETAIL_ROLLBACK_CONFIG.rollbackLatchPath, null);
+		assert.equal(mod.DRIFT_DETAIL_STREAM_DESCRIPTOR.rollbackLatchPath, null);
 		assert.equal(mod.DRIFT_DETAIL_STREAM_DESCRIPTOR.id, 'driftDetail');
 		assert.equal(mod.DRIFT_DETAIL_STREAM_DESCRIPTOR.key, 'driftDetail');
 		assert.equal(mod.DRIFT_DETAIL_STREAM_DESCRIPTOR.schemaVersion, 1);
