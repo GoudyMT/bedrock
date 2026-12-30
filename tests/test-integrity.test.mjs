@@ -462,7 +462,7 @@ test('the PR body check fails a body that leaves out a retest: commit of the PR 
 	});
 	assert.equal(stdRes.status, 0, stdRes.stdout + stdRes.stderr);
 	assert.match(stdRes.stdout, /AUDIT PASSED/);
-	assert.doesNotMatch(stdRes.stdout + stdRes.stderr, /every retest: commit of the PR is named in the body/);
+	assert.doesNotMatch(stdRes.stdout + stdRes.stderr, /retest: commit/);
 
 	const lean = [
 		'## Commit hook: run server and related browser tests on commit',
@@ -501,7 +501,7 @@ test('the PR body check fails a body that leaves out a retest: commit of the PR 
 		encoding: 'utf8',
 	});
 	assert.equal(leanRes.status, 0, leanRes.stdout + leanRes.stderr);
-	assert.doesNotMatch(leanRes.stdout + leanRes.stderr, /every retest: commit of the PR is named in the body/);
+	assert.doesNotMatch(leanRes.stdout + leanRes.stderr, /retest: commit/);
 });
 
 // why: catches a changed parent test hidden by a merge, rename, case change, binary file or replace ref (K367 S2 bypass)

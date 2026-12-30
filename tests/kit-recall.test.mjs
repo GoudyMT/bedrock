@@ -529,10 +529,11 @@ test('a PR runs the reached tests and the security set, or every test; main save
   assert.ok(ci.includes('- name: Keep the coverage map part\n'), 'no step keeps each runner\'s part of the coverage map');
   assert.match(ci, /^  map-merge:$/m, 'no map-merge job joins the parts');
   const part = ci.split('- name: Keep the coverage map part\n')[1].split('- name:')[0];
-  assert.match(part, /if: github\.event_name != 'pull_request'[\s\S]*upload-artifact@[0-9a-f]{40}[\s\S]*name: test-map-part-/);
+  assert.match(part, /upload-artifact@[0-9a-f]{40}[\s\S]*name: test-map-part-/);
   assert.match(step('Every test, with the coverage map'), /if: github\.event_name != 'pull_request'[\s\S]*--map/);
   const merge = ci.split(/^  map-merge:$/m)[1].split(/^  [a-z-]+:$/m)[0];
-  assert.match(merge, /^    if: github\.event_name != 'pull_request'$/m);
+  assert.match(merge, /^    needs: \[unit-tests, lanes\]$/m);
+  assert.match(merge, /node scripts\/map-merge\.mjs/);
   const keep = ci.split('- name: Keep the coverage map\n')[1].split('- name:')[0];
   assert.match(keep, /upload-artifact@[0-9a-f]{40}[\s\S]*name: test-map\n/);
   const load = ci.split('- name: Load the coverage map for the base commit\n')[1].split('- name:')[0];

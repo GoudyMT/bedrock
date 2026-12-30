@@ -78,8 +78,8 @@ test('unit-tests and test-check read their matrix from needs.lanes.outputs, with
 		assert.ok(WANT.some((w) => w.length === tokens.length && w.every((t, i) => t === tokens[i])), job + ' steps before ' + judge + ': ' + JSON.stringify(tokens));
 	}
 	// The unit slice steps pack by the map's measured time when a map is present (M11): each passes --plan.
-	const unitSlices = steps(J['unit-tests'] || '').filter((s) => /test-run\.mjs [^\n]*--slice\b/.test(s) && !/--map\b/.test(s));
-	assert.equal(unitSlices.length, 2, 'the unit-tests job does not have its two slice steps');
+	const unitSlices = steps(J['unit-tests'] || '').filter((s) => /test-run\.mjs [^\n]*--slice\b/.test(s));
+	assert.equal(unitSlices.length, 3, 'the unit-tests job does not have its three slice steps');
 	for (const s of unitSlices) {
 		assert.match(s, /--plan\b/, 'a unit slice step does not pass --plan: ' + s.split('\n')[0]);
 		// --plan needs the map (the runner exits 2 without it), so it sits behind a guard: a -f test on the map file, or an
@@ -98,7 +98,7 @@ test('the lanes job runs the base commit\'s ci-size and no matrix value reaches 
 	// The unit and check outputs are checked as {shard|slice:[0..n-1]}, n from the array's length, not a comma count.
 	assert.doesNotMatch(lanes, /tr -cd ','/, 'a count of commas still stands for the array length');
 	assert.match(lanes, /\blength\b/, 'the matrix size is not read from the array length');
-	assert.match(lanes, /-le 6|-gt 6|<= ?6|> ?6|\[1-6\]/, 'the lanes job does not hold the runner count to 1..6');
+	assert.match(lanes, /-le 12|-gt 12|<= ?12|> ?12/, 'the lanes job does not hold the check runner count to 1..12');
 	assert.match(lanes, /-ge 1\b|-lt 1\b|>= ?1\b|< ?1\b|\[1-6\]/, 'the lanes job does not hold the runner count above 0');
 	assert.match(lanes, /\{\\?"shard\\?":\s*\\?\[/, 'the lanes job does not check the {"shard":[ shape of the unit output');
 	assert.match(lanes, /\{\\?"slice\\?":\s*\\?\[/, 'the lanes job does not check the {"slice":[ shape of the check output');
@@ -135,13 +135,14 @@ test('main push builds the map in slices and a map-merge job uploads tests/.map.
 	assert.ok(slicer, 'no job runs test-run.mjs --map --slice');
 	const sliceStep = steps(J[slicer]).find((s) => /test-run\.mjs --map --slice/.test(s)) || '';
 	assert.match(sliceStep, /^        if: .*github\.event_name (!= 'pull_request'|== 'push')/m, 'the sliced map step is not gated to a push to main');
-	const unslicedMapSteps = Object.keys(J).flatMap((k) => steps(J[k])).filter((s) => /test-run\.mjs --map --shards/.test(s));
-	for (const s of unslicedMapSteps) {
-		assert.match(s, /^        if: .*github\.event_name == 'pull_request'/m, 'a non-PR step still builds the whole map with test-run.mjs --map --shards');
-		assert.match(s, /changed_tests/, 'an unsliced --map step is not scoped to changed tests');
+	const unslicedMapSteps = Object.keys(J).flatMap((k) => steps(J[k])).filter((s) => /test-run\.mjs --map --shards/.test(s) && !/--slice\b/.test(s));
+	assert.equal(unslicedMapSteps.length, 0, 'no unsliced --map --shards step should remain now that all PR and main lanes slice --map');
+	const slicedMapSteps = steps(J[slicer]).filter((s) => /test-run\.mjs[^\n]*--map\b/.test(s) && /--slice\b/.test(s));
+	assert.equal(slicedMapSteps.length, 3, 'unit-tests should have all three sliced --map lanes (main push, PR full, PR changed)');
+	for (const s of slicedMapSteps) {
+		assert.match(s, /--shards 4/, 'each sliced --map lane uses --shards 4');
+		assert.match(s, /--plan/, 'each sliced --map lane supports --plan packing');
 	}
-	assert.equal(unslicedMapSteps.length, 1, 'unit-tests should have the single PR changed-tests --map parity step');
-	assert.doesNotMatch(unslicedMapSteps[0], /upload-artifact/, 'the PR --map parity step must not upload map artifacts');
 	const merger = Object.keys(J).find((k) => /map-merge\.mjs/.test(J[k]));
 	assert.ok(merger, 'no job runs scripts/map-merge.mjs');
 	assert.ok(needsOf(J[merger]).includes(slicer), 'the map-merge job does not wait for the ' + slicer + ' job');
@@ -183,7 +184,7 @@ test('the lanes job holds unit_n to 1..20 and check_n to 1..6 apart, and its col
 	const check = bound('check_n');
 	assert.match(check, /"\$check_n" =~ \^\[0-9\]\+\$/, 'check_n is not checked as an integer on its bound line: ' + check);
 	assert.match(check, /"\$check_n" -ge 1\b/, 'check_n is not held above 0: ' + check);
-	assert.match(check, /"\$check_n" -le 6\b/, 'check_n is not held to 6: ' + check);
+	assert.match(check, /"\$check_n" -le 12\b/, 'check_n is not held to 12: ' + check);
 	assert.doesNotMatch(size, /for n in "\$unit_n" "\$check_n"/, 'one bound still holds both counts');
 	assert.match(size, /'unit=\{"shard":\[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19\]\}'/, 'the cold plan is not twenty unit runners');
 	assert.match(size, /'check=\{"slice":\[0,1,2,3\]\}'/, 'the cold plan changed its check slices');

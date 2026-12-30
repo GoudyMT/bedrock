@@ -74,7 +74,7 @@ test('ci.yml enforces PR=main --map parity, overlay merge, single test-check bud
 // why: guards rule:post-merge-check (pr-body.yml keeps base build-record check and runs a single base-by-default/HEAD-on-edit audit pass)
 test('pr-body.yml keeps base build-record check and runs a single base-by-default/HEAD-on-edit audit pass', () => {
 	const prBody = fs.readFileSync(PR_BODY_YML, 'utf8');
-	assert.match(prBody, /if git diff --quiet "origin\/\$BASE_REF" HEAD -- VERSION; then [^\n]*; else B="\$RUNNER_TEMP\/base\/scripts\/build-record\.mjs"; [^\n]*KIT_RECORD_ROOT=\. node "\$B" body "\$RUNNER_TEMP\/pr-body\.md"; fi/);
-	assert.doesNotMatch(prBody, /- name: PR body audit, the PR's own copy/, 'pr-body.yml must run a single authoritative audit pass');
+	assert.match(prBody, /if git diff --quiet "origin\/\$BASE_REF" HEAD -- VERSION; then [^\n]*; else B="\$RUNNER_TEMP\/base\/scripts\/build-record\.mjs"; [^\n]*KIT_RECORD_ROOT=\. node "\$B" body "\$RUNNER_TEMP\/pr-body\.md"; fi/); // pin: 1 (GitHub runs these lines)
+	assert.doesNotMatch(prBody, /- name: PR body audit, the PR's own copy/, 'pr-body.yml must run a single authoritative audit pass'); // pin: 1 (GitHub step name)
 	assert.match(prBody, /project\/\.claude\/\$A/, 'pr-body.yml must switch to HEAD audit copy when edited');
 });

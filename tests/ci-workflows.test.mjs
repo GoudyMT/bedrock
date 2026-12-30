@@ -197,15 +197,21 @@ test('workflow-guard fails a PR that changes scripts/test-run.mjs with no owner 
 	const at = lines.findIndex((l) => l === '        run: |');
 	const script = lines.slice(at + 1).map((l) => l.slice(10)).join('\n');
 	const dir = kitTemp.makeTemp('guard-s2f1-');
-	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + path.resolve('.').replace(/\\/g, '/') + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	const repoPosix = path.resolve('.').replace(/\\/g, '/');
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/contents/"*) p="${2#*contents/}"; p="${p%%\\?*}"; if [ -f "' + repoPosix + '/$p" ]; then printf \'FILE\\t%s\\n\' "$(base64 "' + repoPosix + '/$p" | tr -d \'\\r\\n\')"; else printf \'REMOVED\\t\\n\'; fi ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + repoPosix + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
 	fs.writeFileSync(path.join(dir, 'run.sh'), script);
 	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_ROWS: 'F scripts/test-run.mjs', STUB_NOW: 'aaa' };
-	const r = spawnSync('bash', ['run.sh'], { cwd: dir, env, encoding: 'utf8' });
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const r = spawnSync(bash, ['run.sh'], { cwd: dir, env, encoding: 'utf8' });
 	assert.equal(r.status, 1, `the runner is a protected path: ${r.stdout}${r.stderr}`);
 	assert.match(r.stdout, /scripts\/test-run\.mjs/, 'the protected path is named');
-	const ok = spawnSync('bash', ['run.sh'], { cwd: dir, env: { ...env, STUB_ROWS: 'F docs/guide.md' }, encoding: 'utf8' });
+	const ok = spawnSync(bash, ['run.sh'], { cwd: dir, env: { ...env, STUB_ROWS: 'F docs/guide.md' }, encoding: 'utf8' });
 	assert.equal(ok.status, 0, `a file outside the protected paths still passes: ${ok.stdout}${ok.stderr}`);
-	const symDoc = spawnSync('bash', ['run.sh'], { cwd: dir, env: { ...env, STUB_ROWS: 'F docs/guide.md', STUB_TREE_SYMLINKS: 'S docs/guide.md' }, encoding: 'utf8' });
+	const symDoc = spawnSync(bash, ['run.sh'], { cwd: dir, env: { ...env, STUB_ROWS: 'F docs/guide.md', STUB_TREE_SYMLINKS: 'S docs/guide.md' }, encoding: 'utf8' });
 	assert.equal(symDoc.status, 1, `120000 symlink at docs/guide.md must classify CRITICAL in CI: ${symDoc.stdout}${symDoc.stderr}`);
 });
 
@@ -222,7 +228,8 @@ test('workflow-guard fails a PR that changes project/.claude/kit-temp.cjs with n
 	const lines = g.split('\n');
 	const at = lines.findIndex((l) => l === '        run: |');
 	const dir = kitTemp.makeTemp('guard-sec1-');
-	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + path.resolve('.').replace(/\\/g, '/') + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	const repoPosix = path.resolve('.').replace(/\\/g, '/');
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/contents/"*) p="${2#*contents/}"; p="${p%%\\?*}"; if [ -f "' + repoPosix + '/$p" ]; then printf \'FILE\\t%s\\n\' "$(base64 "' + repoPosix + '/$p" | tr -d \'\\r\\n\')"; else printf \'REMOVED\\t\\n\'; fi ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + repoPosix + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
 	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
 	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_ROWS: 'F project/.claude/kit-temp.cjs', STUB_NOW: 'aaa' };
 	const run = (rows, over = {}) => spawnSync(bash, ['run.sh'], { cwd: dir, env: { ...env, ...over, STUB_ROWS: rows }, encoding: 'utf8' });
@@ -324,10 +331,16 @@ test('workflow-guard run block exits as the owner label rules say, under bash wi
 	const lines = g.split('\n');
 	const at = lines.findIndex((l) => l === '        run: |');
 	const dir = kitTemp.makeTemp('guard-s8f1-');
-	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	const repoPosix = path.resolve('.').replace(/\\/g, '/');
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/contents/"*) p="${2#*contents/}"; p="${p%%\\?*}"; if [ -f "' + repoPosix + '/$p" ]; then printf \'FILE\\t%s\\n\' "$(base64 "' + repoPosix + '/$p" | tr -d \'\\r\\n\')"; else printf \'REMOVED\\t\\n\'; fi ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + repoPosix + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
 	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
 	const base = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'labeled', LABEL: 'owner-approved', HEAD: 'aaa', SENDER: 'owner', OWNER: 'owner', STUB_ROWS: 'F .github/workflows/ci.yml', STUB_NOW: 'aaa' };
-	const code = (over) => spawnSync('bash', ['run.sh'], { cwd: dir, env: { ...base, ...over }, encoding: 'utf8' }).status;
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const code = (over) => spawnSync(bash, ['run.sh'], { cwd: dir, env: { ...base, ...over }, encoding: 'utf8' }).status;
 	assert.equal(code({}), 0, 'the owner label on the current head passes');
 	assert.equal(code({ SENDER: 'dev' }), 1, 'a label from a non-owner fails');
 	assert.equal(code({ STUB_NOW: 'bbb' }), 1, 'a head that moved since the label fails');
@@ -383,7 +396,8 @@ test('U3a K487 K505 ci.yml and workflow-guard.yml enforce protected .claude/appr
 	const at = lines.findIndex((l) => l === '        run: |');
 	assert.ok(at >= 0, 'workflow-guard run block found');
 	const dir = kitTemp.makeTemp('guard-u3a-');
-	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + path.resolve('.').replace(/\\/g, '/') + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	const repoPosix = path.resolve('.').replace(/\\/g, '/');
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/contents/"*) p="${2#*contents/}"; p="${p%%\\?*}"; if [ -f "' + repoPosix + '/$p" ]; then printf \'FILE\\t%s\\n\' "$(base64 "' + repoPosix + '/$p" | tr -d \'\\r\\n\')"; else printf \'REMOVED\\t\\n\'; fi ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + repoPosix + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
 	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
 	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_NOW: 'aaa' };
 	const run = (rows, over = {}) => spawnSync(bash, ['run.sh'], { cwd: dir, env: { ...env, ...over, STUB_ROWS: rows }, encoding: 'utf8' });
@@ -419,7 +433,8 @@ test('U7 workflow-guard.yml holds a PR that changes user/kit-tools/agent-markers
 	const at = lines.findIndex((l) => l === '        run: |');
 	assert.ok(at >= 0, 'workflow-guard run block found');
 	const dir = kitTemp.makeTemp('guard-u7-');
-	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + path.resolve('.').replace(/\\/g, '/') + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	const repoPosix = path.resolve('.').replace(/\\/g, '/');
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/contents/"*) p="${2#*contents/}"; p="${p%%\\?*}"; if [ -f "' + repoPosix + '/$p" ]; then printf \'FILE\\t%s\\n\' "$(base64 "' + repoPosix + '/$p" | tr -d \'\\r\\n\')"; else printf \'REMOVED\\t\\n\'; fi ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + repoPosix + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
 	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
 	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_NOW: 'aaa' };
 	const run = (rows, over = {}) => spawnSync(bash, ['run.sh'], { cwd: dir, env: { ...env, ...over, STUB_ROWS: rows }, encoding: 'utf8' });
@@ -932,7 +947,8 @@ test('ci-workflows: RISKY and workflow-guard.yml name the same 4 gate scripts, r
 	const lines = g.split('\n');
 	const at = lines.findIndex((l) => l === '        run: |');
 	const dir = kitTemp.makeTemp('guard-u0-parity-');
-	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	const repoPosix = path.resolve('.').replace(/\\/g, '/');
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/contents/"*) p="${2#*contents/}"; p="${p%%\\?*}"; if [ -f "' + repoPosix + '/$p" ]; then printf \'FILE\\t%s\\n\' "$(base64 "' + repoPosix + '/$p" | tr -d \'\\r\\n\')"; else printf \'REMOVED\\t\\n\'; fi ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + repoPosix + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
 	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
 	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_NOW: 'aaa' };
 	for (const scriptPath of U0_GATE_SCRIPTS) {
