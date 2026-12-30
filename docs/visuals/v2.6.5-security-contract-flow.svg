@@ -1,19 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="Bedrock v2.6.5 Zero-Execution Safety Verification Pipeline">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="Bedrock v2.6.5 Layered Safety Checks and Owner Approvals">
   <rect width="960" height="540" fill="#f5f3ee"/>
   <rect x="24" y="20" width="912" height="500" rx="16" fill="#ffffff" stroke="#d4ccc0" stroke-width="1.5"/>
 
   <!-- HEADER -->
-  <text x="48" y="58" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Zero-Execution Safety Verification and Owner Approvals</text>
-  <text x="48" y="82" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="13">Every protected change is checked statically from trusted main before any approval can carry over.</text>
+  <text x="48" y="58" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Layered Safety Checks and Owner Approvals</text>
+  <text x="48" y="82" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="13">Protected changes are inspected without running proposed code, backed by runner limits and owner sign-off.</text>
   <line x1="48" y1="98" x2="912" y2="98" stroke="#e4ddd0" stroke-width="1.2"/>
 
   <!-- LEFT VERTICAL PIPELINE (3 STACKED STAGES) -->
   <rect x="48" y="118" width="468" height="106" rx="12" fill="#f8fafc" stroke="#c7d5e4" stroke-width="1.2"/>
   <rect x="64" y="134" width="76" height="24" rx="12" fill="#1e4976"/>
   <text x="102" y="150" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">STEP 1</text>
-  <text x="154" y="151" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Static Safety Contract Check</text>
-  <text x="64" y="180" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12">Trusted main inspects workflow YAML, git hooks, and all 4</text>
-  <text x="64" y="198" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12">process-spawn guards statically without executing PR code.</text>
+  <text x="154" y="151" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Read-Only Safety Inspection</text>
+  <text x="64" y="180" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12">Trusted main reads automation files, local guard rules, and</text>
+  <text x="64" y="198" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12">all 4 safe-launch copies without running proposed code.</text>
 
   <line x1="282" y1="224" x2="282" y2="244" stroke="#525c68" stroke-width="2"/>
   <polygon points="277,242 287,242 282,251" fill="#525c68"/>
@@ -21,9 +21,9 @@
   <rect x="48" y="252" width="468" height="106" rx="12" fill="#f8fafc" stroke="#c7d5e4" stroke-width="1.2"/>
   <rect x="64" y="268" width="76" height="24" rx="12" fill="#1b6b50"/>
   <text x="102" y="284" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">STEP 2</text>
-  <text x="154" y="285" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Fail-Closed First Rollout</text>
-  <text x="64" y="314" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12">Never falls back to running unreviewed PR scripts. If main</text>
-  <text x="64" y="332" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12">lacks the verifier, the gate stops and requires owner approval.</text>
+  <text x="154" y="285" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Layered Defense and Safe Rollout</text>
+  <text x="64" y="314" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12">Pairs read-only checks with strict runner rules and owner</text>
+  <text x="64" y="332" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12">sign-off. If main lacks the checker, the gate stops safely.</text>
 
   <line x1="282" y1="358" x2="282" y2="378" stroke="#525c68" stroke-width="2"/>
   <polygon points="277,376 287,376 282,385" fill="#525c68"/>
@@ -31,37 +31,37 @@
   <rect x="48" y="386" width="468" height="106" rx="12" fill="#eef6f2" stroke="#9ecbb9" stroke-width="1.2"/>
   <rect x="64" y="402" width="76" height="24" rx="12" fill="#7a4b1d"/>
   <text x="102" y="418" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">STEP 3</text>
-  <text x="154" y="419" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Automatic Retest Visibility</text>
-  <text x="64" y="448" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12">Every test-edit commit is rendered into the check summary</text>
-  <text x="64" y="466" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12">automatically, eliminating manual PR description stalls.</text>
+  <text x="154" y="419" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Automatic Retest Summary</text>
+  <text x="64" y="448" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12">Every test-edit update is shown in the check summary</text>
+  <text x="64" y="466" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12">automatically, ending manual description copy-paste stalls.</text>
 
-  <!-- RIGHT PANEL: 4-CONDITION APPROVAL CHECKLIST -->
+  <!-- RIGHT PANEL: 4-CHECK APPROVAL CHECKLIST -->
   <rect x="540" y="118" width="372" height="374" rx="12" fill="#fdfaf5" stroke="#dfd2be" stroke-width="1.4"/>
-  <text x="564" y="152" fill="#7a4b1d" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">4-Condition Approval Carry-Over</text>
-  <text x="564" y="174" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">A follow-up push keeps owner approval only</text>
+  <text x="564" y="152" fill="#7a4b1d" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">4-Check Approval Carry-Over</text>
+  <text x="564" y="174" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">A follow-up update keeps owner approval only</text>
   <text x="564" y="191" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">when all four checks pass together:</text>
 
   <rect x="564" y="210" width="324" height="54" rx="8" fill="#ffffff" stroke="#e4ddd0" stroke-width="1"/>
   <circle cx="586" cy="237" r="11" fill="#1b6b50"/>
   <text x="586" y="241" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">1</text>
-  <text x="608" y="233" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Same-Repo Prior Pass</text>
-  <text x="608" y="250" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">Single PR, prior commit passed guard.</text>
+  <text x="608" y="233" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Same-Project Prior Pass</text>
+  <text x="608" y="250" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">Same proposal; earlier update passed.</text>
 
   <rect x="564" y="276" width="324" height="54" rx="8" fill="#ffffff" stroke="#e4ddd0" stroke-width="1"/>
   <circle cx="586" cy="303" r="11" fill="#1b6b50"/>
   <text x="586" y="307" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">2</text>
-  <text x="608" y="299" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Verified Owner Actor</text>
-  <text x="608" y="316" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">Event log confirms owner applied label.</text>
+  <text x="608" y="299" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Verified Owner Sign-Off</text>
+  <text x="608" y="316" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">Audit log confirms owner added label.</text>
 
   <rect x="564" y="342" width="324" height="54" rx="8" fill="#ffffff" stroke="#e4ddd0" stroke-width="1"/>
   <circle cx="586" cy="369" r="11" fill="#1b6b50"/>
   <text x="586" y="373" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">3</text>
-  <text x="608" y="365" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Identical Security Fingerprint</text>
-  <text x="608" y="382" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">Protected surface hash unchanged.</text>
+  <text x="608" y="365" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Matching Safety Fingerprint</text>
+  <text x="608" y="382" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">Protected files fingerprint unchanged.</text>
 
   <rect x="564" y="408" width="324" height="54" rx="8" fill="#ffffff" stroke="#e4ddd0" stroke-width="1"/>
   <circle cx="586" cy="435" r="11" fill="#1b6b50"/>
   <text x="586" y="439" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">4</text>
-  <text x="608" y="431" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Clean Delta Boundary</text>
-  <text x="608" y="448" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">Zero protected paths in follow-up diff.</text>
+  <text x="608" y="431" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Clean Change Boundary</text>
+  <text x="608" y="448" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.2">Zero protected paths in follow-up edit.</text>
 </svg>
