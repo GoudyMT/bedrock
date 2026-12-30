@@ -8,11 +8,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { bespokeVisualFaults } from './audits/visuals.mjs';
-import { MAX_CLAUDE_PINGS, ROLLBACK_TARGETS, resolveFamilyPolicy } from './cache-keeper.mjs';
+import { MAX_CLAUDE_PINGS, ROLLBACK_LATCH_FILE, ROLLBACK_TARGETS, resolveFamilyPolicy } from './cache-keeper.mjs';
 import { activeLeases } from './contracts.mjs';
 import { MAX_LANES, STATE_MAX_BYTES as LANE_STATE_MAX_BYTES } from './lane-ctl.mjs';
-import { LEDGER_FILES } from './ledger.mjs';
+import { LEDGER_FILES, ROW_MAX_BYTES, validateLedgerRow } from './ledger.mjs';
 import {
+	REDACTED_SECRET,
 	readSafeJson,
 	readSafeJsonl,
 	resolveLiveSnapshot,
@@ -36,6 +37,7 @@ export const GAP_TELEMETRY_SCHEMA_VERSION = 1;
 export const MAX_GAP_LOG_BYTES = SAFE_READ_MAX_BYTES;
 export const MAX_SVG_BYTES = SAFE_READ_MAX_BYTES;
 export const MAX_VISUAL_DEPTH = 4;
+export const MAX_VISUALS_WALK_ENTRIES = 256;
 export const DEFAULT_SPAWN_TTL_MS = 15 * 60 * 1000;
 export const DEFAULT_APPROVE_PORT = 47831;
 export const CHECK_ROW_MAX_BYTES = 400;
@@ -68,26 +70,28 @@ const MAX_STALE_SPAWNS = 32;
 
 const SAFE_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 // Active SVG content blocks complementing audits/visuals.mjs SVG_ACTIVE_RE:
-// blocks <!DOCTYPE / <!ENTITY, quote-safe on*= event handlers, <script>/<foreignObject>/<iframe>/<object>/<embed>,
-// SMIL (<animate>, <set>, <animateTransform>, <animateMotion>), external href/xlink:href/src, and entity-split schemes.
+// blocks <!DOCTYPE / <!ENTITY / <![CDATA[, quote-safe on*= event handlers, namespace-prefixed
+// active/SMIL tags, <style>@import/external url(), external <use>, external href/xlink:href/src,
+// backslash-authority refs, SMIL dynamic URLs, and entity-split schemes.
 const SVG_DOCTYPE_ENTITY_RE = /<!\s*(?:DOCTYPE|ENTITY)\b/i;
+const SVG_CDATA_RE = /<!\[\s*CDATA\s*\[/i;
 const SVG_EVENT_ATTR_RE = /(?:^|[\s/"'>])on[a-z]+\s*=/i;
-const SVG_ACTIVE_TAG_RE = /<\s*(?:script|foreignObject|iframe|object|embed)\b/i;
-const SVG_SMIL_TAG_RE = /<\s*(?:animate|set|animateTransform|animateMotion)\b/i;
+const SVG_ACTIVE_TAG_RE = /<\s*(?:[A-Za-z_][\w.-]*:)?(?:script|foreignObject|iframe|object|embed|applet|handler|listener|base|meta|link)\b/i;
+const SVG_SMIL_TAG_RE = /<\s*(?:[A-Za-z_][\w.-]*:)?(?:animate|animateTransform|animateMotion|animateColor|set|discard|mpath)\b/i;
 const SVG_URI_SCHEME_RE = /(?:javascript\s*:|vbscript\s*:)/i;
-const SVG_EXTERNAL_REF_RE = /(?:(?:xlink:)?href|src)\s*=\s*["']?\s*(?:(?:javascript|vbscript|data|https?|ftp|file)\s*:|\/\/)/i;
-const SVG_COMPACT_REF_RE = /(?:javascript:|vbscript:|(?:(?:xlink:)?href|src)=["']?(?:(?:javascript|vbscript|data|https?|ftp|file):|\/\/))/i;
-const SVG_SMIL_COMPACT_RE = /<(?:set|animate|animatetransform|animatemotion)[\s\S]*?(?:to|values|from)=["']?[^"'>]*(?:javascript|vbscript|data):/i;
+const SVG_EXTERNAL_REF_RE = /(?:(?:[A-Za-z_][\w.-]*:)?href|src)\s*=\s*["']?\s*(?:(?:javascript|vbscript|data|https?|ftp|file)\s*:|[\\/]{2})/i;
+const SVG_COMPACT_REF_RE = /(?:javascript:|vbscript:|(?:(?:[A-Za-z_][\w.-]*:)?href|src)=["']?(?:(?:javascript|vbscript|data|https?|ftp|file):|[\\/]{2}))/i;
+const SVG_SMIL_ATTR_RE = /\b(?:to|values|from)\s*=\s*["']?[^"'>]*(?:(?:javascript|vbscript|data|https?|ftp|file)\s*:|[\\/]{2})/i;
+const SVG_SMIL_COMPACT_RE = /(?:to|values|from)=["']?[^"'>]*(?:(?:javascript|vbscript|data|https?|ftp|file):|[\\/]{2})/i;
 
 const REVIEWER_ROLE_RE = /(?:review|checker|sweep|audit)/i;
 const SAFE_CLI_ARG_RE = /^[A-Za-z0-9._/:=-]{1,120}$/;
 const SCRIPT_EXT_RE = /\.(?:mjs|cjs|js)$/i;
 const OWNER_ACT_RE = /^ci-fix (?:gate-yes|attempt-2) [^\x00-\x1f\x7f`]+$/;
-const BANNED_APPROVE_CMD_RE = /(?:--no-verify|--no-gpg-sign|core\.hookspath|\bgit\s+(?:push|clean|reset\s+--hard)\b|\b(?:rm|del|curl|wget|gh|sudo|eval|iex)\b|[;&|`$<>\r\n])/i;
-const NODE_BARRED_SET = new Set(NODE_BARRED_FLAGS);
-const NODE_BARRED_EQ_RE = /^--(?:eval|print|require|import|loader|experimental-loader|input-type)=/i;
-const TAILSCALE_HOST_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net$/;
-const EXTRA_HOST_PATH_RE = /(?<![\w.~-])\/(?:tmp|var\/folders|private\/var\/folders|mnt\/[a-z])\/[^\s"',;)<>|]+/g;
+const BANNED_APPROVE_CMD_RE = /(?:--no-verify|--no-gpg-sign|core\.hookspath|\bgit\s+(?:push|clean|reset\s+--hard)\b|\b(?:rm|del|curl|wget|gh|sudo|eval|iex)\b|&&|\|\||[;&|`$<>\r\n]|\$\()/i;
+const TAILSCALE_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.ts\.net$/;
+const EXTRA_HOST_PATH_RE = /(?<![\w.~-])(?:file:\/\/[^\s"',;)<>|]+|\/(?:tmp|var\/folders|private\/var\/folders|mnt\/[a-z])\/[^\s"',;)<>|]+)/gi;
+const EXTRA_BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const normPath = (p) => {
@@ -105,6 +109,7 @@ function isInsideRealDir(realBase, realTarget) {
 export function sanitizeGapText(val, max = 160) {
 	if (typeof val !== 'string') return '';
 	let s = scrubLiveText(val);
+	s = s.replace(EXTRA_BEARER_RE, REDACTED_SECRET);
 	s = s.replace(EXTRA_HOST_PATH_RE, REDACTED_PATH);
 	s = s.replace(/[^\x20-\x7e]/g, ' ').trim();
 	return s.length > max ? s.slice(0, max) : s;
@@ -126,7 +131,7 @@ function sanitizeContractName(val, max = 96) {
 function normalizeTailscaleHost(host) {
 	if (typeof host !== 'string') return null;
 	const h = host.trim().toLowerCase();
-	if (!h || /\.local$/i.test(h) || !TAILSCALE_HOST_RE.test(h)) return null;
+	if (!h || h.endsWith('.') || /\.local$/i.test(h) || !TAILSCALE_HOST_RE.test(h)) return null;
 	return h;
 }
 
@@ -442,9 +447,31 @@ function parseLeaseEventMsg(msg) {
 	return { verb: m[1].toLowerCase(), slotId: sanitizeOpt(m[2], 64) };
 }
 
+function inspectRollbackLatchFile(commonDir) {
+	if (!commonDir || typeof commonDir !== 'string') {
+		return { forcedActive: false, symlinkBlocked: false };
+	}
+	const absCommon = path.resolve(commonDir);
+	const latchPath = path.join(absCommon, ROLLBACK_LATCH_FILE);
+	if (hasSymlinkAncestor(latchPath, absCommon)) {
+		return { forcedActive: true, symlinkBlocked: true };
+	}
+	let st;
+	try {
+		st = fs.lstatSync(latchPath);
+	} catch (err) {
+		if (err && err.code === 'ENOENT') return { forcedActive: false, symlinkBlocked: false };
+		return { forcedActive: true, symlinkBlocked: false };
+	}
+	if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
+		return { forcedActive: true, symlinkBlocked: true };
+	}
+	return { forcedActive: false, symlinkBlocked: false };
+}
+
 // ============================================================================
 // 1. Per-agent telemetry (LEASE_ROLES merge, spawn:<role>:<unit||seq> 15m TTL,
-//    512 KiB context parse, T1..T4, resolveFamilyPolicy, real cacheExpiresMs)
+//    512 KiB context parse, T1..T4, resolveFamilyPolicy, deterministic cacheExpiresAt)
 // ============================================================================
 export function readAgentTelemetry(root, commonDir, opts = {}) {
 	const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
@@ -471,6 +498,7 @@ export function readAgentTelemetry(root, commonDir, opts = {}) {
 	const agentMeta = isObject(opts.agentMeta) ? opts.agentMeta : {};
 	const contextSources = isObject(opts.contextSources) ? opts.contextSources : {};
 	const contextBase = typeof opts.contextBase === 'string' ? opts.contextBase : root;
+	const latchCheck = inspectRollbackLatchFile(commonDir);
 
 	const ev = snap.logs.events;
 	const leasesEntry = snap.logs.leases;
@@ -481,7 +509,7 @@ export function readAgentTelemetry(root, commonDir, opts = {}) {
 	const liveSlotIds = new Set(liveLeases.map((l) => sanitizeOpt(l.id, 64)).filter(Boolean));
 	const byAgent = new Map();
 	const spawnAtByKey = new Map();
-	let symlinkBlocked = Boolean(ev.symlinkBlocked || leasesEntry.symlinkBlocked);
+	let symlinkBlocked = Boolean(ev.symlinkBlocked || leasesEntry.symlinkBlocked || latchCheck.symlinkBlocked);
 	let spawnSeq = 0;
 
 	const lookupMeta = (key, slotId, role, unit) => {
@@ -506,13 +534,14 @@ export function readAgentTelemetry(root, commonDir, opts = {}) {
 			const cleanModel = sanitizeOpt(meta.model, 64);
 			const fam = sanitizeOpt(meta.family, 16);
 			const pol = resolveFamilyPolicy(fam || 'C1M', { commonDir });
+			const rollbackActive = Boolean(pol.rollbackActive || latchCheck.forcedActive);
 			const ttlMs = fam
 				? (parseTtlMs(pol.promptCacheTtl) ?? defaultTtlMs)
-				: (pol.rollbackActive ? (parseTtlMs(pol.promptCacheTtl) ?? defaultTtlMs) : defaultTtlMs);
-			const maxPings = pol.rollbackActive
+				: (rollbackActive ? (parseTtlMs(pol.promptCacheTtl) ?? defaultTtlMs) : defaultTtlMs);
+			const maxPings = rollbackActive
 				? 0
 				: (Number.isInteger(pol.maxPings) ? pol.maxPings : MAX_CLAUDE_PINGS);
-			const keeperEnabled = pol.rollbackActive
+			const keeperEnabled = rollbackActive
 				? false
 				: (fam
 					? Boolean(pol.keeperEnabled === true && gl.mode === 'enforce')
@@ -521,16 +550,22 @@ export function readAgentTelemetry(root, commonDir, opts = {}) {
 				? (Number.isFinite(ctxLimits.lead) ? ctxLimits.lead : 250000)
 				: (Number.isFinite(ctxLimits.worker) ? ctxLimits.worker : 110000);
 			const isSpawnOnly = source === 'spawn';
+			const isContextOnly = source === 'context';
+			const isUnverifiedLease = source === 'lease' && !leasesOk;
+			const livenessGap = isSpawnOnly || isContextOnly || isUnverifiedLease;
+			const livenessGapReason = isSpawnOnly
+				? '[GAP] spawn-only event has no lease or retirement writer; expires after spawnTtlMs'
+				: (isContextOnly
+					? '[GAP] context-only agent has no lease or retirement writer'
+					: (isUnverifiedLease ? '[GAP] leases file unreadable' : ''));
 			rec = {
 				id: cleanKey,
 				slotId: sanitizeOpt(slotId, 64),
 				source,
 				status: 'active',
 				stale: false,
-				livenessGap: isSpawnOnly,
-				livenessGapReason: isSpawnOnly
-					? '[GAP] spawn-only event has no lease or retirement writer; expires after spawnTtlMs'
-					: '',
+				livenessGap,
+				livenessGapReason,
 				spawnExpiresAt: null,
 				role: effRole,
 				unit: effUnit,
@@ -544,9 +579,9 @@ export function readAgentTelemetry(root, commonDir, opts = {}) {
 				contextGap: true,
 				cacheHitPct: null,
 				cacheTtlMs: ttlMs,
-				cacheExpiresMs: null,
+				cacheExpiresAt: null,
 				keeperEnabled,
-				rollbackActive: Boolean(pol.rollbackActive),
+				rollbackActive,
 				maxPings,
 				heartbeatActive: Boolean(keeperEnabled && maxPings > 0),
 				leaseExpiresAt: null,
@@ -557,8 +592,8 @@ export function readAgentTelemetry(root, commonDir, opts = {}) {
 			if (slotId && !rec.slotId) rec.slotId = sanitizeOpt(slotId, 64);
 			if (source === 'lease' && rec.source === 'spawn') {
 				rec.source = 'lease';
-				rec.livenessGap = false;
-				rec.livenessGapReason = '';
+				rec.livenessGap = !leasesOk;
+				rec.livenessGapReason = leasesOk ? '' : '[GAP] leases file unreadable';
 				rec.spawnExpiresAt = null;
 			}
 		}
@@ -591,7 +626,7 @@ export function readAgentTelemetry(root, commonDir, opts = {}) {
 					spawnAtByKey.set(rec.id, ts);
 					rec.spawnExpiresAt = new Date(ts + spawnTtlMs).toISOString();
 					if (Number.isFinite(rec.cacheTtlMs)) {
-						rec.cacheExpiresMs = Math.max(0, (ts + rec.cacheTtlMs) - nowMs);
+						rec.cacheExpiresAt = new Date(ts + rec.cacheTtlMs).toISOString();
 					}
 				}
 			}
@@ -612,7 +647,7 @@ export function readAgentTelemetry(root, commonDir, opts = {}) {
 					rec.lastSeenAt = sanitizeOpt(row.at, 40);
 					const ts = Date.parse(row.at);
 					if (Number.isFinite(ts) && Number.isFinite(rec.cacheTtlMs)) {
-						rec.cacheExpiresMs = Math.max(0, (ts + rec.cacheTtlMs) - nowMs);
+						rec.cacheExpiresAt = new Date(ts + rec.cacheTtlMs).toISOString();
 					}
 				}
 			}
@@ -774,9 +809,9 @@ export function resolveSafeLocalSvg(arg1, arg2, arg3) {
 		return deny(400, 'invalid svg path');
 	}
 
-	let text;
+	let rawBuf;
 	try {
-		const buf = readBoundedFile(fullPath, { maxBytes, stopAt: absRoot });
+		rawBuf = readBoundedFile(fullPath, { maxBytes, stopAt: absRoot });
 		const realVis = fs.realpathSync.native(visualsDir);
 		const realFull = fs.realpathSync.native(fullPath);
 		if (!isInsideRealDir(realVis, realFull)) {
@@ -788,7 +823,6 @@ export function resolveSafeLocalSvg(arg1, arg2, arg3) {
 				return deny(403, 'visual outside current PR directory');
 			}
 		}
-		text = buf.toString('utf8');
 	} catch (err) {
 		if (err instanceof SafeReadError) {
 			if (err.code === 'MISSING_FILE') return deny(404, 'svg not found');
@@ -799,6 +833,32 @@ export function resolveSafeLocalSvg(arg1, arg2, arg3) {
 			return deny(403, 'not a regular file');
 		}
 		return deny(403, 'symlink or hardlink blocked');
+	}
+
+	// R1.F2: reject UTF-16/UTF-32 BOMs, embedded NUL bytes, and invalid UTF-8 sequences before tag checks.
+	if (
+		(rawBuf.length >= 2 && ((rawBuf[0] === 0xff && rawBuf[1] === 0xfe) || (rawBuf[0] === 0xfe && rawBuf[1] === 0xff))) ||
+		(rawBuf.length >= 4 && rawBuf[0] === 0x00 && rawBuf[1] === 0x00 && rawBuf[2] === 0xfe && rawBuf[3] === 0xff) ||
+		rawBuf.includes(0x00)
+	) {
+		return deny(403, 'active content blocked under CSP');
+	}
+	let text;
+	try {
+		text = new TextDecoder('utf-8', { fatal: true }).decode(rawBuf);
+	} catch {
+		return deny(403, 'active content blocked under CSP');
+	}
+	if (text.startsWith('\uFEFF')) {
+		text = text.slice(1);
+	}
+	const xmlDeclMatch = text.match(/^\s*<\?xml\b([^?]*)\?>/i);
+	if (xmlDeclMatch && /\bencoding\s*=/i.test(xmlDeclMatch[1])) {
+		const encMatch = xmlDeclMatch[1].match(/\bencoding\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+		const enc = encMatch ? (encMatch[1] ?? encMatch[2] ?? '').trim().toLowerCase() : '';
+		if (enc !== 'utf-8' && enc !== 'utf8') {
+			return deny(403, 'active content blocked under CSP');
+		}
 	}
 
 	if (!/<svg\b/i.test(text)) return deny(415, 'not an svg document');
@@ -814,12 +874,39 @@ export function resolveSafeLocalSvg(arg1, arg2, arg3) {
 		return deny(403, 'active content blocked under CSP');
 	}
 
+	const hasUnsafeStyleOrUse = (str) => {
+		const styleRe = /<\s*(?:[A-Za-z_][\w.-]*:)?style\b[^>]*>([\s\S]*?)(?:<\/\s*(?:[A-Za-z_][\w.-]*:)?style\s*>|$)/gi;
+		let m;
+		while ((m = styleRe.exec(str)) !== null) {
+			const css = m[1];
+			if (/@import\b/i.test(css)) return true;
+			const urlRe = /url\s*\(\s*(?:["']\s*)?([^)"']*)/gi;
+			let um;
+			while ((um = urlRe.exec(css)) !== null) {
+				if (!um[1].trim().startsWith('#')) return true;
+			}
+		}
+		const useRe = /<\s*(?:[A-Za-z_][\w.-]*:)?use\b([^>]*)>/gi;
+		while ((m = useRe.exec(str)) !== null) {
+			const attrs = m[1];
+			const hrefRe = /(?:^|[\s/"'])(?:[A-Za-z_][\w.-]*:)?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
+			let hm;
+			while ((hm = hrefRe.exec(attrs)) !== null) {
+				const val = (hm[1] ?? hm[2] ?? hm[3] ?? '').trim();
+				if (val && !val.startsWith('#')) return true;
+			}
+		}
+		return false;
+	};
+
 	const decoded = decodeHtmlEntities(text);
 	const compact = decoded.replace(/[\x00-\x20\x7f]+/g, '');
 	if (
 		SVG_DOCTYPE_ENTITY_RE.test(text) ||
 		SVG_DOCTYPE_ENTITY_RE.test(decoded) ||
 		SVG_DOCTYPE_ENTITY_RE.test(compact) ||
+		SVG_CDATA_RE.test(text) ||
+		SVG_CDATA_RE.test(decoded) ||
 		SVG_EVENT_ATTR_RE.test(text) ||
 		SVG_EVENT_ATTR_RE.test(decoded) ||
 		SVG_ACTIVE_TAG_RE.test(text) ||
@@ -831,7 +918,11 @@ export function resolveSafeLocalSvg(arg1, arg2, arg3) {
 		SVG_EXTERNAL_REF_RE.test(text) ||
 		SVG_EXTERNAL_REF_RE.test(decoded) ||
 		SVG_COMPACT_REF_RE.test(compact) ||
-		SVG_SMIL_COMPACT_RE.test(compact)
+		SVG_SMIL_ATTR_RE.test(text) ||
+		SVG_SMIL_ATTR_RE.test(decoded) ||
+		SVG_SMIL_COMPACT_RE.test(compact) ||
+		hasUnsafeStyleOrUse(text) ||
+		hasUnsafeStyleOrUse(decoded)
 	) {
 		return deny(403, 'active content blocked under CSP');
 	}
@@ -852,16 +943,56 @@ export function resolveSafeLocalSvg(arg1, arg2, arg3) {
 }
 
 export function readPrVisualsGap(root, opts = {}) {
+	const rawScope = opts.currentPrDir !== undefined ? opts.currentPrDir : opts.allowedDir;
+	if (opts.currentPrDir === null || rawScope === undefined || rawScope === null || (typeof rawScope === 'string' && !rawScope.trim())) {
+		return {
+			schemaVersion: GAP_TELEMETRY_SCHEMA_VERSION,
+			gap: true,
+			gapReason: '[GAP] visuals scope unset (currentPrDir/allowedDir required); offline PR poller writer absent (0 gh spawns)',
+			scopeUnset: true,
+			pr: null,
+			prs: [],
+			prDrawerUnlocked: false,
+			visuals: [],
+			truncated: false,
+			relSvgCoveredBy: '#225-C6 (v2.6.1)',
+			offlineOnly: true,
+			symlinkBlocked: false,
+		};
+	}
+	const scopeDir = normalizeSafeDirRel(rawScope);
+	if (!scopeDir) {
+		return {
+			schemaVersion: GAP_TELEMETRY_SCHEMA_VERSION,
+			gap: true,
+			gapReason: '[GAP] visuals scope invalid; offline PR poller writer absent (0 gh spawns)',
+			scopeUnset: true,
+			pr: null,
+			prs: [],
+			prDrawerUnlocked: false,
+			visuals: [],
+			truncated: false,
+			relSvgCoveredBy: '#225-C6 (v2.6.1)',
+			offlineOnly: true,
+			symlinkBlocked: false,
+		};
+	}
+
 	const visuals = [];
 	let symlinkBlocked = false;
+	let truncated = false;
+	let walkedEntries = 0;
 	const absRoot = path.resolve(root);
 	const visualsDir = path.join(absRoot, 'docs', 'visuals');
+	const scopedAbsDir = path.join(visualsDir, scopeDir);
 	const dirCheck = checkPlainDir(visualsDir, absRoot);
-	if (dirCheck.symlinkBlocked) {
+	const scopedCheck = dirCheck.ok ? checkPlainDir(scopedAbsDir, absRoot) : { ok: false, missing: true, symlinkBlocked: false };
+	if (dirCheck.symlinkBlocked || scopedCheck.symlinkBlocked) {
 		symlinkBlocked = true;
-	} else if (dirCheck.ok) {
+	} else if (dirCheck.ok && scopedCheck.ok) {
+		const startDepth = scopeDir.split('/').length + 1;
 		const walk = (absDir, relPrefix, depth) => {
-			if (depth > MAX_VISUAL_DEPTH) return;
+			if (depth > MAX_VISUAL_DEPTH || truncated) return;
 			let entries;
 			try {
 				entries = fs.readdirSync(absDir).sort();
@@ -870,6 +1001,11 @@ export function readPrVisualsGap(root, opts = {}) {
 				return;
 			}
 			for (const name of entries) {
+				walkedEntries += 1;
+				if (walkedEntries > MAX_VISUALS_WALK_ENTRIES) {
+					truncated = true;
+					return;
+				}
 				const full = path.join(absDir, name);
 				const rel = relPrefix ? `${relPrefix}/${name}` : name;
 				if (hasSymlinkAncestor(full, absRoot)) {
@@ -894,7 +1030,7 @@ export function readPrVisualsGap(root, opts = {}) {
 					continue;
 				}
 				if (!normalizeSafeSvgRel(rel)) continue;
-				const checked = resolveSafeLocalSvg(rel, { ...opts, root: absRoot });
+				const checked = resolveSafeLocalSvg(rel, { ...opts, root: absRoot, currentPrDir: scopeDir });
 				if (checked.ok) {
 					visuals.push({ name: rel, route: `/api/visuals/${rel}`, safe: true });
 				} else if (checked.status === 403 && checked.reason.includes('symlink')) {
@@ -902,17 +1038,19 @@ export function readPrVisualsGap(root, opts = {}) {
 				}
 			}
 		};
-		walk(visualsDir, '', 1);
+		walk(scopedAbsDir, scopeDir, startDepth);
 	}
 
 	return {
 		schemaVersion: GAP_TELEMETRY_SCHEMA_VERSION,
 		gap: true,
 		gapReason: '[GAP] offline PR poller writer absent (0 gh spawns)',
+		scopeUnset: false,
 		pr: null,
 		prs: [],
 		prDrawerUnlocked: false,
 		visuals,
+		truncated,
 		relSvgCoveredBy: '#225-C6 (v2.6.1)',
 		offlineOnly: true,
 		symlinkBlocked,
@@ -949,13 +1087,23 @@ function readSingleStartDir(commonDir, shaName) {
 	let retries = 0;
 	for (const fileName of files.slice(0, MAX_SWEEP_START_FILES)) {
 		if (!SAFE_PATH_SEGMENT_RE.test(fileName)) continue;
-		const rel = path.join(SWEEP_STARTS_DIR, shaName, fileName);
-		const r = readContainedText(absCommon, rel, 4096, absCommon);
-		if (r.symlinkBlocked) {
+		const full = path.join(shaDir, fileName);
+		if (hasSymlinkAncestor(full, absCommon)) {
 			symlinkBlocked = true;
 			continue;
 		}
-		if (!r.ok) continue;
+		let st;
+		try {
+			st = fs.lstatSync(full);
+		} catch {
+			symlinkBlocked = true;
+			continue;
+		}
+		if (st.isSymbolicLink() || st.nlink !== 1) {
+			symlinkBlocked = true;
+			continue;
+		}
+		if (!st.isFile()) continue;
 		if (fileName.endsWith('.retry')) retries += 1;
 		else started += 1;
 	}
@@ -1037,10 +1185,23 @@ function readSweepStartSlotsSafe(commonDir, openRoundShas = []) {
 		};
 	}
 	const histNames = allEntries.filter((n) => !openSet.has(n) && SAFE_PATH_SEGMENT_RE.test(n));
-	const historicalRoundDirsTruncated = histNames.length > MAX_SWEEP_START_DIRS;
+	const histWithMtime = histNames.map((name) => {
+		let mtimeMs = -1;
+		try {
+			const st = fs.lstatSync(path.join(startsRoot, name));
+			if (!st.isSymbolicLink() && st.isDirectory() && Number.isFinite(st.mtimeMs)) {
+				mtimeMs = st.mtimeMs;
+			}
+		} catch {
+			mtimeMs = -1;
+		}
+		return { name, mtimeMs };
+	});
+	histWithMtime.sort((a, b) => (b.mtimeMs - a.mtimeMs) || a.name.localeCompare(b.name));
+	const historicalRoundDirsTruncated = histWithMtime.length > MAX_SWEEP_START_DIRS;
 	if (historicalRoundDirsTruncated) truncated = true;
 	const historicalRoundDirs = [];
-	for (const shaName of histNames.slice(0, MAX_SWEEP_START_DIRS)) {
+	for (const { name: shaName } of histWithMtime.slice(0, MAX_SWEEP_START_DIRS)) {
 		const res = readSingleStartDir(absCommon, shaName);
 		if (res.symlinkBlocked) symlinkBlocked = true;
 		if (res.truncated) truncated = true;
@@ -1054,7 +1215,7 @@ function readSweepStartSlotsSafe(commonDir, openRoundShas = []) {
 		retrySlotFiles,
 		slotDirs,
 		historicalRoundDirs,
-		historicalRoundDirsCount: histNames.length,
+		historicalRoundDirsCount: histWithMtime.length,
 		historicalRoundDirsTruncated,
 		truncated,
 		symlinkBlocked,
@@ -1075,17 +1236,32 @@ export function readBlindReviewerProgress(commonDir, opts = {}) {
 	const ev = snap.logs.events;
 	const leasesEntry = snap.logs.leases;
 
-	let lastOutcomeIdx = -1;
+	const byContract = new Map();
+	const lineShas = Array.isArray(app.lineSha16s) ? app.lineSha16s : [];
 	for (let i = 0; i < app.rows.length; i += 1) {
-		if (app.rows[i].kind === 'outcome') lastOutcomeIdx = i;
+		const r = app.rows[i];
+		const cKey = (typeof r.contractId === 'string' && r.contractId) ||
+			(typeof r.contract === 'string' && r.contract) ||
+			'__default__';
+		let list = byContract.get(cKey);
+		if (!list) {
+			list = [];
+			byContract.set(cKey, list);
+		}
+		list.push({ row: r, sha: typeof lineShas[i] === 'string' ? lineShas[i] : '' });
 	}
 	const openRoundShas = [];
-	const lineShas = Array.isArray(app.lineSha16s) ? app.lineSha16s : [];
-	for (let i = lastOutcomeIdx + 1; i < app.rows.length; i += 1) {
-		const r = app.rows[i];
-		const isClearing = (r.kind === 'decision' && r.decision === 'approved') || r.kind === 'owner-yes';
-		if (isClearing && typeof lineShas[i] === 'string' && lineShas[i]) {
-			if (!openRoundShas.includes(lineShas[i])) openRoundShas.push(lineShas[i]);
+	for (const entries of byContract.values()) {
+		let lastOutcomeIdx = -1;
+		for (let i = 0; i < entries.length; i += 1) {
+			if (entries[i].row.kind === 'outcome') lastOutcomeIdx = i;
+		}
+		for (let i = lastOutcomeIdx + 1; i < entries.length; i += 1) {
+			const { row: r, sha } = entries[i];
+			const isClearing = (r.kind === 'decision' && r.decision === 'approved') || r.kind === 'owner-yes';
+			if (isClearing && sha && !openRoundShas.includes(sha)) {
+				openRoundShas.push(sha);
+			}
 		}
 	}
 	const starts = readSweepStartSlotsSafe(commonDir, openRoundShas);
@@ -1281,8 +1457,9 @@ export function readCheckTelemetry(commonDir, opts = {}) {
 }
 
 // ============================================================================
-// 5. #193 Live ETA (delegates directly to ./task-eta.mjs; reads real
-//    kit-shadow-intake-193-eta-gate.jsonl or caller [{seat8, c, minutes}])
+// 5. #193 Live ETA (delegates directly to ./task-eta.mjs; gate log
+//    kit-shadow-intake-193-eta-gate.jsonl supplies lastGateRow only,
+//    not duration samples; calibrated estimates require caller [{seat8, c, minutes}])
 // ============================================================================
 export function readLiveEta(commonDir, opts = {}) {
 	const absCommon = commonDir && typeof commonDir === 'string' ? path.resolve(commonDir) : null;
@@ -1505,6 +1682,12 @@ export function validateOwnerActUrl(rawUrl, opts = {}) {
 	if (parsed.username || parsed.password) {
 		return invalid('owner-act URL must not contain credentials');
 	}
+	if (parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== '') {
+		return invalid('owner-act URL must not contain a path, query, or hash');
+	}
+	if (parsed.hostname.endsWith('.')) {
+		return invalid('owner-act URL must not use a trailing-dot host');
+	}
 	const expectedPort = Number.isInteger(opts.port) && opts.port >= 1024 && opts.port <= 65535
 		? opts.port
 		: DEFAULT_APPROVE_PORT;
@@ -1561,17 +1744,31 @@ export function resolveOwnerActUrl(opts = {}) {
 
 	if (typeof cfg.url === 'string') {
 		const checked = validateOwnerActUrl(cfg.url, { port });
+		if (!checked.ok) {
+			return {
+				ok: false,
+				url: null,
+				origin: null,
+				port,
+				localOrigin,
+				tailscaleOrigin: null,
+				passkeyOrigin: null,
+				passkeyOrigins: [],
+				mode: null,
+				reason: checked.reason,
+			};
+		}
 		return {
-			ok: checked.ok,
-			url: checked.ok ? checked.url : null,
-			origin: checked.ok ? checked.origin : null,
+			ok: true,
+			url: checked.url,
+			origin: checked.origin,
 			port,
 			localOrigin,
 			tailscaleOrigin,
-			passkeyOrigin: checked.ok ? checked.origin : passkeyOrigin,
+			passkeyOrigin: checked.origin,
 			passkeyOrigins,
 			mode: checked.mode,
-			reason: checked.reason,
+			reason: '',
 		};
 	}
 
@@ -1589,11 +1786,78 @@ export function resolveOwnerActUrl(opts = {}) {
 	};
 }
 
+function readValidatedAsksLedger(absRoot, maxBytes = MAX_GAP_LOG_BYTES) {
+	if (!absRoot || typeof absRoot !== 'string') {
+		return { rows: [], skippedLines: 0, truncated: false, symlinkBlocked: false, readError: null };
+	}
+	const cap = Number.isFinite(maxBytes) && maxBytes > 0
+		? Math.min(Math.floor(maxBytes), MAX_GAP_LOG_BYTES)
+		: MAX_GAP_LOG_BYTES;
+	const ledgerDir = path.join(absRoot, 'docs', 'ledger');
+	if (hasSymlinkAncestor(ledgerDir, absRoot)) {
+		return { rows: [], skippedLines: 0, truncated: false, symlinkBlocked: true, readError: null };
+	}
+	const asksPath = path.join(ledgerDir, LEDGER_FILES.asks);
+	let text;
+	try {
+		text = readBoundedText(asksPath, { maxBytes: cap, stopAt: absRoot });
+	} catch (err) {
+		if (err instanceof SafeReadError) {
+			if (err.code === 'MISSING_FILE') {
+				return { rows: [], skippedLines: 0, truncated: false, symlinkBlocked: false, readError: null };
+			}
+			if (err.code === 'SYMLINK_REJECTED' || err.code === 'HARDLINK_REJECTED') {
+				return { rows: [], skippedLines: 0, truncated: false, symlinkBlocked: true, readError: null };
+			}
+			if (err.code === 'FILE_OVERSIZE') {
+				return { rows: [], skippedLines: 0, truncated: true, symlinkBlocked: false, readError: 'FILE_OVERSIZE' };
+			}
+			return { rows: [], skippedLines: 0, truncated: false, symlinkBlocked: false, readError: err.code };
+		}
+		return { rows: [], skippedLines: 0, truncated: false, symlinkBlocked: false, readError: 'READ_FAULT' };
+	}
+
+	try {
+		const realRoot = fs.realpathSync.native(absRoot);
+		const realFile = fs.realpathSync.native(asksPath);
+		if (!isInsideRealDir(realRoot, realFile)) {
+			return { rows: [], skippedLines: 0, truncated: false, symlinkBlocked: true, readError: null };
+		}
+	} catch {
+		return { rows: [], skippedLines: 0, truncated: false, symlinkBlocked: false, readError: 'FILE_CHANGED' };
+	}
+
+	// Newline-terminated lines only so an in-progress torn trailing write is safely ignored.
+	const lastNl = text.lastIndexOf('\n');
+	const complete = lastNl >= 0 ? text.slice(0, lastNl) : '';
+	const rows = [];
+	let skippedLines = 0;
+	for (const raw of complete.split('\n')) {
+		const line = raw.replace(/\r$/, '');
+		if (!line.trim()) continue;
+		let parsed;
+		try {
+			parsed = JSON.parse(line);
+		} catch {
+			skippedLines += 1;
+			continue;
+		}
+		if (!isObject(parsed) || Buffer.byteLength(line, 'utf8') > ROW_MAX_BYTES || !validateLedgerRow('asks', parsed).ok) {
+			skippedLines += 1;
+			continue;
+		}
+		rows.push(parsed);
+	}
+	return { rows, skippedLines, truncated: false, symlinkBlocked: false, readError: null };
+}
+
 export function buildPasskeyLink(kind, rawCmd, opts = {}) {
 	const allowedKinds = new Set(APPROVE_KINDS);
 	const resolved = resolveOwnerActUrl(opts);
 	const cleanKind = typeof kind === 'string' ? kind.trim() : '';
-	const cmdStr = typeof rawCmd === 'string' ? rawCmd.trim() : '';
+	const rawStr = typeof rawCmd === 'string' ? rawCmd : '';
+	const hasControlOrNewline = /[\r\n\x00-\x1f\x7f]/.test(rawStr);
+	const cmdStr = rawStr.trim();
 	const args = cmdStr ? cmdStr.split(/\s+/).filter(Boolean) : [];
 	let kindShapeOk = false;
 
@@ -1602,19 +1866,30 @@ export function buildPasskeyLink(kind, rawCmd, opts = {}) {
 	} else if (cleanKind === 'run-script' || cleanKind === 'test-scope') {
 		const prog = args.length ? path.posix.basename(args[0].replace(/\\/g, '/')).toLowerCase().replace(/\.exe$/, '') : '';
 		const rest = args.slice(1);
-		const hasBarredNodeFlag = rest.some((a) => NODE_BARRED_SET.has(a) || NODE_BARRED_EQ_RE.test(a));
+		const hasBarredNodeFlag = rest.some((a) => {
+			const lower = a.toLowerCase();
+			for (const f of NODE_BARRED_FLAGS) {
+				if (a === f || lower === f || a.startsWith(`${f}=`) || lower.startsWith(`${f}=`)) {
+					return true;
+				}
+			}
+			return false;
+		});
+		const hasOptionTerminator = rest.includes('--');
 		const hasScriptFile = rest.some((a) => !a.startsWith('-') && SCRIPT_EXT_RE.test(a) && !path.posix.isAbsolute(a));
 		kindShapeOk = (prog === 'node' || prog === 'nodejs') &&
 			!hasBarredNodeFlag &&
+			!hasOptionTerminator &&
 			hasScriptFile &&
 			(cleanKind === 'test-scope' ? rest[0] === '--test' && rest.length >= 2 : rest.length >= 1);
 	}
 
-	const cmdSafe = args.length > 0 &&
+	const cmdSafe = !hasControlOrNewline &&
+		args.length > 0 &&
 		kindShapeOk &&
-		!BANNED_APPROVE_CMD_RE.test(cmdStr) &&
+		!BANNED_APPROVE_CMD_RE.test(rawStr) &&
 		args.every((a) => SAFE_CLI_ARG_RE.test(a));
-	const eligible = allowedKinds.has(cleanKind) && cmdSafe;
+	const eligible = resolved.ok === true && allowedKinds.has(cleanKind) && cmdSafe;
 	return {
 		eligible,
 		mode: eligible ? 'passkey-link' : 'pc-only',
@@ -1632,11 +1907,19 @@ export function buildNeedsYouPasskeyLinks(root, commonDir, opts = {}) {
 	const allowedKinds = [...APPROVE_KINDS];
 	const resolved = resolveOwnerActUrl(opts);
 	const absRoot = root && typeof root === 'string' ? path.resolve(root) : null;
-	const asksPath = absRoot ? path.join(absRoot, 'docs', 'ledger', LEDGER_FILES.asks) : null;
-	// stopAt = absRoot catches symlinks/junctions at root/docs as well as root/docs/ledger and asks.jsonl.
-	const ledgerParsed = asksPath
-		? readSafeJsonl(asksPath, { maxBytes: MAX_GAP_LOG_BYTES, stopAt: absRoot, tailOnOversize: true })
-		: { rows: [], skippedLines: 0, truncated: false, symlinkBlocked: false };
+	let ledgerParsed;
+	if (Array.isArray(opts.asks)) {
+		const meta = isObject(opts.asksMeta) ? opts.asksMeta : {};
+		ledgerParsed = {
+			rows: opts.asks.filter((r) => isObject(r) && validateLedgerRow('asks', r).ok),
+			skippedLines: Number.isInteger(meta.skippedLines) && meta.skippedLines >= 0 ? meta.skippedLines : 0,
+			truncated: Boolean(meta.truncated),
+			symlinkBlocked: Boolean(meta.symlinkBlocked),
+			readError: typeof meta.readError === 'string' ? meta.readError : null,
+		};
+	} else {
+		ledgerParsed = readValidatedAsksLedger(absRoot, opts.maxBytes);
+	}
 
 	const snap = resolveLiveSnapshot({
 		commonDir,
@@ -1681,25 +1964,30 @@ export function buildNeedsYouPasskeyLinks(root, commonDir, opts = {}) {
 		};
 	});
 
+	const gapReason = resolved.ok
+		? '[GAP] docs/ledger/asks.jsonl is historical (no open/resolved status or passkey cmd)'
+		: `[GAP] explicit ownerActUrl invalid (${sanitizeGapText(resolved.reason, 80)}); docs/ledger/asks.jsonl is historical`;
+
 	return {
 		schemaVersion: GAP_TELEMETRY_SCHEMA_VERSION,
 		boardReadOnly: true,
 		boardMethod: 'GET',
-		ownerActUrl: resolved.passkeyOrigin,
-		passkeyOrigin: resolved.passkeyOrigin,
-		passkeyOrigins: resolved.passkeyOrigins,
-		tailscaleOrigin: resolved.tailscaleOrigin,
+		ownerActUrl: resolved.ok ? resolved.passkeyOrigin : null,
+		passkeyOrigin: resolved.ok ? resolved.passkeyOrigin : null,
+		passkeyOrigins: resolved.ok ? resolved.passkeyOrigins : [],
+		tailscaleOrigin: resolved.ok ? resolved.tailscaleOrigin : null,
 		allowedKinds,
 		totalAsks: asks.length,
 		askEventCount: askEvents.length,
 		openCount: null,
 		openCountGap: true,
-		gapReason: '[GAP] docs/ledger/asks.jsonl is historical (no open/resolved status or passkey cmd)',
+		gapReason,
 		asks,
 		passkeyLinks,
 		skippedLines: (ledgerParsed.skippedLines || 0) + (ev.skippedLines || 0),
 		truncated: Boolean(ledgerParsed.truncated || ev.truncated),
 		symlinkBlocked: Boolean(ledgerParsed.symlinkBlocked || ev.symlinkBlocked),
+		readError: ledgerParsed.readError || ev.readError || null,
 	};
 }
 
@@ -1736,7 +2024,13 @@ export function buildGapTelemetry(arg1 = {}, arg2 = undefined, arg3 = undefined)
 		laneStateMaxBytes: LANE_STATE_MAX_BYTES,
 	});
 	const sharedOpts = { ...opts, snapshot, nowMs };
-	const needsYouOpts = { ...(isObject(opts.needsYou) ? opts.needsYou : {}), snapshot, nowMs };
+	const needsYouOpts = {
+		...(Array.isArray(opts.asks) ? { asks: opts.asks } : {}),
+		...(isObject(opts.asksMeta) ? { asksMeta: opts.asksMeta } : {}),
+		...(isObject(opts.needsYou) ? opts.needsYou : {}),
+		snapshot,
+		nowMs,
+	};
 
 	return {
 		schemaVersion: GAP_TELEMETRY_SCHEMA_VERSION,
