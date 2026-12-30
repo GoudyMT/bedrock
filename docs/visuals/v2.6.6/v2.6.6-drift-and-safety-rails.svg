@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="Bedrock v2.6.6 Safe Visuals, Repeat Issue Tracking, and Hardware Pacing">
+  <rect width="960" height="540" fill="#f5f3ee"/>
+  <rect x="24" y="20" width="912" height="500" rx="16" fill="#ffffff" stroke="#d4ccc0" stroke-width="1.5"/>
+
+  <!-- TOP BANNER -->
+  <rect x="24" y="20" width="912" height="82" rx="16" fill="#18364d"/>
+  <rect x="24" y="76" width="912" height="26" fill="#18364d"/>
+  <text x="52" y="56" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Safe Charts, Repeat Issue Tracking, and Hardware Pacing</text>
+  <text x="52" y="80" fill="#c9d9e8" font-family="Segoe UI, Arial, sans-serif" font-size="13">Bedrock v2.6.6 hardens local chart serving, groups repeated issues cleanly, and caps parallel read-only work to live PC capacity.</text>
+
+  <!-- 4 SAFETY PILLAR CARDS -->
+  <rect x="48" y="124" width="204" height="246" rx="10" fill="#f8fafc" stroke="#c7d5e4" stroke-width="1.2"/>
+  <rect x="48" y="124" width="204" height="36" rx="10" fill="#e6eff8"/>
+  <text x="150" y="147" text-anchor="middle" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Safe Local Charts</text>
+  <text x="64" y="184" fill="#1b6b50" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="700">Current Release Only</text>
+  <text x="64" y="201" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Blocks cross-release reads</text>
+  <text x="64" y="216" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">and stops when scope is unset.</text>
+  <line x1="64" y1="234" x2="236" y2="234" stroke="#dce4ee" stroke-width="1"/>
+  <text x="64" y="256" fill="#8f341b" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="700">Active Content Blocked</text>
+  <text x="64" y="273" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Rejects hidden scripts, odd</text>
+  <text x="64" y="288" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">encodings, animation links,</text>
+  <text x="64" y="303" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">and outside web addresses.</text>
+  <text x="64" y="346" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="700">Locked browser sandbox</text>
+
+  <rect x="268" y="124" width="204" height="246" rx="10" fill="#f8fafc" stroke="#c7d5e4" stroke-width="1.2"/>
+  <rect x="268" y="124" width="204" height="36" rx="10" fill="#e6eff8"/>
+  <text x="370" y="147" text-anchor="middle" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Repeat Issue Ledger</text>
+  <text x="284" y="184" fill="#1b6b50" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="700">Counts True Repeats</text>
+  <text x="284" y="201" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Groups bugs by root cause</text>
+  <text x="284" y="216" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">and excludes refuted items.</text>
+  <line x1="284" y1="234" x2="456" y2="234" stroke="#dce4ee" stroke-width="1"/>
+  <text x="284" y="256" fill="#8f341b" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="700">Zero Network Leaks</text>
+  <text x="284" y="273" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Normalizes logged paths by</text>
+  <text x="284" y="288" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">text only so network paths</text>
+  <text x="284" y="303" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">never contact remote hosts.</text>
+  <text x="284" y="346" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="700">Works across all working copies</text>
+
+  <rect x="488" y="124" width="204" height="246" rx="10" fill="#f8fafc" stroke="#c7d5e4" stroke-width="1.2"/>
+  <rect x="488" y="124" width="204" height="36" rx="10" fill="#e6eff8"/>
+  <text x="590" y="147" text-anchor="middle" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Weak-Area Audit</text>
+  <text x="504" y="184" fill="#1b6b50" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="700">One Unified Scan</text>
+  <text x="504" y="201" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Combines code hygiene, rule</text>
+  <text x="504" y="216" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">coherence, and speed checks.</text>
+  <line x1="504" y1="234" x2="676" y2="234" stroke="#dce4ee" stroke-width="1"/>
+  <text x="504" y="256" fill="#8f341b" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="700">Locked Sub-Checks</text>
+  <text x="504" y="273" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Pins helper scripts to the</text>
+  <text x="504" y="288" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">repo, blocks write flags, and</text>
+  <text x="504" y="303" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">stops on broken sub-runs.</text>
+  <text x="504" y="346" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="700">Short plain-text briefs</text>
+
+  <rect x="708" y="124" width="204" height="246" rx="10" fill="#f8fafc" stroke="#c7d5e4" stroke-width="1.2"/>
+  <rect x="708" y="124" width="204" height="36" rx="10" fill="#e6eff8"/>
+  <text x="810" y="147" text-anchor="middle" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Hardware Pacing</text>
+  <text x="724" y="184" fill="#1b6b50" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="700">1 to 6 Read-Only Slots</text>
+  <text x="724" y="201" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Measures live processor,</text>
+  <text x="724" y="216" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">memory, and graphics load.</text>
+  <line x1="724" y1="234" x2="896" y2="234" stroke="#dce4ee" stroke-width="1"/>
+  <text x="724" y="256" fill="#8f341b" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="700">Safe Fallback Rules</text>
+  <text x="724" y="273" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Waits when a write lock is</text>
+  <text x="724" y="288" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">held, drops to 1 for unknown</text>
+  <text x="724" y="303" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">roles, and honors kill switch.</text>
+  <text x="724" y="346" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="700">Under 200 ms probe target</text>
+
+  <!-- BOTTOM PRE-PR SWEEP PROOF BAR -->
+  <rect x="48" y="390" width="864" height="108" rx="12" fill="#eef6f2" stroke="#9ecbb9" stroke-width="1.2"/>
+  <text x="72" y="418" fill="#1b6b50" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Pre-Release Independent Review Results</text>
+  <text x="72" y="446" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12">18 independent reviewers checked security, privacy, cross-file consistency, and test strength across all 15 files.</text>
+  <text x="72" y="468" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Every high-priority issue (21 of 21) was fixed and locked with failing-first regression tests before release.</text>
+  <text x="72" y="488" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">All 35 existing board checks continue to pass alongside 126 new and strengthened release tests.</text>
+</svg>

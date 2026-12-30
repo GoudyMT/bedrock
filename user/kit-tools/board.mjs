@@ -23,12 +23,20 @@ let safeReadMod = null;
 let memoryCoreMod = null;
 let memoryKillMod = null;
 let contractsMod = null;
+let liveSnapshotMod = null;
+let driftDetailMod = null;
+let streamReadersMod = null;
+let gapTelemetryMod = null;
 try { streamRegistryMod = await import('./stream-registry.mjs'); } catch { /* optional sibling */ }
 try { eventLogMod = await import('./event-log.mjs'); } catch { /* optional sibling */ }
 try { safeReadMod = await import('./safe-read.mjs'); } catch { /* optional sibling */ }
 try { memoryCoreMod = await import('./memory-core.mjs'); } catch { /* optional sibling */ }
 try { memoryKillMod = await import('./memory-kill.mjs'); } catch { /* optional sibling */ }
 try { contractsMod = await import('./contracts.mjs'); } catch { /* optional sibling */ }
+try { liveSnapshotMod = await import('./live-snapshot.mjs'); } catch { /* optional sibling */ }
+try { driftDetailMod = await import('./drift-detail.mjs'); } catch { /* optional sibling */ }
+try { streamReadersMod = await import('./stream-readers.mjs'); } catch { /* optional sibling */ }
+try { gapTelemetryMod = await import('./gap-telemetry.mjs'); } catch { /* optional sibling */ }
 
 export const DASHBOARD_TITLE = 'Build Dashboard';
 export const FORBIDDEN_TELEMETRY_FILES = Object.freeze(['triage-spans.jsonl', 'b5b-shadow.jsonl']);
@@ -46,6 +54,27 @@ export const MEM_EVENTS_ROT_FILE = 'mem-events.1.jsonl';
 export const MEM_FEED_READ_CAP_BYTES = 512 * 1024;
 export const MEM_FEED_RECENT_CAP = 100;
 export const ALLOWED_MEMORY_ADAPTERS = Object.freeze(['claude', 'agy', 'codex', 't3', 'generic']);
+export const VISUALS_CSP_HEADER = "default-src 'none'; sandbox";
+export const BOARD_V266_STREAM_NAMES = Object.freeze([
+	'agents',
+	'build',
+	'sweep',
+	'ci',
+	'release',
+	'drift',
+	'scorecard',
+	'gapTelemetry',
+	'driftDetail',
+]);
+const KNOWN_BOARD_STREAMS = new Set([
+	...BOARD_V266_STREAM_NAMES,
+	'events',
+	'memory',
+	'idle',
+]);
+const MAX_STREAM_QUERY_ITEMS = 20;
+const VISUAL_DIR_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
+const VISUAL_SEMVER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/;
 const STREAM_SLUG_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const KID_RE = /^k\d+$/;
 const SCRUB_LOCAL_MAX_BYTES = 16 * 1024;
@@ -414,8 +443,8 @@ const esc = (value) => String(value).replace(/[&<>"']/g, (c) => ENTITIES[c]);
 const shown = (value, unit = '') => (value === null || value === undefined ? 'not measured' : `${value}${unit}`);
 const INLINE_VIEW_SCRIPT = "\nfor (const b of document.querySelectorAll('button[data-set]')) b.addEventListener('click', () => { document.body.dataset.view = b.dataset.set; });\n";
 const INLINE_SCRIPT_HASH = crypto.createHash('sha256').update(INLINE_VIEW_SCRIPT, 'utf8').digest('base64');
-// Matches the HTML meta CSP (intentionally omits connect-src in v2.6.4; v2.7.0 UI adds connect-src 'self').
-export const BOARD_CSP_HEADER = `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${INLINE_SCRIPT_HASH}'`;
+// Matches the HTML meta CSP (appends img-src 'self' for current-PR local SVGs; omits connect-src until v2.7.0 UI).
+export const BOARD_CSP_HEADER = `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${INLINE_SCRIPT_HASH}'; img-src 'self'`;
 
 /**
  * The page: Needs you, the four cards, the four health pills, planned against expanded files and the Simple | Dev switch.
@@ -1934,6 +1963,336 @@ export function resetMemoryFeed(target, opts = {}) {
 	return res;
 }
 
+function normalizeVisualsDir(raw) {
+	if (typeof raw !== 'string') return null;
+	let s = raw.trim();
+	if (!s || s.includes('\\') || /[\x00-\x1f\x7f]/.test(s)) return null;
+	if (s.startsWith('/') || /^[A-Za-z]:/.test(s)) return null;
+	if (s.startsWith('docs/visuals/')) s = s.slice('docs/visuals/'.length);
+	s = s.replace(/\/+$/, '');
+	if (!s) return null;
+	const parts = s.split('/');
+	if (parts.length < 1 || parts.length > 3) return null;
+	for (const seg of parts) {
+		if (!seg || seg === '.' || seg === '..' || !VISUAL_DIR_SEGMENT_RE.test(seg)) return null;
+	}
+	return parts.join('/');
+}
+
+function isPlainDirInside(baseDir, relDir) {
+	try {
+		const absBase = path.resolve(baseDir);
+		const target = path.resolve(absBase, relDir);
+		if (safeReadMod && typeof safeReadMod.hasSymlinkAncestor === 'function' && safeReadMod.hasSymlinkAncestor(target, absBase)) {
+			return false;
+		}
+		const st = fs.lstatSync(target);
+		if (st.isSymbolicLink() || !st.isDirectory()) return false;
+		const realBase = fs.realpathSync.native(absBase);
+		const realTarget = fs.realpathSync.native(target);
+		const rel = path.relative(normPath(realBase), normPath(realTarget));
+		return Boolean(rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+	} catch {
+		return false;
+	}
+}
+
+function readRepoVersionSafe(root) {
+	if (typeof root !== 'string' || !root.trim()) return null;
+	const absRoot = path.resolve(root);
+	const verFile = path.join(absRoot, 'VERSION');
+	let text = '';
+	try {
+		if (safeReadMod && typeof safeReadMod.readBoundedText === 'function') {
+			text = safeReadMod.readBoundedText(verFile, { maxBytes: 256, stopAt: absRoot });
+		} else {
+			const st = fs.lstatSync(verFile);
+			if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1 || st.size > 256) return null;
+			text = fs.readFileSync(verFile, 'utf8');
+		}
+	} catch {
+		return null;
+	}
+	const trimmed = text.trim();
+	return VISUAL_SEMVER_RE.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * Resolves the allowed current-PR visuals subdirectory under docs/visuals/.
+ * Explicit currentPrDir / allowedVisualsDir / allowedDir options take precedence (and fail closed if invalid);
+ * otherwise derives safely from repo VERSION or current git branch, failing closed to null when unset.
+ */
+export function resolveCurrentPrVisualsDir(root, opts = {}) {
+	const cfg = isObject(opts) ? opts : {};
+	const hasExplicit = Object.prototype.hasOwnProperty.call(cfg, 'currentPrDir')
+		|| Object.prototype.hasOwnProperty.call(cfg, 'allowedVisualsDir')
+		|| Object.prototype.hasOwnProperty.call(cfg, 'allowedDir');
+	if (hasExplicit) {
+		const raw = cfg.currentPrDir !== undefined
+			? cfg.currentPrDir
+			: (cfg.allowedVisualsDir !== undefined ? cfg.allowedVisualsDir : cfg.allowedDir);
+		return normalizeVisualsDir(raw);
+	}
+	const bCfg = boardConfig(root);
+	if (typeof bCfg.currentPrVisualsDir === 'string' && bCfg.currentPrVisualsDir.trim() !== '') {
+		return normalizeVisualsDir(bCfg.currentPrVisualsDir);
+	}
+	if (typeof bCfg.currentPrDir === 'string' && bCfg.currentPrDir.trim() !== '') {
+		return normalizeVisualsDir(bCfg.currentPrDir);
+	}
+	const visualsBase = path.join(root, 'docs', 'visuals');
+	const ver = readRepoVersionSafe(root);
+	if (ver) {
+		if (isPlainDirInside(visualsBase, `v${ver}`)) return `v${ver}`;
+		if (isPlainDirInside(visualsBase, ver)) return ver;
+	}
+	const br = safeSpawn.gitRead(root, ['rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' });
+	if (br && br.status === 0 && typeof br.stdout === 'string') {
+		const branchDir = normalizeVisualsDir(br.stdout.trim());
+		if (branchDir && branchDir !== 'HEAD' && isPlainDirInside(visualsBase, branchDir)) {
+			return branchDir;
+		}
+	}
+	return ver ? `v${ver}` : null;
+}
+
+/** Validates and resolves the owner-act passkey URL (http://localhost:47831 or https://<host>.ts.net). */
+export function resolveBoardOwnerActUrl(root, opts = {}) {
+	const cfg = isObject(opts) ? opts : {};
+	const bCfg = boardConfig(root);
+	const needsYou = isObject(cfg.needsYou) ? cfg.needsYou : {};
+	const port = Number.isInteger(cfg.approvePort)
+		? cfg.approvePort
+		: (Number.isInteger(needsYou.port) ? needsYou.port : (Number.isInteger(bCfg.approvePort) ? bCfg.approvePort : undefined));
+	const tailscaleHost = typeof cfg.tailscaleHost === 'string'
+		? cfg.tailscaleHost
+		: (typeof needsYou.tailscaleHost === 'string'
+			? needsYou.tailscaleHost
+			: (typeof bCfg.tailscaleHost === 'string' ? bCfg.tailscaleHost : undefined));
+	const approveConfigDir = typeof cfg.approveConfigDir === 'string'
+		? cfg.approveConfigDir
+		: (typeof needsYou.approveConfigDir === 'string' ? needsYou.approveConfigDir : undefined);
+	const hasExplicitUrl = Object.prototype.hasOwnProperty.call(cfg, 'ownerActUrl')
+		|| Object.prototype.hasOwnProperty.call(needsYou, 'url')
+		|| Object.prototype.hasOwnProperty.call(bCfg, 'ownerActUrl');
+	const explicitUrl = Object.prototype.hasOwnProperty.call(cfg, 'ownerActUrl')
+		? cfg.ownerActUrl
+		: (Object.prototype.hasOwnProperty.call(needsYou, 'url') ? needsYou.url : bCfg.ownerActUrl);
+
+	if (!gapTelemetryMod || typeof gapTelemetryMod.resolveOwnerActUrl !== 'function') {
+		return {
+			ok: false,
+			url: null,
+			origin: null,
+			mode: null,
+			reason: 'gap-telemetry unavailable',
+		};
+	}
+
+	const resolveOpts = {
+		...(port !== undefined ? { port } : {}),
+		...(tailscaleHost !== undefined ? { tailscaleHost } : {}),
+		...(approveConfigDir !== undefined ? { approveConfigDir } : {}),
+	};
+	if (hasExplicitUrl && explicitUrl !== undefined) {
+		const checked = typeof gapTelemetryMod.validateOwnerActUrl === 'function'
+			? gapTelemetryMod.validateOwnerActUrl(explicitUrl, port !== undefined ? { port } : {})
+			: { ok: false, url: null, origin: null, mode: null, reason: 'validator unavailable' };
+		const resolved = gapTelemetryMod.resolveOwnerActUrl({ ...resolveOpts, url: typeof explicitUrl === 'string' ? explicitUrl : '' });
+		if (!checked.ok) {
+			return {
+				...resolved,
+				ok: false,
+				url: null,
+				origin: null,
+				mode: null,
+				reason: checked.reason || resolved.reason || 'invalid owner-act URL',
+			};
+		}
+		return {
+			...resolved,
+			ok: true,
+			url: checked.url,
+			origin: checked.origin,
+			mode: checked.mode,
+			reason: '',
+		};
+	}
+	return gapTelemetryMod.resolveOwnerActUrl(resolveOpts);
+}
+
+function mapVisualRejectCode(status, reason) {
+	if (status === 400) return 'INVALID_VISUAL_PATH';
+	if (status === 404) return 'VISUAL_NOT_FOUND';
+	if (status === 413) return 'VISUAL_TOO_LARGE';
+	if (status === 415) return 'VISUAL_NOT_SVG';
+	const r = typeof reason === 'string' ? reason.toLowerCase() : '';
+	if (r.includes('outside current pr') || r.includes('allowed visual dir')) return 'VISUAL_OUTSIDE_SCOPE';
+	if (r.includes('symlink') || r.includes('hardlink') || r.includes('regular file')) return 'VISUAL_LINK_REJECTED';
+	if (r.includes('active content')) return 'VISUAL_ACTIVE_CONTENT_BLOCKED';
+	return 'VISUAL_REJECTED';
+}
+
+function buildV266Streams(root, common, opts = {}) {
+	const cfg = isObject(opts) ? opts : {};
+	const currentPrDir = Object.prototype.hasOwnProperty.call(cfg, '_resolvedVisualsDir')
+		? cfg._resolvedVisualsDir
+		: resolveCurrentPrVisualsDir(root, cfg);
+	const ownerAct = resolveBoardOwnerActUrl(root, cfg);
+	const bCfg = boardConfig(root);
+	const cfgNeedsYou = isObject(cfg.needsYou) ? cfg.needsYou : {};
+
+	let liveSnapshot = null;
+	if (liveSnapshotMod && typeof liveSnapshotMod.readLiveSnapshot === 'function') {
+		if (cfg.liveSnapshot && typeof liveSnapshotMod.isLiveSnapshot === 'function' && liveSnapshotMod.isLiveSnapshot(cfg.liveSnapshot)) {
+			liveSnapshot = cfg.liveSnapshot;
+		} else {
+			liveSnapshot = liveSnapshotMod.readLiveSnapshot({
+				commonDir: common,
+				...(cfg.nowMs !== undefined ? { nowMs: cfg.nowMs } : {}),
+				...(cfg.platform ? { platform: cfg.platform } : {}),
+				...(cfg.fs ? { fs: cfg.fs } : {}),
+				...(isObject(cfg.liveSnapshotOpts) ? cfg.liveSnapshotOpts : {}),
+			});
+		}
+	}
+
+	// Single-pass reads for kit-guard-open.log, docs/ledger/findings.jsonl, and docs/ledger/asks.jsonl.
+	const guardLog = (common && liveSnapshotMod && typeof liveSnapshotMod.readSafeJsonl === 'function')
+		? liveSnapshotMod.readSafeJsonl(path.join(path.resolve(common), 'kit-guard-open.log'), {
+			stopAt: path.resolve(common),
+			tailOnOversize: true,
+			scrub: false,
+			...(cfg.platform ? { platform: cfg.platform } : {}),
+			...(cfg.fs ? { fs: cfg.fs } : {}),
+		})
+		: { rows: [], skippedLines: 0, truncated: false, symlinkBlocked: false, readError: null, bytes: 0 };
+
+	const ledgerReadOpts = {
+		...(cfg.platform ? { platform: cfg.platform } : {}),
+		...(cfg.fs ? { fs: cfg.fs } : {}),
+	};
+	const findingsRes = (streamReadersMod && typeof streamReadersMod.readLedgerSafe === 'function')
+		? streamReadersMod.readLedgerSafe(root, 'findings', undefined, ledgerReadOpts)
+		: { rows: [], skippedLines: 0, truncated: false, symlinkBlocked: false, readError: null };
+	const asksRes = (streamReadersMod && typeof streamReadersMod.readLedgerSafe === 'function')
+		? streamReadersMod.readLedgerSafe(root, 'asks', undefined, ledgerReadOpts)
+		: { rows: [], skippedLines: 0, truncated: false, symlinkBlocked: false, readError: null };
+
+	// Build driftDetail first so streamReaders can reuse it and close drift.slippedThrough.
+	let driftDetail = null;
+	if (driftDetailMod && typeof driftDetailMod.buildDriftDetail === 'function') {
+		const findingsErrors = (findingsRes.skippedLines || 0) + (findingsRes.readError || findingsRes.symlinkBlocked ? 1 : 0);
+		const asksErrors = (asksRes.skippedLines || 0) + (asksRes.readError || asksRes.symlinkBlocked ? 1 : 0);
+		driftDetail = driftDetailMod.buildDriftDetail({
+			root,
+			common,
+			guardOpen: guardLog,
+			findings: findingsRes.rows,
+			findingsErrors,
+			findingsTruncated: Boolean(findingsRes.truncated),
+			findingsSymlinkBlocked: Boolean(findingsRes.symlinkBlocked),
+			findingsReadError: findingsRes.readError || (findingsRes.symlinkBlocked ? 'SYMLINK_REJECTED' : null),
+			asks: asksRes.rows,
+			asksErrors,
+			asksTruncated: Boolean(asksRes.truncated),
+			asksSymlinkBlocked: Boolean(asksRes.symlinkBlocked),
+			asksReadError: asksRes.readError || (asksRes.symlinkBlocked ? 'SYMLINK_REJECTED' : null),
+			...(isObject(cfg.driftDetailOpts) ? cfg.driftDetailOpts : {}),
+		});
+	}
+
+	let streamReaders = null;
+	if (streamReadersMod && typeof streamReadersMod.buildStreamReadersSnapshot === 'function') {
+		streamReaders = streamReadersMod.buildStreamReadersSnapshot({
+			root,
+			common,
+			...(liveSnapshot ? { snapshot: liveSnapshot } : {}),
+			guardLog,
+			findingsRes,
+			asksRes,
+			...(driftDetail ? { driftDetail } : {}),
+			...(cfg.nowMs !== undefined ? { nowMs: cfg.nowMs } : {}),
+			...(cfg.env ? { env: cfg.env } : {}),
+			...(cfg.platform ? { platform: cfg.platform } : {}),
+			...(cfg.fs ? { fs: cfg.fs } : {}),
+			...(isObject(cfg.streamReadersOpts) ? cfg.streamReadersOpts : {}),
+		});
+	}
+
+	let gapTelemetry = null;
+	if (gapTelemetryMod && typeof gapTelemetryMod.buildGapTelemetry === 'function') {
+		const needsYouOpts = { ...cfgNeedsYou };
+		const hasExplicitUrl = Object.prototype.hasOwnProperty.call(cfg, 'ownerActUrl')
+			|| Object.prototype.hasOwnProperty.call(cfgNeedsYou, 'url')
+			|| Object.prototype.hasOwnProperty.call(bCfg, 'ownerActUrl');
+		const explicitUrl = Object.prototype.hasOwnProperty.call(cfg, 'ownerActUrl')
+			? cfg.ownerActUrl
+			: (Object.prototype.hasOwnProperty.call(cfgNeedsYou, 'url') ? cfgNeedsYou.url : bCfg.ownerActUrl);
+		if (ownerAct && ownerAct.ok && ownerAct.url) {
+			needsYouOpts.url = ownerAct.url;
+		} else if (hasExplicitUrl && explicitUrl !== undefined) {
+			needsYouOpts.url = typeof explicitUrl === 'string' ? explicitUrl : '';
+		} else {
+			delete needsYouOpts.url;
+		}
+		if (ownerAct && Number.isInteger(ownerAct.port) && needsYouOpts.port === undefined) {
+			needsYouOpts.port = ownerAct.port;
+		}
+		const resolvedTailscaleHost = typeof cfg.tailscaleHost === 'string'
+			? cfg.tailscaleHost
+			: (typeof cfgNeedsYou.tailscaleHost === 'string'
+				? cfgNeedsYou.tailscaleHost
+				: (typeof bCfg.tailscaleHost === 'string' ? bCfg.tailscaleHost : undefined));
+		if (resolvedTailscaleHost !== undefined && needsYouOpts.tailscaleHost === undefined) {
+			needsYouOpts.tailscaleHost = resolvedTailscaleHost;
+		}
+		if (typeof cfg.approveConfigDir === 'string' && needsYouOpts.approveConfigDir === undefined) {
+			needsYouOpts.approveConfigDir = cfg.approveConfigDir;
+		}
+		if (needsYouOpts.asks === undefined) {
+			needsYouOpts.asks = asksRes.rows;
+			needsYouOpts.asksMeta = asksRes;
+		}
+		const visualsOpts = {
+			...(isObject(cfg.visuals) ? cfg.visuals : {}),
+			currentPrDir: currentPrDir ?? null,
+		};
+		gapTelemetry = gapTelemetryMod.buildGapTelemetry({
+			root,
+			commonDir: common,
+			...(liveSnapshot ? { snapshot: liveSnapshot } : {}),
+			...(cfg.nowMs !== undefined ? { nowMs: cfg.nowMs } : {}),
+			...(cfg.planPath ? { planPath: cfg.planPath } : {}),
+			...(cfg.agentMeta ? { agentMeta: cfg.agentMeta } : {}),
+			...(cfg.contextSources ? { contextSources: cfg.contextSources } : {}),
+			...(cfg.contextBase ? { contextBase: cfg.contextBase } : {}),
+			...(cfg.eta ? { eta: cfg.eta } : {}),
+			visuals: visualsOpts,
+			needsYou: needsYouOpts,
+			...(isObject(cfg.gapTelemetryOpts) ? cfg.gapTelemetryOpts : {}),
+		});
+	}
+
+	const streams = {};
+	if (streamReaders && isObject(streamReaders.streams)) {
+		for (const [k, v] of Object.entries(streamReaders.streams)) {
+			streams[k] = v;
+		}
+	}
+	if (gapTelemetry) streams.gapTelemetry = gapTelemetry;
+	if (driftDetail) streams.driftDetail = driftDetail;
+
+	return {
+		streams,
+		streamReaders,
+		gapTelemetry,
+		driftDetail,
+		ownerAct,
+		visualsScope: currentPrDir,
+	};
+}
+
 /** Builds the /api/snapshot JSON payload (schemaVersion: 1). */
 export function buildBoardSnapshot(root, opts = {}) {
 	const common = opts.common !== undefined ? opts.common : commonDirOf(root);
@@ -1966,6 +2325,25 @@ export function buildBoardSnapshot(root, opts = {}) {
 		platform: opts.platform || process.platform,
 		url: opts.url || `http://127.0.0.1:${boardConfig(root).port ?? DEFAULT_PORT}/`,
 	});
+	let v266;
+	let v266Fault = null;
+	if (opts.v266Streams) {
+		v266 = opts.v266Streams;
+	} else {
+		try {
+			v266 = buildV266Streams(root, common, opts);
+		} catch {
+			v266 = {
+				streams: {},
+				streamReaders: null,
+				gapTelemetry: null,
+				driftDetail: null,
+				ownerAct: null,
+				visualsScope: null,
+			};
+			v266Fault = 'V266_STREAMS_FAULT';
+		}
+	}
 	return {
 		ok: true,
 		schemaVersion: BOARD_SCHEMA_VERSION,
@@ -1976,18 +2354,48 @@ export function buildBoardSnapshot(root, opts = {}) {
 		memory,
 		stream: streamStats,
 		dashboardSurface: surfaceProbe,
+		streams: v266.streams,
+		streamReaders: v266.streamReaders,
+		gapTelemetry: v266.gapTelemetry,
+		driftDetail: v266.driftDetail,
+		ownerAct: v266.ownerAct,
+		visualsScope: v266.visualsScope,
+		v266Fault,
 	};
 }
 
-function parseStreamQuery(rawStream) {
-	if (rawStream === null || rawStream === undefined || rawStream === '') return { ok: true, stream: null };
-	const parts = String(rawStream).split(',').map((s) => s.trim()).filter(Boolean);
-	if (parts.length === 0) return { ok: true, stream: null };
-	for (const p of parts) {
-		if (p === 'all' || p === '*') continue;
-		if (!STREAM_SLUG_RE.test(p)) return { ok: false, stream: null };
+function parseStreamQuery(rawStream, hasExplicitParam = false) {
+	if (!hasExplicitParam && (rawStream === null || rawStream === undefined || rawStream === '')) {
+		return { ok: true, stream: null, streamSet: null };
 	}
-	return { ok: true, stream: parts.join(',') };
+	if (rawStream === null || rawStream === undefined || String(rawStream).trim() === '') {
+		return { ok: false, stream: null, streamSet: null };
+	}
+	const rawParts = String(rawStream).split(',');
+	if (rawParts.length === 0 || rawParts.length > MAX_STREAM_QUERY_ITEMS) {
+		return { ok: false, stream: null, streamSet: null };
+	}
+	const seen = new Set();
+	let hasWildcard = false;
+	for (const rawPart of rawParts) {
+		const p = rawPart.trim();
+		if (!p) return { ok: false, stream: null, streamSet: null };
+		if (p === 'all' || p === '*') {
+			if (seen.has(p)) return { ok: false, stream: null, streamSet: null };
+			seen.add(p);
+			hasWildcard = true;
+			continue;
+		}
+		if (!STREAM_SLUG_RE.test(p) || !KNOWN_BOARD_STREAMS.has(p) || seen.has(p)) {
+			return { ok: false, stream: null, streamSet: null };
+		}
+		seen.add(p);
+	}
+	if (seen.size === 0 || seen.size > MAX_STREAM_QUERY_ITEMS) {
+		return { ok: false, stream: null, streamSet: null };
+	}
+	if (hasWildcard) return { ok: true, stream: null, streamSet: null };
+	return { ok: true, stream: [...seen].join(','), streamSet: seen };
 }
 
 function initialEventsOffset(common, startFromBeginning) {
@@ -2030,8 +2438,90 @@ export function createBoardServer(root, opts = {}) {
 	let eventOffset = initialEventsOffset(realCommon, opts.startFromBeginning === true);
 	let lastMemoryFault = null;
 	let lastMemorySnapshot = null;
+	const lastStreamHashes = new Map();
+	const pendingInitialClients = new Map();
+	let lastV266Snapshot = null;
 	let pollTimer = null;
 	let idleTimer = null;
+	const streamOpts = {
+		...(Object.prototype.hasOwnProperty.call(opts, 'currentPrDir') ? { currentPrDir: opts.currentPrDir } : {}),
+		...(Object.prototype.hasOwnProperty.call(opts, 'allowedVisualsDir') ? { allowedVisualsDir: opts.allowedVisualsDir } : {}),
+		...(Object.prototype.hasOwnProperty.call(opts, 'allowedDir') ? { allowedDir: opts.allowedDir } : {}),
+		...(Object.prototype.hasOwnProperty.call(opts, 'ownerActUrl') ? { ownerActUrl: opts.ownerActUrl } : {}),
+		...(opts.tailscaleHost !== undefined ? { tailscaleHost: opts.tailscaleHost } : {}),
+		...(opts.approvePort !== undefined ? { approvePort: opts.approvePort } : {}),
+		...(opts.approveConfigDir !== undefined ? { approveConfigDir: opts.approveConfigDir } : {}),
+		...(opts.needsYou !== undefined ? { needsYou: opts.needsYou } : {}),
+		...(opts.visuals !== undefined ? { visuals: opts.visuals } : {}),
+		...(opts.eta !== undefined ? { eta: opts.eta } : {}),
+		...(opts.planPath !== undefined ? { planPath: opts.planPath } : {}),
+		...(opts.agentMeta !== undefined ? { agentMeta: opts.agentMeta } : {}),
+		...(opts.contextSources !== undefined ? { contextSources: opts.contextSources } : {}),
+		...(opts.contextBase !== undefined ? { contextBase: opts.contextBase } : {}),
+		...(opts.nowMs !== undefined ? { nowMs: opts.nowMs } : {}),
+		...(opts.env !== undefined ? { env: opts.env } : {}),
+		...(opts.platform !== undefined ? { platform: opts.platform } : {}),
+		...(opts.fs !== undefined ? { fs: opts.fs } : {}),
+		...(opts.liveSnapshotOpts !== undefined ? { liveSnapshotOpts: opts.liveSnapshotOpts } : {}),
+		...(opts.streamReadersOpts !== undefined ? { streamReadersOpts: opts.streamReadersOpts } : {}),
+		...(opts.gapTelemetryOpts !== undefined ? { gapTelemetryOpts: opts.gapTelemetryOpts } : {}),
+		...(opts.driftDetailOpts !== undefined ? { driftDetailOpts: opts.driftDetailOpts } : {}),
+		...(opts.kitToolsDir !== undefined ? { kitToolsDir: opts.kitToolsDir } : {}),
+		...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
+	};
+	const hasExplicitVisualsScope = Object.prototype.hasOwnProperty.call(streamOpts, 'currentPrDir')
+		|| Object.prototype.hasOwnProperty.call(streamOpts, 'allowedVisualsDir')
+		|| Object.prototype.hasOwnProperty.call(streamOpts, 'allowedDir');
+	let cachedVisualsSig = null;
+	let cachedVisualsDir = null;
+	let visualsScopeResolves = 0;
+
+	function statSigOf(filePath) {
+		try {
+			const st = fs.lstatSync(filePath);
+			return `${st.mtimeMs}:${st.size}:${st.isDirectory() ? 'd' : 'f'}`;
+		} catch {
+			return 'missing';
+		}
+	}
+
+	function getCachedVisualsDir() {
+		const sig = hasExplicitVisualsScope
+			? 'explicit'
+			: [
+				statSigOf(path.join(realRoot, 'VERSION')),
+				statSigOf(path.join(realRoot, 'kit.config.json')),
+				statSigOf(path.join(realRoot, 'docs', 'visuals')),
+				statSigOf(path.join(realRoot, '.git', 'HEAD')),
+				realCommon ? statSigOf(path.join(realCommon, 'HEAD')) : 'no-common',
+			].join('|');
+		if (cachedVisualsSig === sig) return cachedVisualsDir;
+		visualsScopeResolves += 1;
+		cachedVisualsDir = resolveCurrentPrVisualsDir(realRoot, streamOpts);
+		cachedVisualsSig = sig;
+		return cachedVisualsDir;
+	}
+
+	function writeInitialStreamFrame(client, slug, payload) {
+		if (!client || !client.res || client.res.destroyed || client.res.writableEnded) return false;
+		if (!registry || !registry.hasClient(client.clientId)) return false;
+		if (client.filter !== null && !client.filter.has(slug)) return false;
+		const eventObj = {
+			kind: `stream:${slug}`,
+			stream: slug,
+			schemaVersion: BOARD_SCHEMA_VERSION,
+			data: payload,
+		};
+		const frame = streamRegistryMod && typeof streamRegistryMod.formatSseFrame === 'function'
+			? streamRegistryMod.formatSseFrame(eventObj, { stream: slug, eventName: `stream:${slug}` })
+			: `event: stream:${slug}\ndata: ${JSON.stringify(eventObj)}\n\n`;
+		try {
+			client.res.write(frame);
+			return true;
+		} catch {
+			return false;
+		}
+	}
 	const pollMs = opts.pollMs === 0 || opts.pollMs === false
 		? 0
 		: (Number.isFinite(opts.pollMs) && opts.pollMs > 0 ? opts.pollMs : 500);
@@ -2050,8 +2540,8 @@ export function createBoardServer(root, opts = {}) {
 		}
 	}
 
-	function pollOnce() {
-		const out = { eventsSent: 0, memorySent: 0, eventOffset, memoryFault: null };
+	function pollOnce(pollOpts = {}) {
+		const out = { eventsSent: 0, memorySent: 0, streamsSent: 0, eventOffset, memoryFault: null };
 		if (!registry || registry.getStats().closed) return out;
 		if (realCommon && eventLogMod && typeof eventLogMod.tailEvents === 'function') {
 			try {
@@ -2090,6 +2580,43 @@ export function createBoardServer(root, opts = {}) {
 		} else {
 			lastMemorySnapshot = null;
 		}
+		if (registry.getStats().activeClients > 0) {
+			try {
+				const effectiveStreamOpts = {
+					...streamOpts,
+					_resolvedVisualsDir: getCachedVisualsDir(),
+					...(pollOpts && Number.isFinite(pollOpts.nowMs) ? { nowMs: pollOpts.nowMs } : {}),
+				};
+				const v266 = buildV266Streams(realRoot, realCommon, effectiveStreamOpts);
+				lastV266Snapshot = v266;
+				const forceBroadcast = Boolean(pollOpts && pollOpts.forceStreams === true);
+				const newClients = [...pendingInitialClients.values()];
+				pendingInitialClients.clear();
+				for (const slug of BOARD_V266_STREAM_NAMES) {
+					if (!Object.prototype.hasOwnProperty.call(v266.streams, slug)) continue;
+					const payload = v266.streams[slug];
+					if (!payload) continue;
+					const digest = crypto.createHash('sha256').update(JSON.stringify(payload), 'utf8').digest('hex');
+					const changed = forceBroadcast || lastStreamHashes.get(slug) !== digest;
+					if (changed) {
+						const res = registry.broadcast({
+							kind: `stream:${slug}`,
+							stream: slug,
+							schemaVersion: BOARD_SCHEMA_VERSION,
+							data: payload,
+						}, { stream: slug, eventName: `stream:${slug}` });
+						lastStreamHashes.set(slug, digest);
+						out.streamsSent += res.sent;
+					} else if (newClients.length > 0) {
+						for (const client of newClients) {
+							if (writeInitialStreamFrame(client, slug, payload)) {
+								out.streamsSent += 1;
+							}
+						}
+					}
+				}
+			} catch { /* fail-closed: skip broadcasting faulted stream snapshot */ }
+		}
 		if (registry.getStats().activeClients === 0) stopPollTimer();
 		return out;
 	}
@@ -2110,12 +2637,13 @@ export function createBoardServer(root, opts = {}) {
 
 	const server = http.createServer((req, res) => {
 		lastAsk = Date.now();
-		const send = (status, type, body) => {
+		const send = (status, type, body, extraHeaders = null) => {
 			res.writeHead(status, {
 				'content-type': `${type}; charset=utf-8`,
 				'cache-control': 'no-store',
 				'x-content-type-options': 'nosniff',
 				'content-security-policy': BOARD_CSP_HEADER,
+				...(extraHeaders || {}),
 			});
 			res.end(body);
 		};
@@ -2125,7 +2653,7 @@ export function createBoardServer(root, opts = {}) {
 		// Another host name that resolves here (DNS rebinding) or proxy forwarding header is refused.
 		if (![`127.0.0.1:${bound}`, `localhost:${bound}`].includes(req.headers.host)) return send(403, 'text/plain', 'forbidden\n');
 		if (hasForwardedHeader(req.headers)) return send(403, 'text/plain', 'forbidden\n');
-		if (req.method !== 'GET') return send(405, 'text/plain', 'read only\n');
+		if (req.method !== 'GET') return send(405, 'text/plain', 'read only\n', { allow: 'GET' });
 
 		let parsedUrl;
 		try {
@@ -2133,9 +2661,61 @@ export function createBoardServer(root, opts = {}) {
 		} catch {
 			return send(400, 'text/plain', 'bad request\n');
 		}
+		const rawPath = String(req.url || '/').split('?')[0];
 		const pathname = parsedUrl.pathname;
 
 		try {
+			if (rawPath === '/api/visuals' || rawPath === '/api/visuals/' || rawPath.startsWith('/api/visuals/')) {
+				if (!gapTelemetryMod || typeof gapTelemetryMod.resolveSafeLocalSvg !== 'function') {
+					return sendJson(503, { ok: false, schemaVersion: BOARD_SCHEMA_VERSION, error: 'VISUALS_UNAVAILABLE' });
+				}
+				if (parsedUrl.search !== '') {
+					return sendJson(400, { ok: false, schemaVersion: BOARD_SCHEMA_VERSION, error: 'INVALID_VISUAL_PATH' });
+				}
+				const rawRel = rawPath.startsWith('/api/visuals/') ? rawPath.slice('/api/visuals/'.length) : '';
+				if (!rawRel || rawRel.includes('\\') || rawRel.includes('\0')) {
+					return sendJson(400, { ok: false, schemaVersion: BOARD_SCHEMA_VERSION, error: 'INVALID_VISUAL_PATH' });
+				}
+				let decodedRel;
+				try {
+					decodedRel = decodeURIComponent(rawRel);
+				} catch {
+					return sendJson(400, { ok: false, schemaVersion: BOARD_SCHEMA_VERSION, error: 'INVALID_VISUAL_PATH' });
+				}
+				if (
+					!decodedRel
+					|| decodedRel.includes('\\')
+					|| decodedRel.includes('\0')
+					|| decodedRel.startsWith('/')
+					|| !decodedRel.endsWith('.svg')
+					|| decodedRel.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+				) {
+					return sendJson(400, { ok: false, schemaVersion: BOARD_SCHEMA_VERSION, error: 'INVALID_VISUAL_PATH' });
+				}
+				const currentPrDir = getCachedVisualsDir();
+				if (!currentPrDir) {
+					return sendJson(403, { ok: false, schemaVersion: BOARD_SCHEMA_VERSION, error: 'VISUALS_SCOPE_UNSET' });
+				}
+				const resolved = gapTelemetryMod.resolveSafeLocalSvg(decodedRel, {
+					root: realRoot,
+					currentPrDir,
+				});
+				if (!resolved || !resolved.ok) {
+					const status = (resolved && resolved.status) || 403;
+					return sendJson(status, {
+						ok: false,
+						schemaVersion: BOARD_SCHEMA_VERSION,
+						error: mapVisualRejectCode(status, resolved && resolved.reason),
+					});
+				}
+				res.writeHead(200, {
+					'content-type': 'image/svg+xml; charset=utf-8',
+					'content-security-policy': VISUALS_CSP_HEADER,
+					'x-content-type-options': 'nosniff',
+					'cache-control': 'no-store',
+				});
+				return res.end(resolved.body);
+			}
 			if (pathname === '/api/health') {
 				return sendJson(200, { ok: true, root: realRoot, commonDir: realCommon, pid: process.pid });
 			}
@@ -2146,14 +2726,16 @@ export function createBoardServer(root, opts = {}) {
 				return send(200, 'text/csv', renderCsv(buildSummary(root)));
 			}
 			if (pathname === '/api/snapshot') {
+				lastV266Snapshot = null;
 				pollOnce();
 				const snap = buildBoardSnapshot(root, {
+					...streamOpts,
+					_resolvedVisualsDir: getCachedVisualsDir(),
 					common: realCommon,
 					registry,
 					memorySnapshot: lastMemorySnapshot ?? memoryReader.poll(),
+					...(lastV266Snapshot ? { v266Streams: lastV266Snapshot } : {}),
 					url: `http://127.0.0.1:${bound || DEFAULT_PORT}/`,
-					env: opts.env,
-					platform: opts.platform,
 				});
 				return sendJson(200, snap);
 			}
@@ -2221,7 +2803,14 @@ export function createBoardServer(root, opts = {}) {
 				if (boardConfig(root).stream === 'off' || !registry) {
 					return sendJson(503, { ok: false, schemaVersion: BOARD_SCHEMA_VERSION, error: 'STREAM_DISABLED' });
 				}
-				const parsedStream = parseStreamQuery(parsedUrl.searchParams.get('stream'));
+				const allStreamParams = [
+					...parsedUrl.searchParams.getAll('streams'),
+					...parsedUrl.searchParams.getAll('stream'),
+				];
+				const hasExplicitStreamParam = allStreamParams.length > 0;
+				const parsedStream = hasExplicitStreamParam
+					? parseStreamQuery(allStreamParams.join(','), true)
+					: { ok: true, stream: null, streamSet: null };
 				if (!parsedStream.ok) {
 					return sendJson(400, { ok: false, schemaVersion: BOARD_SCHEMA_VERSION, error: 'INVALID_STREAM' });
 				}
@@ -2238,6 +2827,16 @@ export function createBoardServer(root, opts = {}) {
 						maxClients: SSE_MAX_CLIENTS,
 					});
 				}
+				pendingInitialClients.set(added.clientId, {
+					res,
+					filter: parsedStream.streamSet,
+					clientId: added.clientId,
+				});
+				if (typeof res.on === 'function') {
+					const cleanupPending = () => { pendingInitialClients.delete(added.clientId); };
+					res.on('close', cleanupPending);
+					res.on('error', cleanupPending);
+				}
 				if (typeof res.setTimeout === 'function') res.setTimeout(0);
 				ensurePollTimer();
 				return undefined;
@@ -2252,12 +2851,14 @@ export function createBoardServer(root, opts = {}) {
 	server.on('close', () => {
 		stopPollTimer();
 		clearIdleTimer();
+		pendingInitialClients.clear();
 		if (registry) registry.close();
 	});
 
 	function close(cb) {
 		stopPollTimer();
 		clearIdleTimer();
+		pendingInitialClients.clear();
 		if (registry) registry.close();
 		return server.close(cb);
 	}
@@ -2270,6 +2871,7 @@ export function createBoardServer(root, opts = {}) {
 		resetMemory,
 		close,
 		getLastAsk: () => lastAsk,
+		getVisualsScopeResolves: () => visualsScopeResolves,
 		setIdleTimer: (t) => { idleTimer = t; },
 	};
 }

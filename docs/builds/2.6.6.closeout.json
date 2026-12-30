@@ -1,0 +1,512 @@
+{
+  "version": "2.6.6",
+  "head": "32c26bb15592e2604a7d09f5b57d318bc5ac90ce",
+  "findings": [
+    {
+      "id": "R2.F1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "UNC path in drift observations triggered fs.realpathSync.native SMB lookup in user/kit-tools/drift-detail.mjs"
+    },
+    {
+      "id": "R3.F1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Hidden CLI script override flags in scripts/weak-areas-audit.mjs allowed arbitrary sub-auditor execution"
+    },
+    {
+      "id": "R11.F1",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Missing POSIX and UNC host-path scrubbing proof in tests/board-drift-detail.test.mjs"
+    },
+    {
+      "id": "R11.F2",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Weak ledgerErrors assertions and missing absent-ledger case in tests/board-drift-detail.test.mjs"
+    },
+    {
+      "id": "R12.F1",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Scrub test lacked positive survival control across build, agents, drift, and driftDetail in tests/board-v265-streams.test.mjs"
+    },
+    {
+      "id": "R12.F2",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Incomplete host-home isolation omitting kitToolsDir and homeDir in tests/board-v265-streams.test.mjs"
+    },
+    {
+      "id": "R13.F1",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Windows JSON-escaped backslashes defeated raw substring path-leak check in tests/board-visuals-route.test.mjs"
+    },
+    {
+      "id": "R13.F2",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Broad status check without 200 control in visuals traversal and link tests in tests/board-visuals-route.test.mjs"
+    },
+    {
+      "id": "R13.F3",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Active-SVG vector test lacked same-dir 200 control, non-echo body check, and extended vectors in tests/board-visuals-route.test.mjs"
+    },
+    {
+      "id": "R14.F1",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Traversal test used nonexistent path instead of existing outside SVG in tests/gap-telemetry.test.mjs"
+    },
+    {
+      "id": "R14.F2",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Origin spoofs, full NODE_BARRED_FLAGS loop, and shell metacharacters untested in tests/gap-telemetry.test.mjs"
+    },
+    {
+      "id": "R14.F3",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Tautological canaryNeverRead check did not prove kit-sweep-rules.json was unopened in tests/gap-telemetry.test.mjs"
+    },
+    {
+      "id": "R15.F1",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Host-dependent wall-clock and probeOk bundled test in tests/hw-concurrency.test.mjs"
+    },
+    {
+      "id": "R15.F2",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "GPU probe failure modes untested deterministically in tests/hw-concurrency.test.mjs"
+    },
+    {
+      "id": "R15.F3",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "SystemRoot traversal check only asserted isAbsolute in tests/hw-concurrency.test.mjs"
+    },
+    {
+      "id": "R16.F1",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Read-only check lacked spyFs flag checks, fd leak tracking, file hashes, and import allowlist in tests/live-snapshot.test.mjs"
+    },
+    {
+      "id": "R16.F2",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "resolveLiveSnapshot fallback, forged-snapshot rejection, and provenance paths untested in tests/live-snapshot.test.mjs"
+    },
+    {
+      "id": "R17.F1",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Scrub invariant proven only on drift stream instead of all free-text streams in tests/stream-readers.test.mjs"
+    },
+    {
+      "id": "R17.F2",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "shadowTrial tested only on happy path in tests/stream-readers.test.mjs"
+    },
+    {
+      "id": "R18.F1",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Raw stdout path-leak assertions missed JSON-escaped paths in tests/weak-areas-audit.test.mjs"
+    },
+    {
+      "id": "R18.F2",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Sub-auditor fail-closed test covered only two failure modes in tests/weak-areas-audit.test.mjs"
+    },
+    {
+      "id": "R6.F1",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/board-drift-detail.test.mjs: U2 enforces exact 512 KiB boundary for ledgers and tail-on-oversize for common logs plus shared pre-read guardOpen"
+    },
+    {
+      "id": "R6.F2",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/board-drift-detail.test.mjs: U2 resolves sibling worktree and main repo logged paths via git common dir without per-row fs calls"
+    },
+    {
+      "id": "R5.F1",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/board-v265-streams.test.mjs: SSE /api/stream rejects unknown, empty, duplicate, and over-long stream queries and foreign Host"
+    },
+    {
+      "id": "R5.F2",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/board-v265-streams.test.mjs: buildBoardSnapshot propagates unset visualsScope fail-closed and catches buildV266Streams faults with v266Fault"
+    },
+    {
+      "id": "R5.F3",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/board-v265-streams.test.mjs: buildV266Streams reads guard log and ledgers single-pass and closes drift.slippedThrough from driftDetail"
+    },
+    {
+      "id": "R5.F4",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/board-v265-streams.test.mjs: pollOnce SSE dedupe holds across advancing nowMs and 2nd client connect does not re-broadcast unchanged streams"
+    },
+    {
+      "id": "R5.F5",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/board-visuals-route.test.mjs: createBoardServer caches visuals scope across requests and polls and invalidates on VERSION change"
+    },
+    {
+      "id": "R5.F6",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/board-visuals-route.test.mjs: owner-act passkey URL validation rejects look-alike hosts, propagates invalid ownerActUrl to gapTelemetry, and forwards config tailscaleHost"
+    },
+    {
+      "id": "R1.F1",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/gap-telemetry.test.mjs: buildNeedsYouPasskeyLinks validates asks.jsonl with opts.asks seam, readCheckTelemetry enforces tail-wins and 400B cap, scrub covers all sec"
+    },
+    {
+      "id": "R1.F2",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/gap-telemetry.test.mjs: readAgentTelemetry emits deterministic cacheExpiresAt, marks livenessGap on unreadable leases/context sources, and fails closed on corrupt/l"
+    },
+    {
+      "id": "R7.F1",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/gap-telemetry.test.mjs: readBlindReviewerProgress isolates per-contract open rounds via contractId, sorts historical dirs by mtime desc, counts slots via lstat only"
+    },
+    {
+      "id": "R7.F2",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/gap-telemetry.test.mjs: readPrVisualsGap fails closed when scope is unset and caps directory walk at 256 entries"
+    },
+    {
+      "id": "R7.F3",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/gap-telemetry.test.mjs: resolveSafeLocalSvg blocks namespace-prefixed active/SMIL tags, CDATA, style/@import, external use, bad encodings/BOM/NUL, and backslash/SMI"
+    },
+    {
+      "id": "R3.F2",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/hw-concurrency.test.mjs: CLI supports --flag=value, fails closed on bad active-locks, and exits 2 on invalid flags"
+    },
+    {
+      "id": "R3.F3",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/hw-concurrency.test.mjs: KIT_MAX_RO_SLOTS env kill switch cannot be bypassed by null, empty string, or higher arg"
+    },
+    {
+      "id": "R3.F4",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/hw-concurrency.test.mjs: computeAllowedSlots enforces strict guard-clause precedence table"
+    },
+    {
+      "id": "R3.F5",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/hw-concurrency.test.mjs: computeAllowedSlots respects exact edge-1, edge, and edge+1 cutoff triples"
+    },
+    {
+      "id": "R8.F1",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/hw-concurrency.test.mjs: computeCpuDelta handles negative delta, idle > total, and core-count mismatch"
+    },
+    {
+      "id": "R8.F2",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/hw-concurrency.test.mjs: omitted role in evaluateShadowSlotsSync and CLI fails closed to 1 serial slot"
+    },
+    {
+      "id": "R8.F3",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/hw-concurrency.test.mjs: parseEnvMaxRoSlots edge table covers empty, whitespace, negatives, non-decimal, numeric, and float"
+    },
+    {
+      "id": "R8.F5",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/hw-concurrency.test.mjs: probeHardware and probeHardwareSync share identical keys and formatBootSlotsLine prints ro=wait when waiting"
+    },
+    {
+      "id": "R2.F5",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/live-snapshot.test.mjs: handles edge inputs (empty, []/null JSON, BOM, bad maxBytes, laneState cap) and isolates no-arg calls from host HOME"
+    },
+    {
+      "id": "R9.F2",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/live-snapshot.test.mjs: ignores unterminated JSONL tails, emits contractId across worktrees, hashes CRLF raw bytes, and maps non-SafeReadError to READ_FAULT"
+    },
+    {
+      "id": "R9.F3",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/live-snapshot.test.mjs: rejects mocked file symlink, mid-path symlink ancestor, and TOCTOU dev/nlink/size swaps without fd leaks"
+    },
+    {
+      "id": "R9.F4",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/live-snapshot.test.mjs: scrubs secrets, host paths, traversal segments, and non-ASCII across all 7 logs including nested arrays and object keys"
+    },
+    {
+      "id": "R9.F5",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/live-snapshot.test.mjs: tail mode keeps newest monotonic seq rows and preserves first complete row on exact newline boundary"
+    },
+    {
+      "id": "R10.F2",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/stream-readers.test.mjs: R10.F2: exported readLedgerSafe ignores torn trailing line without counting skippedLines and fails closed on oversize"
+    },
+    {
+      "id": "R10.F3",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/stream-readers.test.mjs: R10.F3 and R10.F5: scorecard reports honest null gaps on unreadable runs.jsonl and snapshot reads VERSION once"
+    },
+    {
+      "id": "R17.F3",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/stream-readers.test.mjs: R17.F3: CLI discovers .git common dir after git init, returns seeded unit, and exits 2 with clean stderr on bad or missing --stream"
+    },
+    {
+      "id": "R17.F4",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/stream-readers.test.mjs: R17.F4: zero-writes invariant verified by content hashes, mtimes, throwing fs Proxy, and source import allowlist"
+    },
+    {
+      "id": "R17.F5",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/stream-readers.test.mjs: R17.F5: enforces exact MAX vs MAX+1 byte boundary for tail-wins log and fail-closed ledger"
+    },
+    {
+      "id": "R17.F6",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/stream-readers.test.mjs: R17.F6 and R10.F1: enforces spawn TTL boundaries, fence precedence table, leadEditFenceSource, and ignores multiple handbacks"
+    },
+    {
+      "id": "R17.F7",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/stream-readers.test.mjs: R17.F7: rejects hardlinks (nlink=2 and 3), file symlinks, and docs/ledger junctions with symlinkBlocked true and readError null"
+    },
+    {
+      "id": "R17.F8",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/stream-readers.test.mjs: R17.F8: empty fixture returns exact zero/null defaults and gaps, and positive version override works without VERSION file"
+    },
+    {
+      "id": "R2.F2",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/stream-readers.test.mjs: R2.F2: readSweepStream never opens or lstats kit-sweep-rules.json and omits rulesPresent"
+    },
+    {
+      "id": "R2.F3",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/stream-readers.test.mjs: R2.F3: readSweepStream fails closed to paused null with pausedUnknown gap on truncated, errored, or symlinkBlocked logs"
+    },
+    {
+      "id": "R2.F4",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/stream-readers.test.mjs: R2.F4 and R10.F4: readDriftStream reads kit-guard-open.log independently of events symlinkBlocked and honours cfg.guardLog"
+    },
+    {
+      "id": "R2.F6",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/stream-readers.test.mjs: R2.F6 and R6.F6: readDriftStream counts active ledger rows only, accepts findingsRes/asksRes, and closes slippedThrough via driftDetail"
+    },
+    {
+      "id": "R18.F3",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/weak-areas-audit.test.mjs: R18.F3: main() captures clean exit 0 output and ignores bypass env vars on both clean and faulting fixtures"
+    },
+    {
+      "id": "R18.F4",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/weak-areas-audit.test.mjs: R18.F4: formatBrief truncates 2KB non-ASCII to <=480B ASCII ending in ..., clamps --limit 9999, rejects --limit 0, and sorts score-desc then"
+    },
+    {
+      "id": "R18.F5",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/weak-areas-audit.test.mjs: R18.F5: isExactRejectedMatch matches ref/slug/rawId alone, mixed-case K35 vs k35, and rejects reverse substring"
+    },
+    {
+      "id": "R18.F7",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/weak-areas-audit.test.mjs: R18.F7: --ci-audit faults on malformed JSON and array doc, handles redRuns fallback, and pins exact id and score"
+    },
+    {
+      "id": "R18.F8",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/weak-areas-audit.test.mjs: R18.F8: excludes FLEET-CTL-01, keeps non-twin same-name slop pair, reports default fleet gap, and produces deterministic JSON"
+    },
+    {
+      "id": "R3.F6",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/weak-areas-audit.test.mjs: R3.F6/R18.F6: rejects symlinks and junctions across rejected, fleet, twins, guard-log, transcript, ci-audit, and latency skippedFiles"
+    },
+    {
+      "id": "R4.F1",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/weak-areas-audit.test.mjs: R4.F1: resolves git worktree .git file and commondir to pass guard-log to latency auditor"
+    },
+    {
+      "id": "R4.F2",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/weak-areas-audit.test.mjs: R4.F2: propagates latency scan counts and reports honest [GAP] and latency: no data when 0 files scanned"
+    },
+    {
+      "id": "R4.F3",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/weak-areas-audit.test.mjs: R4.F3: rejects outside-root file whose ancestor two levels up is a symlink or junction"
+    },
+    {
+      "id": "R4.F5",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "Post-sweep hardening verified by tests/weak-areas-audit.test.mjs: R4.F5: faults on missing explicit --fleet while missing default fleet remains present false and gap true"
+    }
+  ],
+  "tickets": [
+    "R2.F1",
+    "R3.F1",
+    "R11.F1",
+    "R11.F2",
+    "R12.F1",
+    "R12.F2",
+    "R13.F1",
+    "R13.F2",
+    "R13.F3",
+    "R14.F1",
+    "R14.F2",
+    "R14.F3",
+    "R15.F1",
+    "R15.F2",
+    "R15.F3",
+    "R16.F1",
+    "R16.F2",
+    "R17.F1",
+    "R17.F2",
+    "R18.F1",
+    "R18.F2"
+  ]
+}

@@ -1,0 +1,1052 @@
+{
+  "version": "2.6.6",
+  "date": "2026-12-30",
+  "level": "patch",
+  "buildTitle": "Board Streams and Drift",
+  "brand": "Bedrock",
+  "area": "Single-pass live log snapshots, seven core board stream readers, gap telemetry and safe local SVG route, deterministic drift recurrence detail, unified weak-areas audit CLI, and bounded 1..6 slot hardware concurrency governor",
+  "title": "feat: v2.6.6 ledgers, drift, streams, and hw concurrency",
+  "headline": "Adds single-pass board stream readers, gap telemetry with safe local visuals, drift recurrence grouping, weak-areas audit, and a 1..6 slot hardware governor.",
+  "alignment": "Delivers all 7 V265-LEDGERS-DRIFT units across the exact 15 brief files from c357e6cb with zero recall cost, zero new dependencies, 0 CRITICAL slop, and 21/21 sweep highs fixed.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "single-pass-streams-and-gap-telemetry",
+    "drift-detail-and-weak-areas-audit",
+    "safe-visuals-route-and-hardware-concurrency"
+  ],
+  "noMetricItems": [],
+  "card": {
+    "brief": "Bedrock v2.6.6 reads shared logs once per update so all nine live board views stay in sync and label gaps plainly. It also adds safe local charts, repeat-issue grouping across worktrees, unified audits, and worker pacing.",
+    "areas": [
+      {
+        "title": "One-Pass Live Streams and Honest Gap Telemetry",
+        "what": "Reads shared live logs and ledgers once per update to feed seven status streams and gap telemetry, pushing only changed views to board tabs.",
+        "why": "Repeated log scans wasted disk work, risked mismatched counts across board tabs, and could broadcast unchanged frames.",
+        "before": "The board exposed only summary and memory feeds, with no shared live snapshot, core stream readers, or gap-telemetry panel.",
+        "after": "All nine board views share one read-only snapshot per poll with matching counts, honest gap markers, deterministic dedupe, and per-client initial sends.",
+        "impact": "Gives one consistent live view of every build stage without duplicate disk reads or fabricated zeros.",
+        "itemIds": [
+          "single-pass-streams-and-gap-telemetry"
+        ]
+      },
+      {
+        "title": "Repeat Issue Tracking and Unified Weak-Area Audit",
+        "what": "Groups recurring findings and asks across releases and worktrees without remote lookups, and combines hygiene, coherence, and speed checks into one CLI.",
+        "why": "Repeated problems and slowdowns were scattered across scripts, and raw logged paths could trigger unwanted network lookups.",
+        "before": "Drift ledgers lacked grouped cross-worktree recurrence, and weak-area checks ran separate scripts with no unified brief.",
+        "after": "Drift detail groups active findings in O(N log N) time using pure-text path normalization, and weak-areas-audit merges locked repo auditors into short ASCII briefs.",
+        "impact": "Surfaces repeat issues and weak spots in one read-only pass while blocking remote path leaks and override flags.",
+        "itemIds": [
+          "drift-detail-and-weak-areas-audit"
+        ]
+      },
+      {
+        "title": "Safe Local Charts and Hardware Worker Pacing",
+        "what": "Serves verified current-release SVG diagrams from the local board under a strict sandbox, and caps read-only worker slots at 1..6 from live PC load.",
+        "why": "Local charts must never run embedded scripts or read other releases, and parallel read-only work needs a load-aware ceiling.",
+        "before": "The board had no sanitized local chart route, and read-only helper concurrency had no hardware-aware cap or kill switch.",
+        "after": "Local charts enforce scope, encoding, BOM, and active-tag blocking under sandbox headers; the hardware governor caps read-only slots at 1..6 under 200 ms.",
+        "impact": "Renders plain-English release charts safely and gives read-only workers a fast, fail-closed hardware ceiling.",
+        "itemIds": [
+          "safe-visuals-route-and-hardware-concurrency"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Live board data views served from one snapshot pass",
+        "before": 2,
+        "after": 9,
+        "unit": "streams",
+        "basis": "measured",
+        "source": "tests/board-v265-streams.test.mjs",
+        "itemIds": [
+          "single-pass-streams-and-gap-telemetry"
+        ]
+      },
+      {
+        "name": "Disk reads per shared live log per board snapshot",
+        "before": 2,
+        "after": 1,
+        "unit": "reads",
+        "basis": "measured",
+        "source": "tests/board-v265-streams.test.mjs",
+        "itemIds": [
+          "single-pass-streams-and-gap-telemetry"
+        ]
+      },
+      {
+        "name": "Bounded read-only hardware concurrency slots supported",
+        "before": 1,
+        "after": 6,
+        "unit": "slots",
+        "basis": "measured",
+        "source": "tests/hw-concurrency.test.mjs",
+        "itemIds": [
+          "safe-visuals-route-and-hardware-concurrency"
+        ]
+      }
+    ],
+    "supportingMetrics": [
+      {
+        "name": "New and hardened automated tests across all seven units",
+        "before": 0,
+        "after": 126,
+        "unit": "tests",
+        "basis": "measured",
+        "source": "tests/board-v265-streams.test.mjs",
+        "itemIds": [
+          "single-pass-streams-and-gap-telemetry",
+          "drift-detail-and-weak-areas-audit",
+          "safe-visuals-route-and-hardware-concurrency"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: One-Pass Live Board Data and Honest Gaps across all nine live board views",
+        "src": "https://github.com/GoudyMT/bedrock/raw/3508c08212f49a49d63be4b858cc60d9259fb94e/docs/visuals/v2.6.6/v2.6.6-single-pass-streams-overview.svg",
+        "look": "How Bedrock reads every local status log and ledger once per update so all nine live board views stay in sync and label missing files honestly."
+      },
+      {
+        "alt": "Chart: Safe Charts, Repeat Issue Tracking, and Hardware Pacing safety rails",
+        "src": "https://github.com/GoudyMT/bedrock/raw/3508c08212f49a49d63be4b858cc60d9259fb94e/docs/visuals/v2.6.6/v2.6.6-drift-and-safety-rails.svg",
+        "look": "How v2.6.6 blocks unsafe local chart content, groups repeat issues without network lookups, locks weak-area scans, and caps parallel read-only work to live machine capacity."
+      }
+    ]
+  },
+  "decisions": [
+    {
+      "decision": "Share one read-only snapshot, guard log, and ledger read across all nine streams",
+      "why": "Guarantees matching counts across readers and telemetry while halving poll I/O and preventing tail drift."
+    },
+    {
+      "decision": "Use pure-text logged path normalization with worktree discovery and zero row fs calls",
+      "why": "Blocks UNC/SMB host lookups from untrusted log rows while resolving sibling worktree paths accurately."
+    },
+    {
+      "decision": "Fail closed on unset scopes, invalid owner-act URLs, truncated logs, and active locks",
+      "why": "Blocks cross-PR charts, avoids silent localhost fallback, and holds workers back on active locks."
+    }
+  ],
+  "verification": [
+    "All 7 units pass (126 new/hardened + 35 board/board-sse); sweep 43da5ecffd3b3cda fixed 21/21 highs (0 critical); slop-audit 0 CRITICAL.",
+    "retest: 16d8a5b, retest: 53fa39a, retest: d190068, retest: 2bf96a7, retest: c7ee963, retest: a9d219a",
+    "retest: 336a0ea, retest: f263a87, retest: 513f91f, retest: 07e5129, retest: 0b6b13d, retest: 568f6d7"
+  ],
+  "items": [
+    {
+      "id": "single-pass-streams-and-gap-telemetry",
+      "kind": "added",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds live-snapshot.mjs single-pass reader, stream-readers.mjs seven board streams, gap-telemetry.mjs seven gap views, and board.mjs SSE wiring.",
+      "evidence": "user/kit-tools/live-snapshot.mjs, user/kit-tools/stream-readers.mjs, user/kit-tools/gap-telemetry.mjs, user/kit-tools/board.mjs, tests/live-snapshot.test.mjs, tests/stream-readers.test.mjs, tests/gap-telemetry.test.mjs, tests/board-v265-streams.test.mjs",
+      "where": "Live log snapshot, seven core stream readers, gap-telemetry aggregator, and board SSE server",
+      "before": "Board exposed only summary and memory streams with no shared live snapshot or gap telemetry",
+      "after": "One bounded read-only snapshot feeds all nine streams with provenance, dedupe, per-client SSE sends, and honest gaps",
+      "tests": [
+        "tests/live-snapshot.test.mjs::readLiveSnapshot reads all 7 live logs once with single-pass parity, lineSha16s, and resolveLiveSnapshot reuse",
+        "tests/stream-readers.test.mjs::reuses an injected live-snapshot with zero extra disk reads and single-pass parity across all streams",
+        "tests/gap-telemetry.test.mjs::buildGapTelemetry consumes injected live-snapshot with single-pass parity and zero re-reads of shared logs",
+        "tests/board-v265-streams.test.mjs::SSE /api/stream?streams=... publishes all 9 v2.6.6 streams with schemaVersion 1 and strict stream filtering",
+        "tests/board-v265-streams.test.mjs::/api/snapshot exposes all 7 stream readers, gapTelemetry, and driftDetail with schemaVersion 1, honest GAPs, and 0 exploring",
+        "tests/board-v265-streams.test.mjs::buildBoardSnapshot reads the 7 shared live logs once (single-pass parity between streamReaders and gapTelemetry)",
+        "tests/gap-telemetry.test.mjs::30% corrupt JSONL, >512 KiB log truncation, hardlink blocking, and secret/host-path scrubbing hold fail-closed",
+        "tests/gap-telemetry.test.mjs::GAP_TELEMETRY_STREAM_DESCRIPTOR and module constants are frozen, read-only GET, and rollbackLatchPath null",
+        "tests/gap-telemetry.test.mjs::gap-telemetry CLI outputs valid read-only JSON and exits 2 on unknown sections or unsafe SVGs",
+        "tests/gap-telemetry.test.mjs::readAgentTelemetry merges leases, separates empty-unit spawns with 15m TTL, clamps tokens, and applies T1-T4 and family policy",
+        "tests/gap-telemetry.test.mjs::readBlindReviewerProgress scopes open-round sha16 slots, caps historicalRoundDirs at 64, clears pause on resume, never reads canary, and readCheckTelemetry is strictly RO",
+        "tests/gap-telemetry.test.mjs::readLiveEta handles absent gap and calibrated samples, and readDagRolloverQueue maps waves and surfaces lane faults",
+        "tests/gap-telemetry.test.mjs::resolveSafeLocalSvg enforces docs/visuals and currentPrDir scoping, blocks all active SVG vectors, and marks PR gap",
+        "tests/gap-telemetry.test.mjs::validateOwnerActUrl, resolveOwnerActUrl, and buildNeedsYouPasskeyLinks enforce localhost:47831 or *.ts.net, KINDS, NODE_BARRED, and asks.jsonl junction checks",
+        "tests/live-snapshot.test.mjs::blocks symlinks, junctions, and hardlinks as symlinkBlocked while reporting corrupt JSON and dir faults as readError",
+        "tests/live-snapshot.test.mjs::enforces 512 KiB cap: oversized JSON fails closed with FILE_OVERSIZE, oversized JSONL/text truncate cleanly",
+        "tests/live-snapshot.test.mjs::exports canonical 7 live log definitions, 512 KiB cap, and read-only null rollback config",
+        "tests/live-snapshot.test.mjs::guarantees read-only operation with zero writes and pure ASCII source",
+        "tests/live-snapshot.test.mjs::handles missing files, empty commonDir, and null commonDir cleanly with zero errors",
+        "tests/live-snapshot.test.mjs::scrubs secrets (sk-ant, ghp, glpat), host paths, and traversal paths across JSONL, JSON, and text logs",
+        "tests/live-snapshot.test.mjs::tolerates 30 percent corrupt JSONL lines and torn tails with exact skippedLines and truncated flags",
+        "tests/stream-readers.test.mjs::agents and build readers enforce 15m unleased spawn TTL, unit-close retirement, drop handback, and keep honest agent gaps",
+        "tests/stream-readers.test.mjs::drift and scorecard readers validate ledgers under 512 KiB cap, honour streakTarget, and report honest gaps",
+        "tests/stream-readers.test.mjs::exports seven frozen read-only descriptors with schemaVersion 1 and zero route clashes",
+        "tests/stream-readers.test.mjs::guarantees zero writes, zero gh spawns, zero network calls, and pure ASCII source",
+        "tests/stream-readers.test.mjs::scrubs secrets and traversal paths, handles 30 percent corrupt logs and torn tails, bounds 512 KiB, and splits symlinkBlocked vs readError",
+        "tests/stream-readers.test.mjs::stream-readers CLI outputs valid JSON for all streams or a single stream and exits 2 on unknown stream ids",
+        "tests/stream-readers.test.mjs::sweep, ci, and release readers parse live formats accurately and keep honest gaps null"
+      ]
+    },
+    {
+      "id": "drift-detail-and-weak-areas-audit",
+      "kind": "added",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds drift-detail.mjs recurrence grouping across ledgers and worktrees, and scripts/weak-areas-audit.mjs unified read-only auditor.",
+      "evidence": "user/kit-tools/drift-detail.mjs, scripts/weak-areas-audit.mjs, tests/board-drift-detail.test.mjs, tests/weak-areas-audit.test.mjs",
+      "where": "Drift recurrence detail reader and unified weak-areas audit CLI",
+      "before": "No grouped cross-worktree drift recurrence view and no unified read-only weak-areas auditor",
+      "after": "Pure-text path rules block UNC lookups across worktrees, ledgers fail closed at 512 KiB, and weak-areas-audit pins sub-auditors to repo",
+      "tests": [
+        "tests/board-drift-detail.test.mjs::U2 empty ledgers and absent logs return clean zeroed driftDetail with frozen descriptor and zero exploring states",
+        "tests/weak-areas-audit.test.mjs::unifies slop, exit-1 coherence JSON, latency, and 30% corrupt fleet log into <=480B ASCII briefs",
+        "tests/board-drift-detail.test.mjs::U2 deterministic O(N log N) recurrence groups findings by rootId, keeps asks without rootId ungrouped, and marks later-build recurrence regressed",
+        "tests/board-drift-detail.test.mjs::U2 deterministic O(N log N) recurrence index groups 2,000 ledger rows with exact counts and ordering",
+        "tests/board-drift-detail.test.mjs::U2 guard-open and drift-observations scrub secrets and host paths, normalize logged paths, tolerate 30% corrupt lines + torn tail, enforce 512 KiB cap, and fail-closed on links",
+        "tests/board-drift-detail.test.mjs::U2 handles plain fixed regressions, verify recurrences, mixed build prefixes, sanitized hashed groupKeys, and mixed timezone fallbacks in agreement with evaluateDriftClosure",
+        "tests/board-drift-detail.test.mjs::U2 standalone CLI emits valid driftDetail JSON, enforces 512 KiB and link fail-closed on ledgers, ignores forbidden telemetry, and writes nothing",
+        "tests/weak-areas-audit.test.mjs::clean control fixture exits 0 with ok true, hookFault false, and 0 prompts",
+        "tests/weak-areas-audit.test.mjs::exact id/ref/slug filter drops S1 without dropping s1_regression_flake",
+        "tests/weak-areas-audit.test.mjs::fails closed with exit 1 and hookFault true on missing or malformed rejected-ideas",
+        "tests/weak-areas-audit.test.mjs::fails closed with exit 1 and hookFault true when a sub-auditor is missing or crashes",
+        "tests/weak-areas-audit.test.mjs::main() returns 0 on clean fixture and ignores bypass env variables",
+        "tests/weak-areas-audit.test.mjs::optional --ci-audit ingests findings and fails closed when missing",
+        "tests/weak-areas-audit.test.mjs::refuses mutation flags with exit 2",
+        "tests/weak-areas-audit.test.mjs::rejects symlink or directory junction with exit 1 and hookFault true",
+        "tests/weak-areas-audit.test.mjs::scrubs secrets and host paths from --cid, briefs, and sourceFaults"
+      ]
+    },
+    {
+      "id": "safe-visuals-route-and-hardware-concurrency",
+      "kind": "security",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds GET /api/visuals/<path> scoped SVG route with sanitization and passkey URL rails, plus hw-concurrency.mjs 1..6 slot governor.",
+      "evidence": "user/kit-tools/board.mjs, user/kit-tools/gap-telemetry.mjs, user/kit-tools/hw-concurrency.mjs, tests/board-visuals-route.test.mjs, tests/hw-concurrency.test.mjs",
+      "where": "Board visuals route, SVG sanitizer, passkey URL validator, and hardware concurrency governor",
+      "before": "Board lacked a sandboxed local SVG route and read-only worker hardware concurrency governor",
+      "after": "Visuals route enforces scope, sandbox CSP, Allow: GET, and active-SVG blocking; hw-concurrency caps RO slots at 1..6 fail-closed",
+      "tests": [
+        "tests/board-visuals-route.test.mjs::GET /api/visuals/<path> serves current-PR SVG with sandbox CSP and blocks cross-PR, root, and unset scopes",
+        "tests/hw-concurrency.test.mjs::hardware caps throttle correctly for idle, CPU, RAM, threads, GPU, and unknown GPU",
+        "tests/board-visuals-route.test.mjs::BOARD_CSP_HEADER appends img-src self at the end, omits connect-src, and matches renderHtml and GET /",
+        "tests/board-visuals-route.test.mjs::GET /api/visuals/<path> preserves POST 405, Forwarded 403, and bad Host 403 rails",
+        "tests/board-visuals-route.test.mjs::GET /api/visuals/<path> rejects XML DOCTYPE/ENTITY, quote-safe on*=, split-entity schemes, external refs, and SMIL",
+        "tests/board-visuals-route.test.mjs::owner-act passkey URL validation accepts localhost:47831 and *.ts.net and rejects unsafe URLs fail-closed",
+        "tests/hw-concurrency.test.mjs::KIT_MAX_RO_SLOTS clamps valid integers to [1, 6] and fails closed to 3 on invalid values",
+        "tests/hw-concurrency.test.mjs::RO_ROLES is a frozen read-only facade that cannot be mutated",
+        "tests/hw-concurrency.test.mjs::formatBootSlotsLine formats shadow and live boot lines accurately",
+        "tests/hw-concurrency.test.mjs::invalid activeLocks values fail closed to 0 with wait true",
+        "tests/hw-concurrency.test.mjs::non-RO, unknown, typo, empty, and non-string roles fail closed to 1",
+        "tests/hw-concurrency.test.mjs::probe failure fallback stays bounded at <= 3 and respects tighter known caps",
+        "tests/hw-concurrency.test.mjs::resolveNvidiaSmiPath rejects relative or traversal SystemRoot and resolves absolute paths only",
+        "tests/hw-concurrency.test.mjs::snapshotCpuTimes and computeCpuDelta fail closed on empty CPUs and zero delta",
+        "tests/hw-concurrency.test.mjs::sync and async hardware probes finish under 200ms and evaluateShadowSlotsSync plus CLI work",
+        "tests/hw-concurrency.test.mjs::valid activeLocks allow scaling at 0 and wait with 0 when >= 1"
+      ]
+    }
+  ],
+  "upgrading": "Run install user from the v2.6.6 tag first, then install project in each repo to pick up the new read-only board streams, visuals route, drift detail, weak-areas audit, and hardware governor.",
+  "limits": "All 7 units ship read-only across the 15 brief files with no writes, network calls, or recall cost; host boot wiring for hw-concurrency shadow telemetry is deferred to a follow-up.",
+  "tests": {
+    "before": 4861,
+    "after": 4987,
+    "flips": "Added 126 tests across 8 suites (live-snapshot, stream-readers, gap-telemetry, drift-detail, visuals route, board streams, weak-areas, hw-concurrency)"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.6.6 adds one-pass board streams, safe local charts, repeat issue tracking, and worker pacing.",
+    "items": [
+      "Reads shared logs once per update so all nine live board views stay in sync with honest gap labels.",
+      "Adds safe local chart serving, worktree repeat-issue grouping, unified weak-area scans, and 1..6 slot worker pacing."
+    ],
+    "supportingItems": [
+      "Fixes all 21 high-priority findings from an 18-role pre-release sweep with regression tests.",
+      "Ships strictly read-only with zero writes, zero remote lookups, and zero new packages."
+    ],
+    "safety": "Pure-text path rules, sandboxed local charts, locked auditors, and fail-closed kill switches.",
+    "visualCaption": "Two plain-English diagrams of one-pass board streams and safety rails."
+  },
+  "sweep": {
+    "tier": "Feature (critical)",
+    "commit": "32c26bb15592e2604a7d09f5b57d318bc5ac90ce",
+    "deltaReview": {
+      "from": "32c26bb15592e2604a7d09f5b57d318bc5ac90ce",
+      "to": "513f91f157b670c66bf6ad4b11626c63e011a228",
+      "reviewers": 1,
+      "outcome": "pass"
+    },
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Pure ASCII across 15 files and 2 visuals; UNC realpath removed (ca1552ad); canary unopened (5724064e); positive scrub controls proven."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new packages; Node built-ins only; import allowlists verified; rollbackLatchPath null."
+      },
+      {
+        "name": "Legal",
+        "result": "Apache-2.0 preserved; pure ASCII across modified files and visuals; clean human authorship."
+      },
+      {
+        "name": "Code security",
+        "result": "Closed SVG namespace/BOM/SMIL (8018eab8), unset scope/URL fails (a06d3d10), CLI override removal (bbd7dfbd), kill switch (23ae6de2), provenance (4365f5e3)."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "126/126 new/hardened plus 35/35 board tests; single-pass reads (a06d3d10); test-integrity exit 0; slop-audit 0 CRITICAL."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 21,
+      "medium": 48,
+      "low": 0
+    },
+    "deferred": [
+      "R1.F1 secondary note (audits/visuals.mjs:314): outside 15-file scope; serving gate fixed in 8018eab8.",
+      "R4.F6 (weak-areas-audit tracking-code mapping): low, exact id/ref/slug contract kept.",
+      "R8.F4 (hw-concurrency boot wiring): low, outside 15-file scope; 55 medium and 38 low items fixed in Wave F1+F2."
+    ],
+    "accepted": [],
+    "fixes": [
+      {
+        "id": "fix-R2.F1",
+        "finding": "R2.F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Blocked UNC realpath SMB lookups in drift observations",
+        "commit": "ca1552ad",
+        "test": "tests/board-drift-detail.test.mjs::U2 rejects UNC paths without calling fs.realpathSync and scrubs POSIX and UNC host paths across logs and findings"
+      },
+      {
+        "id": "fix-R3.F1",
+        "finding": "R3.F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Removed CLI script-override flags in weak-areas-audit",
+        "commit": "bbd7dfbd",
+        "test": "tests/weak-areas-audit.test.mjs::R3.F1: rejects CLI script flags with exit 2, pins defaults to SELF_ROOT, and strips NODE_OPTIONS and secrets"
+      },
+      {
+        "id": "fix-R11.F1",
+        "finding": "R11.F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Added POSIX and UNC scrub proof in drift-detail tests",
+        "commit": "cb08c2b0",
+        "test": "tests/board-drift-detail.test.mjs::U2 rejects UNC paths without calling fs.realpathSync and scrubs POSIX and UNC host paths across logs and findings"
+      },
+      {
+        "id": "fix-R11.F2",
+        "finding": "R11.F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Pinned exact ledgerErrors and absent-ledger assertions",
+        "commit": "cb08c2b0",
+        "test": "tests/board-drift-detail.test.mjs::U2 ignores torn trailing ledger line, returns clean zero errors when docs/ledger is absent, enforces strict ISO timestamps, and matches evaluateDriftClosure on asks"
+      },
+      {
+        "id": "fix-R12.F1",
+        "finding": "R12.F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Added positive scrub survival checks across board streams",
+        "commit": "049d5a53",
+        "test": "tests/board-v265-streams.test.mjs::v2.6.6 streams scrub secrets and host paths across /api/snapshot and SSE /api/stream"
+      },
+      {
+        "id": "fix-R12.F2",
+        "finding": "R12.F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Isolated kitToolsDir and homeDir in board stream tests",
+        "commit": "f263a87c",
+        "test": "tests/board-v265-streams.test.mjs::v2.6.6 streams handle empty workspace, corrupt JSONL, symlink/hardlink, oversize logs, and gap flip cleanly"
+      },
+      {
+        "id": "fix-R13.F1",
+        "finding": "R13.F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Checked parsed JSON path scrubbing and opaque visual errors",
+        "commit": "049d5a53",
+        "test": "tests/board-visuals-route.test.mjs::GET /api/visuals/<path> enforces static opaque error codes, Allow: GET on 405, and rejects edge input shapes"
+      },
+      {
+        "id": "fix-R13.F2",
+        "finding": "R13.F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Pinned exact statuses and 200 controls in visuals link tests",
+        "commit": "f263a87c",
+        "test": "tests/board-visuals-route.test.mjs::GET /api/visuals/<path> rejects traversal, encoded paths, symlinks/junctions, and hardlinks fail-closed"
+      },
+      {
+        "id": "fix-R13.F3",
+        "finding": "R13.F3",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Added 200 control, non-echo, and extended active-SVG checks",
+        "commit": "049d5a53",
+        "test": "tests/board-visuals-route.test.mjs::GET /api/visuals/<path> blocks extended active SVG vectors and oversized SVGs without echoing payload"
+      },
+      {
+        "id": "fix-R14.F1",
+        "finding": "R14.F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Tested existing outside SVG traversal and NUL rejections",
+        "commit": "8018eab8",
+        "test": "tests/gap-telemetry.test.mjs::resolveSafeLocalSvg rejects existing ../outside.svg, nested traversal, backslash, absolute, and NUL paths"
+      },
+      {
+        "id": "fix-R14.F2",
+        "finding": "R14.F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Added host spoof, NODE_BARRED_FLAGS, and metacharacter tests",
+        "commit": "4c6e8020",
+        "test": "tests/gap-telemetry.test.mjs::owner-act URL validation rejects look-alike spoofs, fails closed to pc-only on invalid explicit url, and blocks all NODE_BARRED_FLAGS and shell metacharacters"
+      },
+      {
+        "id": "fix-R14.F3",
+        "finding": "R14.F3",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Proved kit-sweep-rules.json stays unopened with hostile fixture",
+        "commit": "8018eab8",
+        "test": "tests/gap-telemetry.test.mjs::readBlindReviewerProgress isolates per-contract open rounds via contractId, sorts historical dirs by mtime desc, counts slots via lstat only, and tracks pause/resume order"
+      },
+      {
+        "id": "fix-R15.F1",
+        "finding": "R15.F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Decoupled hw-concurrency probes with injected hooks",
+        "commit": "23ae6de2",
+        "test": "tests/hw-concurrency.test.mjs::GPU sync and async probes handle all failure modes deterministically with injected hooks"
+      },
+      {
+        "id": "fix-R15.F2",
+        "finding": "R15.F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Covered deterministic GPU sync and async probe failures",
+        "commit": "5eb49eab",
+        "test": "tests/hw-concurrency.test.mjs::GPU sync and async probes handle all failure modes deterministically with injected hooks"
+      },
+      {
+        "id": "fix-R15.F3",
+        "finding": "R15.F3",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Pinned SystemRoot traversal and non-Windows rejections",
+        "commit": "5eb49eab",
+        "test": "tests/hw-concurrency.test.mjs::resolveNvidiaSmiPath supports WSL2 path on Linux and rejects non-C:\\Windows SystemRoot"
+      },
+      {
+        "id": "fix-R16.F1",
+        "finding": "R16.F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Enforced strict read-only spyFs, fd, hash, and import checks",
+        "commit": "4365f5e3",
+        "test": "tests/live-snapshot.test.mjs::strict read-only spyFs blocks write flags, verifies zero fd leaks, hashes all 7 logs, and allowlists imports"
+      },
+      {
+        "id": "fix-R16.F2",
+        "finding": "R16.F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Tested resolveLiveSnapshot fallback, forged input, and provenance",
+        "commit": "be203a1a",
+        "test": "tests/live-snapshot.test.mjs::resolveLiveSnapshot enforces commonSha16 provenance, rejects forged snapshots, and is idempotent across fresh reads"
+      },
+      {
+        "id": "fix-R17.F1",
+        "finding": "R17.F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Proved scrub controls across all stream-readers surfaces",
+        "commit": "5724064e",
+        "test": "tests/stream-readers.test.mjs::R17.F1: scrubs secrets, host paths, and traversal across every free-text stream surface with positive survival control"
+      },
+      {
+        "id": "fix-R17.F2",
+        "finding": "R17.F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Added shadowTrial denial cases and streakTarget 15 check",
+        "commit": "0fd77e66",
+        "test": "tests/stream-readers.test.mjs::R17.F2: scorecard shadowTrial denies 9 clean, hookFault, canary, and streak-reset cases and respects streakTarget 15 vs 10"
+      },
+      {
+        "id": "fix-R18.F1",
+        "finding": "R18.F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Added parsed JSON scrub checks in weak-areas-audit tests",
+        "commit": "bbd7dfbd",
+        "test": "tests/weak-areas-audit.test.mjs::R18.F1: scrubs POSIX paths, C:/Users paths, AKIA and sk- tokens from parsed JSON cid and faults"
+      },
+      {
+        "id": "fix-R18.F2",
+        "finding": "R18.F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Covered invalid JSON, empty stdout, exit 3, and timeout faults",
+        "commit": "ba203e25",
+        "test": "tests/weak-areas-audit.test.mjs::R4.F7/R18.F2: fails closed across auditors on invalid JSON (preserving scrubbed excerpt), empty stdout, exit 3, and timeout"
+      },
+      {
+        "id": "fix-R6.F1",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened drift-detail ledger bounds and worktree normalization (case 1)",
+        "commit": "ca1552ad",
+        "test": "tests/board-drift-detail.test.mjs::U2 enforces exact 512 KiB boundary for ledgers and tail-on-oversize for common logs plus shared pre-read guardOpen",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R6.F1"
+      },
+      {
+        "id": "fix-R6.F2",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened drift-detail ledger bounds and worktree normalization (case 2)",
+        "commit": "ca1552ad",
+        "test": "tests/board-drift-detail.test.mjs::U2 resolves sibling worktree and main repo logged paths via git common dir without per-row fs calls",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R6.F2"
+      },
+      {
+        "id": "fix-R5.F1",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened board single-pass streams, dedupe, and SSE rails (case 3)",
+        "commit": "a06d3d10",
+        "test": "tests/board-v265-streams.test.mjs::SSE /api/stream rejects unknown, empty, duplicate, and over-long stream queries and foreign Host",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R5.F1"
+      },
+      {
+        "id": "fix-R5.F2",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened board single-pass streams, dedupe, and SSE rails (case 4)",
+        "commit": "a06d3d10",
+        "test": "tests/board-v265-streams.test.mjs::buildBoardSnapshot propagates unset visualsScope fail-closed and catches buildV266Streams faults with v266Fault",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R5.F2"
+      },
+      {
+        "id": "fix-R5.F3",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened board single-pass streams, dedupe, and SSE rails (case 5)",
+        "commit": "a06d3d10",
+        "test": "tests/board-v265-streams.test.mjs::buildV266Streams reads guard log and ledgers single-pass and closes drift.slippedThrough from driftDetail",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R5.F3"
+      },
+      {
+        "id": "fix-R5.F4",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened board single-pass streams, dedupe, and SSE rails (case 6)",
+        "commit": "a06d3d10",
+        "test": "tests/board-v265-streams.test.mjs::pollOnce SSE dedupe holds across advancing nowMs and 2nd client connect does not re-broadcast unchanged streams",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R5.F4"
+      },
+      {
+        "id": "fix-R5.F5",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened board visuals scope cache and passkey URL checks (case 7)",
+        "commit": "a06d3d10",
+        "test": "tests/board-visuals-route.test.mjs::createBoardServer caches visuals scope across requests and polls and invalidates on VERSION change",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R5.F5"
+      },
+      {
+        "id": "fix-R5.F6",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened board visuals scope cache and passkey URL checks (case 8)",
+        "commit": "a06d3d10",
+        "test": "tests/board-visuals-route.test.mjs::owner-act passkey URL validation rejects look-alike hosts, propagates invalid ownerActUrl to gapTelemetry, and forwards config tailscaleHost",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R5.F6"
+      },
+      {
+        "id": "fix-R1.F1",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened gap-telemetry bounds, SVG rules, and progress isolation (case 9)",
+        "commit": "8018eab8",
+        "test": "tests/gap-telemetry.test.mjs::buildNeedsYouPasskeyLinks validates asks.jsonl with opts.asks seam, readCheckTelemetry enforces tail-wins and 400B cap, scrub covers all secret shapes, and readLiveEta checks exact bounds",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R1.F1"
+      },
+      {
+        "id": "fix-R1.F2",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened gap-telemetry bounds, SVG rules, and progress isolation (case 10)",
+        "commit": "8018eab8",
+        "test": "tests/gap-telemetry.test.mjs::readAgentTelemetry emits deterministic cacheExpiresAt, marks livenessGap on unreadable leases/context sources, and fails closed on corrupt/linked rollback latches",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R1.F2"
+      },
+      {
+        "id": "fix-R7.F1",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened gap-telemetry bounds, SVG rules, and progress isolation (case 11)",
+        "commit": "8018eab8",
+        "test": "tests/gap-telemetry.test.mjs::readBlindReviewerProgress isolates per-contract open rounds via contractId, sorts historical dirs by mtime desc, counts slots via lstat only, and tracks pause/resume order",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R7.F1"
+      },
+      {
+        "id": "fix-R7.F2",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened gap-telemetry bounds, SVG rules, and progress isolation (case 12)",
+        "commit": "8018eab8",
+        "test": "tests/gap-telemetry.test.mjs::readPrVisualsGap fails closed when scope is unset and caps directory walk at 256 entries",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R7.F2"
+      },
+      {
+        "id": "fix-R7.F3",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened gap-telemetry bounds, SVG rules, and progress isolation (case 13)",
+        "commit": "8018eab8",
+        "test": "tests/gap-telemetry.test.mjs::resolveSafeLocalSvg blocks namespace-prefixed active/SMIL tags, CDATA, style/@import, external use, bad encodings/BOM/NUL, and backslash/SMIL URLs",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R7.F3"
+      },
+      {
+        "id": "fix-R3.F2",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened hw-concurrency kill switch, cutoffs, and CLI rails (case 14)",
+        "commit": "23ae6de2",
+        "test": "tests/hw-concurrency.test.mjs::CLI supports --flag=value, fails closed on bad active-locks, and exits 2 on invalid flags",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R3.F2"
+      },
+      {
+        "id": "fix-R3.F3",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened hw-concurrency kill switch, cutoffs, and CLI rails (case 15)",
+        "commit": "23ae6de2",
+        "test": "tests/hw-concurrency.test.mjs::KIT_MAX_RO_SLOTS env kill switch cannot be bypassed by null, empty string, or higher arg",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R3.F3"
+      },
+      {
+        "id": "fix-R3.F4",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened hw-concurrency kill switch, cutoffs, and CLI rails (case 16)",
+        "commit": "23ae6de2",
+        "test": "tests/hw-concurrency.test.mjs::computeAllowedSlots enforces strict guard-clause precedence table",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R3.F4"
+      },
+      {
+        "id": "fix-R3.F5",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened hw-concurrency kill switch, cutoffs, and CLI rails (case 17)",
+        "commit": "23ae6de2",
+        "test": "tests/hw-concurrency.test.mjs::computeAllowedSlots respects exact edge-1, edge, and edge+1 cutoff triples",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R3.F5"
+      },
+      {
+        "id": "fix-R8.F1",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened hw-concurrency kill switch, cutoffs, and CLI rails (case 18)",
+        "commit": "23ae6de2",
+        "test": "tests/hw-concurrency.test.mjs::computeCpuDelta handles negative delta, idle > total, and core-count mismatch",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R8.F1"
+      },
+      {
+        "id": "fix-R8.F2",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened hw-concurrency kill switch, cutoffs, and CLI rails (case 19)",
+        "commit": "23ae6de2",
+        "test": "tests/hw-concurrency.test.mjs::omitted role in evaluateShadowSlotsSync and CLI fails closed to 1 serial slot",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R8.F2"
+      },
+      {
+        "id": "fix-R8.F3",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened hw-concurrency kill switch, cutoffs, and CLI rails (case 20)",
+        "commit": "23ae6de2",
+        "test": "tests/hw-concurrency.test.mjs::parseEnvMaxRoSlots edge table covers empty, whitespace, negatives, non-decimal, numeric, and float",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R8.F3"
+      },
+      {
+        "id": "fix-R8.F5",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened hw-concurrency kill switch, cutoffs, and CLI rails (case 21)",
+        "commit": "23ae6de2",
+        "test": "tests/hw-concurrency.test.mjs::probeHardware and probeHardwareSync share identical keys and formatBootSlotsLine prints ro=wait when waiting",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R8.F5"
+      },
+      {
+        "id": "fix-R2.F5",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened live-snapshot bounds, symlink guards, and tail parity (case 22)",
+        "commit": "4365f5e3",
+        "test": "tests/live-snapshot.test.mjs::handles edge inputs (empty, []/null JSON, BOM, bad maxBytes, laneState cap) and isolates no-arg calls from host HOME",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R2.F5"
+      },
+      {
+        "id": "fix-R9.F2",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened live-snapshot bounds, symlink guards, and tail parity (case 23)",
+        "commit": "4365f5e3",
+        "test": "tests/live-snapshot.test.mjs::ignores unterminated JSONL tails, emits contractId across worktrees, hashes CRLF raw bytes, and maps non-SafeReadError to READ_FAULT",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R9.F2"
+      },
+      {
+        "id": "fix-R9.F3",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened live-snapshot bounds, symlink guards, and tail parity (case 24)",
+        "commit": "4365f5e3",
+        "test": "tests/live-snapshot.test.mjs::rejects mocked file symlink, mid-path symlink ancestor, and TOCTOU dev/nlink/size swaps without fd leaks",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R9.F3"
+      },
+      {
+        "id": "fix-R9.F4",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened live-snapshot bounds, symlink guards, and tail parity (case 25)",
+        "commit": "4365f5e3",
+        "test": "tests/live-snapshot.test.mjs::scrubs secrets, host paths, traversal segments, and non-ASCII across all 7 logs including nested arrays and object keys",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R9.F4"
+      },
+      {
+        "id": "fix-R9.F5",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened live-snapshot bounds, symlink guards, and tail parity (case 26)",
+        "commit": "4365f5e3",
+        "test": "tests/live-snapshot.test.mjs::tail mode keeps newest monotonic seq rows and preserves first complete row on exact newline boundary",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R9.F5"
+      },
+      {
+        "id": "fix-R10.F2",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened stream-readers bounds, fence rules, and gap handling (case 27)",
+        "commit": "5724064e",
+        "test": "tests/stream-readers.test.mjs::R10.F2: exported readLedgerSafe ignores torn trailing line without counting skippedLines and fails closed on oversize",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R10.F2"
+      },
+      {
+        "id": "fix-R10.F3",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened stream-readers bounds, fence rules, and gap handling (case 28)",
+        "commit": "5724064e",
+        "test": "tests/stream-readers.test.mjs::R10.F3 and R10.F5: scorecard reports honest null gaps on unreadable runs.jsonl and snapshot reads VERSION once",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R10.F3"
+      },
+      {
+        "id": "fix-R17.F3",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened stream-readers bounds, fence rules, and gap handling (case 29)",
+        "commit": "5724064e",
+        "test": "tests/stream-readers.test.mjs::R17.F3: CLI discovers .git common dir after git init, returns seeded unit, and exits 2 with clean stderr on bad or missing --stream",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R17.F3"
+      },
+      {
+        "id": "fix-R17.F4",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened stream-readers bounds, fence rules, and gap handling (case 30)",
+        "commit": "5724064e",
+        "test": "tests/stream-readers.test.mjs::R17.F4: zero-writes invariant verified by content hashes, mtimes, throwing fs Proxy, and source import allowlist",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R17.F4"
+      },
+      {
+        "id": "fix-R17.F5",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened stream-readers bounds, fence rules, and gap handling (case 31)",
+        "commit": "5724064e",
+        "test": "tests/stream-readers.test.mjs::R17.F5: enforces exact MAX vs MAX+1 byte boundary for tail-wins log and fail-closed ledger",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R17.F5"
+      },
+      {
+        "id": "fix-R17.F6",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened stream-readers bounds, fence rules, and gap handling (case 32)",
+        "commit": "5724064e",
+        "test": "tests/stream-readers.test.mjs::R17.F6 and R10.F1: enforces spawn TTL boundaries, fence precedence table, leadEditFenceSource, and ignores multiple handbacks",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R17.F6"
+      },
+      {
+        "id": "fix-R17.F7",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened stream-readers bounds, fence rules, and gap handling (case 33)",
+        "commit": "5724064e",
+        "test": "tests/stream-readers.test.mjs::R17.F7: rejects hardlinks (nlink=2 and 3), file symlinks, and docs/ledger junctions with symlinkBlocked true and readError null",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R17.F7"
+      },
+      {
+        "id": "fix-R17.F8",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened stream-readers bounds, fence rules, and gap handling (case 34)",
+        "commit": "5724064e",
+        "test": "tests/stream-readers.test.mjs::R17.F8: empty fixture returns exact zero/null defaults and gaps, and positive version override works without VERSION file",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R17.F8"
+      },
+      {
+        "id": "fix-R2.F2",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened stream-readers bounds, fence rules, and gap handling (case 35)",
+        "commit": "5724064e",
+        "test": "tests/stream-readers.test.mjs::R2.F2: readSweepStream never opens or lstats kit-sweep-rules.json and omits rulesPresent",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R2.F2"
+      },
+      {
+        "id": "fix-R2.F3",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened stream-readers bounds, fence rules, and gap handling (case 36)",
+        "commit": "5724064e",
+        "test": "tests/stream-readers.test.mjs::R2.F3: readSweepStream fails closed to paused null with pausedUnknown gap on truncated, errored, or symlinkBlocked logs",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R2.F3"
+      },
+      {
+        "id": "fix-R2.F4",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened stream-readers bounds, fence rules, and gap handling (case 37)",
+        "commit": "5724064e",
+        "test": "tests/stream-readers.test.mjs::R2.F4 and R10.F4: readDriftStream reads kit-guard-open.log independently of events symlinkBlocked and honours cfg.guardLog",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R2.F4"
+      },
+      {
+        "id": "fix-R2.F6",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened stream-readers bounds, fence rules, and gap handling (case 38)",
+        "commit": "5724064e",
+        "test": "tests/stream-readers.test.mjs::R2.F6 and R6.F6: readDriftStream counts active ledger rows only, accepts findingsRes/asksRes, and closes slippedThrough via driftDetail",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R2.F6"
+      },
+      {
+        "id": "fix-R18.F3",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened weak-areas-audit bounds, link checks, and CLI flags (case 39)",
+        "commit": "bbd7dfbd",
+        "test": "tests/weak-areas-audit.test.mjs::R18.F3: main() captures clean exit 0 output and ignores bypass env vars on both clean and faulting fixtures",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R18.F3"
+      },
+      {
+        "id": "fix-R18.F4",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened weak-areas-audit bounds, link checks, and CLI flags (case 40)",
+        "commit": "bbd7dfbd",
+        "test": "tests/weak-areas-audit.test.mjs::R18.F4: formatBrief truncates 2KB non-ASCII to <=480B ASCII ending in ..., clamps --limit 9999, rejects --limit 0, and sorts score-desc then id-asc",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R18.F4"
+      },
+      {
+        "id": "fix-R18.F5",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened weak-areas-audit bounds, link checks, and CLI flags (case 41)",
+        "commit": "bbd7dfbd",
+        "test": "tests/weak-areas-audit.test.mjs::R18.F5: isExactRejectedMatch matches ref/slug/rawId alone, mixed-case K35 vs k35, and rejects reverse substring",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R18.F5"
+      },
+      {
+        "id": "fix-R18.F7",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened weak-areas-audit bounds, link checks, and CLI flags (case 42)",
+        "commit": "bbd7dfbd",
+        "test": "tests/weak-areas-audit.test.mjs::R18.F7: --ci-audit faults on malformed JSON and array doc, handles redRuns fallback, and pins exact id and score",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R18.F7"
+      },
+      {
+        "id": "fix-R18.F8",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened weak-areas-audit bounds, link checks, and CLI flags (case 43)",
+        "commit": "bbd7dfbd",
+        "test": "tests/weak-areas-audit.test.mjs::R18.F8: excludes FLEET-CTL-01, keeps non-twin same-name slop pair, reports default fleet gap, and produces deterministic JSON",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R18.F8"
+      },
+      {
+        "id": "fix-R3.F6",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened weak-areas-audit bounds, link checks, and CLI flags (case 44)",
+        "commit": "bbd7dfbd",
+        "test": "tests/weak-areas-audit.test.mjs::R3.F6/R18.F6: rejects symlinks and junctions across rejected, fleet, twins, guard-log, transcript, ci-audit, and latency skippedFiles",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R3.F6"
+      },
+      {
+        "id": "fix-R4.F1",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened weak-areas-audit bounds, link checks, and CLI flags (case 45)",
+        "commit": "bbd7dfbd",
+        "test": "tests/weak-areas-audit.test.mjs::R4.F1: resolves git worktree .git file and commondir to pass guard-log to latency auditor",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R4.F1"
+      },
+      {
+        "id": "fix-R4.F2",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened weak-areas-audit bounds, link checks, and CLI flags (case 46)",
+        "commit": "bbd7dfbd",
+        "test": "tests/weak-areas-audit.test.mjs::R4.F2: propagates latency scan counts and reports honest [GAP] and latency: no data when 0 files scanned",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R4.F2"
+      },
+      {
+        "id": "fix-R4.F3",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened weak-areas-audit bounds, link checks, and CLI flags (case 47)",
+        "commit": "bbd7dfbd",
+        "test": "tests/weak-areas-audit.test.mjs::R4.F3: rejects outside-root file whose ancestor two levels up is a symlink or junction",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R4.F3"
+      },
+      {
+        "id": "fix-R4.F5",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "Hardened weak-areas-audit bounds, link checks, and CLI flags (case 48)",
+        "commit": "bbd7dfbd",
+        "test": "tests/weak-areas-audit.test.mjs::R4.F5: faults on missing explicit --fleet while missing default fleet remains present false and gap true",
+        "reason": "Covers distinct post-sweep hardening path verified in delta review",
+        "finding": "R4.F5"
+      }
+    ]
+  }
+}

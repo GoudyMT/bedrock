@@ -1,0 +1,9 @@
+{
+  "version": "2.6.6",
+  "defaultFlips": [],
+  "deprecatedFlags": [],
+  "requiredCmdUpdates": [
+    "Run install user from the v2.6.6 tag first, then install project in each repo to pick up the new read-only board streams, visuals route, drift detail, weak-areas audit, and hardware governor"
+  ],
+  "noDefaultFlipReason": "All seven v2.6.6 units ship strictly read-only with zero writes, zero network calls, zero deprecated flags, and hw-concurrency in shadow mode (prose cap 3; rollbackLatchPath: null)."
+}
