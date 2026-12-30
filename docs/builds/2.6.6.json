@@ -159,6 +159,7 @@
         "tests/gap-telemetry.test.mjs::GAP_TELEMETRY_STREAM_DESCRIPTOR and module constants are frozen, read-only GET, and rollbackLatchPath null",
         "tests/gap-telemetry.test.mjs::gap-telemetry CLI outputs valid read-only JSON and exits 2 on unknown sections or unsafe SVGs",
         "tests/gap-telemetry.test.mjs::readAgentTelemetry merges leases, separates empty-unit spawns with 15m TTL, clamps tokens, and applies T1-T4 and family policy",
+        "tests/gap-telemetry.test.mjs::readBlindReviewerProgress scopes open-round sha16 slots, caps historicalRoundDirs at 64, clears pause on resume, never reads canary, and readCheckTelemetry is strictly RO",
         "tests/gap-telemetry.test.mjs::readLiveEta handles absent gap and calibrated samples, and readDagRolloverQueue maps waves and surfaces lane faults",
         "tests/gap-telemetry.test.mjs::resolveSafeLocalSvg enforces docs/visuals and currentPrDir scoping, blocks all active SVG vectors, and marks PR gap",
         "tests/gap-telemetry.test.mjs::validateOwnerActUrl, resolveOwnerActUrl, and buildNeedsYouPasskeyLinks enforce localhost:47831 or *.ts.net, KINDS, NODE_BARRED, and asks.jsonl junction checks",
@@ -234,6 +235,7 @@
         "tests/hw-concurrency.test.mjs::probe failure fallback stays bounded at <= 3 and respects tighter known caps",
         "tests/hw-concurrency.test.mjs::resolveNvidiaSmiPath rejects relative or traversal SystemRoot and resolves absolute paths only",
         "tests/hw-concurrency.test.mjs::snapshotCpuTimes and computeCpuDelta fail closed on empty CPUs and zero delta",
+        "tests/hw-concurrency.test.mjs::sync and async hardware probes finish under 200ms and evaluateShadowSlotsSync plus CLI work",
         "tests/hw-concurrency.test.mjs::valid activeLocks allow scaling at 0 and wait with 0 when >= 1"
       ]
     }
@@ -404,7 +406,7 @@
         "security": false,
         "owner": false,
         "text": "Tested existing outside SVG traversal and NUL rejections",
-        "commit": "4c6e8020",
+        "commit": "8018eab8",
         "test": "tests/gap-telemetry.test.mjs::resolveSafeLocalSvg rejects existing ../outside.svg, nested traversal, backslash, absolute, and NUL paths"
       },
       {
@@ -424,8 +426,8 @@
         "security": false,
         "owner": false,
         "text": "Proved kit-sweep-rules.json stays unopened with hostile fixture",
-        "commit": "336a0eab",
-        "test": "tests/gap-telemetry.test.mjs::readBlindReviewerProgress scopes open-round sha16 slots, caps historicalRoundDirs at 64, clears pause on resume, never reads canary, and readCheckTelemetry is strictly RO"
+        "commit": "8018eab8",
+        "test": "tests/gap-telemetry.test.mjs::readBlindReviewerProgress isolates per-contract open rounds via contractId, sorts historical dirs by mtime desc, counts slots via lstat only, and tracks pause/resume order"
       },
       {
         "id": "fix-R15.F1",
@@ -434,8 +436,8 @@
         "security": false,
         "owner": false,
         "text": "Decoupled hw-concurrency probes with injected hooks",
-        "commit": "16d8a5b0",
-        "test": "tests/hw-concurrency.test.mjs::sync and async hardware probes finish under 200ms and evaluateShadowSlotsSync plus CLI work"
+        "commit": "23ae6de2",
+        "test": "tests/hw-concurrency.test.mjs::GPU sync and async probes handle all failure modes deterministically with injected hooks"
       },
       {
         "id": "fix-R15.F2",
@@ -464,7 +466,7 @@
         "security": false,
         "owner": false,
         "text": "Enforced strict read-only spyFs, fd, hash, and import checks",
-        "commit": "be203a1a",
+        "commit": "4365f5e3",
         "test": "tests/live-snapshot.test.mjs::strict read-only spyFs blocks write flags, verifies zero fd leaks, hashes all 7 logs, and allowlists imports"
       },
       {
@@ -484,7 +486,7 @@
         "security": false,
         "owner": false,
         "text": "Proved scrub controls across all stream-readers surfaces",
-        "commit": "0fd77e66",
+        "commit": "5724064e",
         "test": "tests/stream-readers.test.mjs::R17.F1: scrubs secrets, host paths, and traversal across every free-text stream surface with positive survival control"
       },
       {
@@ -504,7 +506,7 @@
         "security": false,
         "owner": false,
         "text": "Added parsed JSON scrub checks in weak-areas-audit tests",
-        "commit": "ba203e25",
+        "commit": "bbd7dfbd",
         "test": "tests/weak-areas-audit.test.mjs::R18.F1: scrubs POSIX paths, C:/Users paths, AKIA and sk- tokens from parsed JSON cid and faults"
       },
       {
