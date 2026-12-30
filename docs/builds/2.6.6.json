@@ -5,7 +5,7 @@
   "buildTitle": "Board Streams and Drift",
   "brand": "Bedrock",
   "area": "Single-pass live log snapshots, seven core board stream readers, gap telemetry and safe local SVG route, deterministic drift recurrence detail, unified weak-areas audit CLI, and bounded 1..6 slot hardware concurrency governor",
-  "title": "feat: v2.6.6 board streams, drift, and safety rails",
+  "title": "feat: v2.6.6 ledgers, drift, streams, and hw concurrency",
   "headline": "Adds single-pass board stream readers, gap telemetry with safe local visuals, drift recurrence grouping, weak-areas audit, and a 1..6 slot hardware governor.",
   "alignment": "Delivers all 7 V265-LEDGERS-DRIFT units across the exact 15 brief files from c357e6cb with zero recall cost, zero new dependencies, 0 CRITICAL slop, and 21/21 sweep highs fixed.",
   "cardFormat": "dual",
@@ -107,12 +107,12 @@
     "visuals": [
       {
         "alt": "Chart: One-Pass Live Board Data and Honest Gaps across all nine live board views",
-        "src": "https://github.com/GoudyMT/bedrock/raw/f88de32f3b03f85384aba7a33056617589bdbc61/docs/visuals/v2.6.6/v2.6.6-single-pass-streams-overview.svg",
+        "src": "https://github.com/GoudyMT/bedrock/raw/3508c08212f49a49d63be4b858cc60d9259fb94e/docs/visuals/v2.6.6/v2.6.6-single-pass-streams-overview.svg",
         "look": "How Bedrock reads every local status log and ledger once per update so all nine live board views stay in sync and label missing files honestly."
       },
       {
         "alt": "Chart: Safe Charts, Repeat Issue Tracking, and Hardware Pacing safety rails",
-        "src": "https://github.com/GoudyMT/bedrock/raw/f88de32f3b03f85384aba7a33056617589bdbc61/docs/visuals/v2.6.6/v2.6.6-drift-and-safety-rails.svg",
+        "src": "https://github.com/GoudyMT/bedrock/raw/3508c08212f49a49d63be4b858cc60d9259fb94e/docs/visuals/v2.6.6/v2.6.6-drift-and-safety-rails.svg",
         "look": "How v2.6.6 blocks unsafe local chart content, groups repeat issues without network lookups, locks weak-area scans, and caps parallel read-only work to live machine capacity."
       }
     ]
