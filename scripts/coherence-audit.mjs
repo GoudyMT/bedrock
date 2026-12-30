@@ -79,11 +79,32 @@ function preload(root, rels) {
 const LEX_CACHE = new Map();
 const LEX_CACHE_MIN = 500;
 let lexCacheMax = LEX_CACHE_MIN;
-const cacheSet = (map, k, v) => { if (map.size >= lexCacheMax) map.clear(); map.set(k, v); return v; };
+let lexCacheHits = 0;
+let lexCacheMisses = 0;
+let lexCacheClears = 0;
+const cacheSet = (map, k, v) => {
+	if (map.size >= lexCacheMax) {
+		map.clear();
+		if (map === LEX_CACHE) lexCacheClears++;
+	}
+	map.set(k, v);
+	return v;
+};
 
 /** Current auto-scaled maximum entry capacity of the JS lexer cache. */
 export function getLexCacheCapacity() {
 	return lexCacheMax;
+}
+
+/** Deterministic telemetry for the JS lexer cache (hits, misses, clears, size, capacity). */
+export function getLexCacheStats() {
+	return {
+		hits: lexCacheHits,
+		misses: lexCacheMisses,
+		clears: lexCacheClears,
+		size: LEX_CACHE.size,
+		capacity: lexCacheMax,
+	};
 }
 
 const MENTION_TARGET = /(^docs\/evals\/[^/]+\.(json|jsonl)$|^user\/kit-tools\/[^/]+$|\.(mjs|cjs|js)$)/i;
@@ -228,8 +249,11 @@ async function scan(root) {
 			const text = read(norm) ?? '';
 			let out = LEX_CACHE.get(text);
 			if (out === undefined) {
+				lexCacheMisses++;
 				const got = lexJs(text);
 				out = cacheSet(LEX_CACHE, text, got.error ? text : got.code);
+			} else {
+				lexCacheHits++;
 			}
 			lexed.set(norm, out);
 		}

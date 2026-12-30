@@ -281,7 +281,7 @@ function argsAt(code, masked, open) {
 // A test that ends the process, or rewrites assert or process, reports green whatever the code does.
 const ENDS = /(?<![\w$.])process\s*\.\s*(?:exit|abort|reallyExit)\s*\(/g;
 const REDEFINES = /(?<![\w$.])assert(?:\s*\.\s*\w+)?\s*=(?![=>])(?!\s*(?:require|await\s+import)\b)|(?<![\w$.])process(?:\s*\.\s*(?:exit|abort|reallyExit|emit))?\s*=(?![=>])|Object\s*\.\s*(?:assign|defineProperty|defineProperties)\s*\(\s*(?:assert|process)\s*[,)]|mock\s*\.\s*method\s*\(\s*assert\b/g;
-function weakness(body) {
+function weakness(body, filePath = '') {
 	const masked = maskJs(body);
 	if (masked.search(ENDS) >= 0) return 'ends the process, so the run reads green with tests unrun';
 	if (masked.search(REDEFINES) >= 0) return 'redefines assert or process, so its checks prove nothing';
@@ -300,6 +300,13 @@ function weakness(body) {
 		const onMock = (c) => c.args.slice(0, 2).some((a) => /\.mock\b/.test(a) || names.some((n) => new RegExp(`(?<![\\w$.])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(a)));
 		if (calls.every(onMock)) return 'asserts only on a mock it made itself: it checks the stand-in, not the code';
 	}
+	const wc = scanWallClockTight(body, { filePath });
+	if (wc.tight.length) {
+		const first = wc.tight[0];
+		return first.kind === 'bespoke-kit-map-dir-scale'
+			? `uses bespoke process.env.KIT_MAP_DIR scaling (${first.snippet}); use timeLimit() or isCoverageMapped() from tests/harness.mjs`
+			: `has tight wall-clock assertion (${first.snippet}) without timeLimit() or isCoverageMapped()`;
+	}
 	return null;
 }
 
@@ -317,6 +324,8 @@ function retestWeakness(body) {
 }
 
 const M5_TIGHT_THRESHOLD_MS = 10000;
+const MAP_INFRA_TEST_RE = /(?:^|\/)tests\/(?:harness|map-merge-parity|map-trace)\.test\.mjs$|(?:^|\/)tests\/harness\.mjs$/i;
+const WALL_CLOCK_GUARD_RE = /\bisCoverageMapped\s*\(|\bslowness\b/;
 function parseMsValue(raw, scale = 1) {
 	const cleaned = String(raw || '').replace(/_/g, '').replace(/n$/, '').trim();
 	const parts = cleaned.split('*').map((p) => Number(p.trim()));
@@ -326,15 +335,33 @@ function parseMsValue(raw, scale = 1) {
 }
 
 /**
- * Tier-2 M5 wall-clock scanner (Intake #97 T2): detects tight (<10s) vs loose (>=10s) wall-clock assertions
- * across Date.now(), performance.now(), and process.hrtime(.bigint) (forward and reversed forms).
+ * Tier-2 M5 wall-clock scanner (Intake #97 T2 + v2.6.5 root fix): detects tight (<10s) vs loose (>=10s) wall-clock
+ * assertions across Date.now(), performance.now(), process.hrtime(.bigint), and .elapsedMs / elapsed / took not
+ * guarded by timeLimit(), isCoverageMapped(), or self-calibrating slowness, plus bespoke process.env.KIT_MAP_DIR
+ * scaling multipliers outside harness/map infrastructure tests.
  */
-export function scanWallClockTight(src, { thresholdMs = M5_TIGHT_THRESHOLD_MS } = {}) {
+export function scanWallClockTight(src, { thresholdMs = M5_TIGHT_THRESHOLD_MS, filePath = '' } = {}) {
 	const masked = maskJs(String(src || '').replace(/\r/g, ''));
 	const lines = masked.split('\n');
 	const tight = [];
 	const loose = [];
+	const isMapInfra = Boolean(filePath) && MAP_INFRA_TEST_RE.test(String(filePath).replace(/\\/g, '/'));
 	const numTok = '(\\d[\\d_eE.]*n?(?:\\s*\\*\\s*\\d[\\d_eE.]*)?)';
+	const constLimits = new Map();
+	const constDeclRe = new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*${numTok}\\s*;?`);
+	// Compute per-line guard status scoped to enclosing test( blocks when multiple blocks exist.
+	const guardedLine = new Array(lines.length).fill(false);
+	const fileBlocks = blocks(lines);
+	if (fileBlocks.length) {
+		for (const b of fileBlocks) {
+			const body = lines.slice(b.at, b.end + 1).join('\n');
+			if (WALL_CLOCK_GUARD_RE.test(body)) {
+				for (let k = b.at; k <= b.end; k++) guardedLine[k] = true;
+			}
+		}
+	} else if (WALL_CLOCK_GUARD_RE.test(masked)) {
+		guardedLine.fill(true);
+	}
 	const pushHit = (lineNo, ms, kind, snippet) => {
 		const entry = { line: lineNo, ms, kind, snippet: snippet.trim().slice(0, 120) };
 		if (ms === null || ms < thresholdMs) tight.push(entry);
@@ -343,14 +370,23 @@ export function scanWallClockTight(src, { thresholdMs = M5_TIGHT_THRESHOLD_MS } 
 	for (let i = 0; i < lines.length; i++) {
 		const trimmed = lines[i].trim();
 		if (!trimmed) continue;
+		const cDecl = trimmed.match(constDeclRe);
+		if (cDecl && !/\b(?:timeLimit|isCoverageMapped)\s*\(/.test(trimmed)) {
+			const val = parseMsValue(cDecl[2], 1);
+			if (val !== null) constLimits.set(cDecl[1], val);
+		}
+		if (!isMapInfra && /\bprocess\.env\.KIT_MAP_DIR\b/.test(trimmed) && /(?:\?\s*\d|:\s*\d|\*\s*\d|\*=\s*\d)/.test(trimmed)) {
+			pushHit(i + 1, null, 'bespoke-kit-map-dir-scale', trimmed);
+		}
+		if (guardedLine[i] || /\btimeLimit\s*\(/.test(trimmed)) continue;
 		const isBusyWait = /\bwhile\s*\(\s*(?:Date|performance)\.now\s*\(/.test(trimmed) && !/\b(?:assert|expect)\b/.test(trimmed);
-		const dFwd = !isBusyWait && trimmed.match(new RegExp(`Date\\.now\\s*\\(\\s*\\)\\s*-\\s*[A-Za-z_$][\\w$.]*\\s*\\)?\\s*<=?\\s*${numTok}`));
+		const dFwd = !isBusyWait && trimmed.match(new RegExp(`Date\\.now\\s*\\(\\s*\\)\\s*-\\s*(?!\\d)[^;\\n<>]+?<=?\\s*${numTok}`));
 		if (dFwd) pushHit(i + 1, parseMsValue(dFwd[1], 1), 'date-now-forward', trimmed);
-		const dRev = trimmed.match(new RegExp(`${numTok}\\s*>=?\\s*\\(?\\s*Date\\.now\\s*\\(\\s*\\)\\s*-\\s*[A-Za-z_$][\\w$.]*`));
+		const dRev = trimmed.match(new RegExp(`${numTok}\\s*>=?\\s*\\(?\\s*Date\\.now\\s*\\(\\s*\\)\\s*-\\s*(?!\\d)[^;\\n<>]+`));
 		if (dRev) pushHit(i + 1, parseMsValue(dRev[1], 1), 'date-now-reversed', trimmed);
-		const pFwd = !isBusyWait && trimmed.match(new RegExp(`performance\\.now\\s*\\(\\s*\\)\\s*-\\s*[A-Za-z_$][\\w$.]*\\s*\\)?\\s*<=?\\s*${numTok}`));
+		const pFwd = !isBusyWait && trimmed.match(new RegExp(`performance\\.now\\s*\\(\\s*\\)\\s*-\\s*(?!\\d)[^;\\n<>]+?<=?\\s*${numTok}`));
 		if (pFwd) pushHit(i + 1, parseMsValue(pFwd[1], 1), 'performance-now-forward', trimmed);
-		const pRev = trimmed.match(new RegExp(`${numTok}\\s*>=?\\s*\\(?\\s*performance\\.now\\s*\\(\\s*\\)\\s*-\\s*[A-Za-z_$][\\w$.]*`));
+		const pRev = trimmed.match(new RegExp(`${numTok}\\s*>=?\\s*\\(?\\s*performance\\.now\\s*\\(\\s*\\)\\s*-\\s*(?!\\d)[^;\\n<>]+`));
 		if (pRev) pushHit(i + 1, parseMsValue(pRev[1], 1), 'performance-now-reversed', trimmed);
 		if (/process\.hrtime(?:\.bigint)?\s*\(/.test(trimmed)) {
 			const isBig = /process\.hrtime\.bigint\s*\(/.test(trimmed);
@@ -359,17 +395,29 @@ export function scanWallClockTight(src, { thresholdMs = M5_TIGHT_THRESHOLD_MS } 
 			const hrFwd = trimmed.match(new RegExp(`process\\.hrtime(?:\\.bigint)?\\s*\\([^)]*\\)[^;\\n]*?<=?\\s*${numTok}`));
 			if (hrFwd) pushHit(i + 1, parseMsValue(hrFwd[1], scale), 'hrtime-forward', trimmed);
 		}
+		if (!isBusyWait && !/\bwhile\s*\(/.test(trimmed)) {
+			const eFwd = trimmed.match(new RegExp(`(?:\\b[A-Za-z_$][\\w$]*\\.elapsedMs|\\b(?:elapsedMs|elapsed|took))\\s*<=?\\s*(?:${numTok}|([A-Za-z_$][\\w$]*))`));
+			if (eFwd) {
+				const ms = eFwd[1] ? parseMsValue(eFwd[1], 1) : (constLimits.has(eFwd[2]) ? constLimits.get(eFwd[2]) : undefined);
+				if (ms !== undefined) pushHit(i + 1, ms, 'elapsed-forward', trimmed);
+			}
+			const eRev = trimmed.match(new RegExp(`(?:${numTok}|([A-Za-z_$][\\w$]*))\\s*>=?\\s*(?:\\b[A-Za-z_$][\\w$]*\\.elapsedMs|\\b(?:elapsedMs|elapsed|took))\\b`));
+			if (eRev) {
+				const ms = eRev[1] ? parseMsValue(eRev[1], 1) : (constLimits.has(eRev[2]) ? constLimits.get(eRev[2]) : undefined);
+				if (ms !== undefined) pushHit(i + 1, ms, 'elapsed-reversed', trimmed);
+			}
+		}
 	}
 	return { tight, loose };
 }
 // The faults of the new test( blocks in lines: each named by its test name.
-function weakTests(lines, list) {
+function weakTests(lines, list, filePath = '') {
 	const out = [];
 	for (const b of list) {
 		const first = b.commas[0];
 		const raw = first ? textBetween(lines, [b.at, 5], [first.line, first.col]).trim() : '';
 		const name = raw.replace(/^(['"`])([\s\S]*)\1$/, '$2');
-		const fault = weakness(textBetween(lines, [b.at, 0], [b.end, lines[b.end].length]));
+		const fault = weakness(textBetween(lines, [b.at, 0], [b.end, lines[b.end].length]), filePath);
 		if (fault) out.push(`test "${name}" ${fault}`);
 	}
 	return out;
@@ -521,7 +569,14 @@ function weakenedMaps(before, after, paths) {
 	for (const { p, c } of open) {
 		const to = take((n) => n.p === p && n.name === c.name);
 		if (!to) { renamed.push({ p, c }); continue; }
-		const why = softer(c.measure, to.measure) || (!retestWeakness(c.text) ? retestWeakness(to.text) : null);
+		const wcAfter = scanWallClockTight(to.text, { filePath: p }).tight;
+		const wcBefore = scanWallClockTight(c.text, { filePath: p }).tight;
+		const wcAdded = wcAfter.length > wcBefore.length
+			? (wcAfter[0].kind === 'bespoke-kit-map-dir-scale'
+				? `introduces bespoke process.env.KIT_MAP_DIR scaling (${wcAfter[0].snippet}); use timeLimit() or isCoverageMapped()`
+				: `introduces tight wall-clock assertion (${wcAfter[0].snippet}) without timeLimit() or isCoverageMapped()`)
+			: null;
+		const why = softer(c.measure, to.measure) || (!retestWeakness(c.text) ? retestWeakness(to.text) : null) || wcAdded;
 		if (why) out.push([p, `test "${c.name}" ${why}`]);
 	}
 	for (const { p, c } of renamed) {
@@ -570,8 +625,14 @@ function judgePath(c, parents, p) {
 	if (!/^diff /m.test(patch)) return merge ? null : 'its change cannot be read';
 	if (/^deleted file mode/m.test(patch)) return 'the test file is deleted or moved';
 	if (/^new file mode/m.test(patch)) {
-		const whole = text(c, p).split('\n');
-		return weakTests(whole, blocks(whole)).join('; ') || null;
+		const raw = text(c, p);
+		const whole = raw.split('\n');
+		const faults = weakTests(whole, blocks(whole), p);
+		if (!faults.length) {
+			const topBespoke = scanWallClockTight(raw, { filePath: p }).tight.find((h) => h.kind === 'bespoke-kit-map-dir-scale');
+			if (topBespoke) faults.push(`uses bespoke process.env.KIT_MAP_DIR scaling (${topBespoke.snippet}); use timeLimit() or isCoverageMapped() from tests/harness.mjs`);
+		}
+		return faults.join('; ') || null;
 	}
 	if (/^(Binary files |GIT binary patch)/m.test(patch)) return 'a binary test file is changed';
 	const mode = /^old mode (\d+)\r?\nnew mode (\d+)/m.exec(patch);
@@ -603,7 +664,7 @@ function judgePath(c, parents, p) {
 		if (line.trim() === '' || /^\s*\/\//.test(line)) continue;
 		if (!fresh.some((b) => n - 1 >= b.start && n - 1 <= b.end)) return `a line is added outside a complete new test( block (line ${n})`;
 	}
-	return weakTests(lines, fresh).join('; ') || null;
+	return weakTests(lines, fresh, p).join('; ') || null;
 }
 
 function run(base, headRef = 'HEAD') {
@@ -691,15 +752,27 @@ function run(base, headRef = 'HEAD') {
 
 function judgeStagedPath(hasHead, p) {
 	if (!hasHead) {
-		const whole = textStaged(p).replace(/\r/g, '').split('\n');
-		return weakTests(whole, blocks(whole)).join('; ') || null;
+		const raw = textStaged(p).replace(/\r/g, '');
+		const whole = raw.split('\n');
+		const faults = weakTests(whole, blocks(whole), p);
+		if (!faults.length) {
+			const topBespoke = scanWallClockTight(raw, { filePath: p }).tight.find((h) => h.kind === 'bespoke-kit-map-dir-scale');
+			if (topBespoke) faults.push(`uses bespoke process.env.KIT_MAP_DIR scaling (${topBespoke.snippet}); use timeLimit() or isCoverageMapped() from tests/harness.mjs`);
+		}
+		return faults.join('; ') || null;
 	}
 	const patch = git(['diff', '--cached', '-p', '-U0', '--no-renames', '--text', 'HEAD', '--', `:(top,literal)${p}`]);
 	if (!/^diff /m.test(patch)) return null;
 	if (/^deleted file mode/m.test(patch)) return 'the test file is deleted or moved';
 	if (/^new file mode/m.test(patch)) {
-		const whole = textStaged(p).replace(/\r/g, '').split('\n');
-		return weakTests(whole, blocks(whole)).join('; ') || null;
+		const raw = textStaged(p).replace(/\r/g, '');
+		const whole = raw.split('\n');
+		const faults = weakTests(whole, blocks(whole), p);
+		if (!faults.length) {
+			const topBespoke = scanWallClockTight(raw, { filePath: p }).tight.find((h) => h.kind === 'bespoke-kit-map-dir-scale');
+			if (topBespoke) faults.push(`uses bespoke process.env.KIT_MAP_DIR scaling (${topBespoke.snippet}); use timeLimit() or isCoverageMapped() from tests/harness.mjs`);
+		}
+		return faults.join('; ') || null;
 	}
 	if (/^(Binary files |GIT binary patch)/m.test(patch)) return 'a binary test file is changed';
 	const mode = /^old mode (\d+)\r?\nnew mode (\d+)/m.exec(patch);
@@ -729,7 +802,7 @@ function judgeStagedPath(hasHead, p) {
 		if (line.trim() === '' || /^\s*\/\//.test(line)) continue;
 		if (!fresh.some((b) => n - 1 >= b.start && n - 1 <= b.end)) return `a line is added outside a complete new test( block (line ${n})`;
 	}
-	return weakTests(lines, fresh).join('; ') || null;
+	return weakTests(lines, fresh, p).join('; ') || null;
 }
 
 function readSubject(msgFile) {
