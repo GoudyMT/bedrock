@@ -284,7 +284,7 @@ jobs:
         # K105 + v2.6.5: single authoritative --budget 360 pass (base copy by default; HEAD copy when scripts/test-check.mjs is edited).
         run: |
           [[ "$SLICE" =~ ^[0-9]+$ && "$CHECK_N" =~ ^[0-9]+$ ]] || { echo "the slice values are not integers" >&2; exit 1; }
-          if [ -n "$(git diff --name-only "$BASE_SHA" HEAD -- scripts/test-check.mjs)" ]; then
+          if [ -f "$RUNNER_TEMP/base/scripts/test-check.mjs" ] && [ -n "$(git diff --name-only "$BASE_SHA" HEAD -- scripts/test-check.mjs)" ]; then
             echo "head_edited=true" >> "$GITHUB_OUTPUT"
             echo "scripts/test-check.mjs edited in this PR: deferring single pass to PR copy"
             exit 0
@@ -318,6 +318,7 @@ jobs:
           HEAD_BUDGET: '360'
         run: |
           [[ "$SLICE" =~ ^[0-9]+$ && "$CHECK_N" =~ ^[0-9]+$ ]] || { echo "the slice values are not integers" >&2; exit 1; }
+          [ -f "$RUNNER_TEMP/base/scripts/test-check.mjs" ] || { echo "the base has no copy: the first step already ran the PR's"; exit 0; }
           record=()
           if ! git diff --quiet "$BASE_SHA" HEAD -- VERSION; then record=(--record "docs/builds/$(tr -d '\r\n' < VERSION).json"); fi
           node scripts/test-check.mjs "$BASE_SHA" --strict --slice "$SLICE/$CHECK_N" --budget "$HEAD_BUDGET" "${record[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -421,7 +422,7 @@ jobs:
           G="$RUNNER_TEMP/base"; [ -f "$G/scripts/test-integrity.mjs" ] || { echo "the base has no test-integrity script: this PR's copy runs"; G=.; }
           node "$G/scripts/test-integrity.mjs" "$BASE_SHA" --retests "$RUNNER_TEMP/retests.json"
           if [ -s "$RUNNER_TEMP/retests.json" ]; then
-            node -e 'const fs=require("fs"); const rows=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (Array.isArray(rows) && rows.length && process.env.GITHUB_STEP_SUMMARY) { const lines=["### Retest commits (K367 visibility)", ...rows.map((r)=>`- \`retest: ${String(r.sha||"").slice(0,7)}\` ${String(r.subject||"").replace(/[`<>&\r\n]/g,"")}`)]; fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n"); }' "$RUNNER_TEMP/retests.json"
+            node -e 'const fs=require("fs"); const rows=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (Array.isArray(rows) && rows.length && process.env.GITHUB_STEP_SUMMARY) { const bt=String.fromCharCode(96); const re=new RegExp("[\\x60<>&\\r\\n]","g"); const lines=["### Retest commits (K367 visibility)", ...rows.map((r)=>"- " + bt + "retest: " + String(r.sha||"").slice(0,7) + bt + " " + String(r.subject||"").replace(re,""))]; fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n"); }' "$RUNNER_TEMP/retests.json"
           fi
 
   # #214 D3 / #220 Track C: the Vendor-Parity Gate. Every agent tool the kit supports (Claude, Antigravity, Codex, Cursor, Grok) must read the
@@ -459,6 +460,31 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Resolve PR overlay map
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          if [[ "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            B="$RUNNER_TEMP/base"; command -v cygpath > /dev/null && B="$(cygpath -u "$B")"
+            mkdir -p "$B"
+            git archive "$BASE_SHA" scripts 2>/dev/null | tar -x -C "$B" || true
+            git show "$BASE_SHA:scripts/pr-scope.mjs" > "$RUNNER_TEMP/pr-scope.mjs" 2>/dev/null || printf '%s\n' 'process.stdout.write("scope=full\n")' > "$RUNNER_TEMP/pr-scope.mjs"
+            scope="$(node "$RUNNER_TEMP/pr-scope.mjs" "$BASE_SHA" | sed -n 's/^scope=//p')"
+            git diff --name-status "$BASE_SHA" HEAD -- 'tests/*.test.mjs' > "$RUNNER_TEMP/changed-tests.txt"
+            if [ "$scope" = "changed" ]; then
+              M="$RUNNER_TEMP/base/scripts/ci-map-resolve.mjs"; [ -f "$M" ] || { echo "the base has no ci-map-resolve.mjs: this PR's copy runs"; M=scripts/ci-map-resolve.mjs; }
+              node "$M" --base "$BASE_SHA" --mode selection --repo "$REPO"
+              if [ -f tests/.map.json ]; then
+                mv tests/.map.json "$RUNNER_TEMP/overlay-map.json"
+              fi
+            fi
+          fi
+
       - name: Join the map parts
         shell: bash
         env:
@@ -466,9 +492,7 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           UNIT_N: ${{ needs.lanes.outputs.unit_n }}
-          GIT_NO_REPLACE_OBJECTS: '1'
         run: |
           gh run download "$RUN_ID" --repo "$REPO" --pattern 'test-map-part-*' --dir "$RUNNER_TEMP/parts"
           mapfile -t parts < <(find "$RUNNER_TEMP/parts" -name '.map-part-*.json' | sort)
@@ -479,18 +503,11 @@ jobs:
             echo "found ${#parts[@]} map parts of $UNIT_N: not joining a partial map" >&2; exit 1
           fi
           extra=()
-          if [ "$EVENT" = "pull_request" ] && [[ "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
-            git show "$BASE_SHA:scripts/pr-scope.mjs" > "$RUNNER_TEMP/pr-scope.mjs" 2>/dev/null || printf '%s\n' 'process.stdout.write("scope=full\n")' > "$RUNNER_TEMP/pr-scope.mjs"
-            scope="$(node "$RUNNER_TEMP/pr-scope.mjs" "$BASE_SHA" | sed -n 's/^scope=//p')"
-            git diff --name-status "$BASE_SHA" HEAD -- 'tests/*.test.mjs' > "$RUNNER_TEMP/changed-tests.txt"
+          if [ "$EVENT" = "pull_request" ] && [ -f "$RUNNER_TEMP/changed-tests.txt" ]; then
             extra+=(--changed-tests "$RUNNER_TEMP/changed-tests.txt")
-            if [ "$scope" = "changed" ]; then
-              node scripts/ci-map-resolve.mjs --base "$BASE_SHA" --mode selection --repo "$REPO"
-              if [ -f tests/.map.json ]; then
-                mv tests/.map.json "$RUNNER_TEMP/base-map.json"
-                extra+=(--overlay-base "$RUNNER_TEMP/base-map.json")
-              fi
-            fi
+          fi
+          if [ "$EVENT" = "pull_request" ] && [ -f "$RUNNER_TEMP/overlay-map.json" ]; then
+            extra+=(--overlay-base "$RUNNER_TEMP/overlay-map.json")
           fi
           node scripts/map-merge.mjs "${parts[@]}" "${extra[@]}"
 
@@ -582,7 +599,7 @@ jobs:
           record=()
           if ! git diff --quiet "$BASE_SHA" HEAD -- VERSION; then record=(--record "docs/builds/$(tr -d '\r\n' < VERSION).json"); fi
           G="$RUNNER_TEMP/base"
-          if [ -n "$(git diff --name-only "$BASE_SHA" HEAD -- scripts/test-check.mjs)" ] || [ ! -f "$G/scripts/test-check.mjs" ]; then G=.; fi
+          if [ ! -f "$G/scripts/test-check.mjs" ]; then echo "the base has no scripts/test-check.mjs: this PR's copy runs"; G=.; elif [ -n "$(git diff --name-only "$BASE_SHA" HEAD -- scripts/test-check.mjs)" ]; then G=.; fi
           node "$G/scripts/test-check.mjs" "$BASE_SHA" --strict --windows --budget 360 "${record[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # #219 (v2.5.2): the Windows parts run every Windows test, so they pack by the map lanes sized the run by, loaded
@@ -1355,9 +1372,12 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           EVENT: ${{ github.event_name }}
         run: |
-          M="scripts/ci-map-resolve.mjs"
-          if [ "$EVENT" = "pull_request" ] && [ -f "$RUNNER_TEMP/base/scripts/ci-map-resolve.mjs" ]; then M="$RUNNER_TEMP/base/scripts/ci-map-resolve.mjs"; fi
-          node "$M" --run-id "$RUN_ID" --repo "$REPO"
+          if [ "$EVENT" = "pull_request" ]; then
+            M="$RUNNER_TEMP/base/scripts/ci-map-resolve.mjs"; [ -f "$M" ] || { echo "the base has no ci-map-resolve.mjs: this PR's copy runs"; M=scripts/ci-map-resolve.mjs; }
+            node "$M" --run-id "$RUN_ID" --repo "$REPO"
+          else
+            node scripts/ci-map-resolve.mjs --run-id "$RUN_ID" --repo "$REPO"
+          fi
           if [ -f tests/.map.json ]; then echo "budget map loaded"; else echo "budget map absent: skipping --map gate"; fi
 
       # CI-C: the merge path's jobs are timed here. K401 (the owner's yes, 2026-11-23): a job over 180 s is reported with

@@ -66,7 +66,10 @@ jobs:
             A=pr-body-audit-lean.mjs
           fi
           P="$RUNNER_TEMP/base/project/.claude/$A"
-          if [ ! -f "$P" ] || ! git diff --quiet "$PR_BASE" HEAD -- "project/.claude/$A"; then
+          if [ ! -f "$P" ]; then
+            echo "the base has no project/.claude/$A: this PR's copy runs"
+            P="project/.claude/$A"
+          elif ! git diff --quiet "$PR_BASE" HEAD -- "project/.claude/$A"; then
             echo "using PR HEAD copy of project/.claude/$A"
             P="project/.claude/$A"
           fi
