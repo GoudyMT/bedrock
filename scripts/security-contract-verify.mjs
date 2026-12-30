@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// scripts/security-contract-verify.mjs: AST/YAML Tier-0 security contract verifier (v2.6.5 U3).
+// scripts/security-contract-verify.mjs: static YAML and brace-depth pattern Tier-0 security contract verifier (v2.6.5 U3).
 // Runs strictly from origin/main over fetched PR file blobs (ZERO PR code execution).
 // Usage:
 //   node scripts/security-contract-verify.mjs --bundle <ciBundleDir> [--base-root <dir>]
