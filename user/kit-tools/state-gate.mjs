@@ -136,6 +136,7 @@ export const CRITICAL_SCRIPTS = Object.freeze(new Set([
   'kit-agy-install.mjs',
   'ci-install-check.mjs',
   'ci-map-resolve.mjs',
+  'map-merge.mjs',
   'cross-os-codeql-check.mjs',
   'release-tag-verify.mjs',
   'release-verify.mjs',

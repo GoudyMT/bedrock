@@ -56,7 +56,7 @@ jobs:
           # K505: a merge-approval policy or its classifiers, at any depth, loosens what a merge needs.
           approvals="$(printf '%s\n' "$files" | grep -E '(^|/)\.claude/(approvals\.ya?ml$|classifiers/)' || true)"
           # CI runs the PR's own test runner, test-check, security verifier and temp/guard modules, so a PR that rewrites any cannot judge itself.
-          runner="$(printf '%s\n' "$files" | grep -xE 'scripts/test-run\.mjs|scripts/test-check\.mjs|scripts/security-contract-verify\.mjs|scripts/ci-map-resolve\.mjs|scripts/ci-install-check\.mjs|project/\.claude/kit-temp\.cjs|project/\.claude/guard-outward-check\.cjs|project/\.claude/guard-delete-check\.cjs' || true)"
+          runner="$(printf '%s\n' "$files" | grep -xE 'scripts/test-run\.mjs|scripts/test-check\.mjs|scripts/security-contract-verify\.mjs|scripts/ci-map-resolve\.mjs|scripts/ci-install-check\.mjs|scripts/map-merge\.mjs|project/\.claude/kit-temp\.cjs|project/\.claude/guard-outward-check\.cjs|project/\.claude/guard-delete-check\.cjs' || true)"
           # #214 Part 1: git hooks and kit/Claude hook scripts enforce guardrails, so a PR cannot edit them unlabeled.
           hooks="$(printf '%s\n' "$files" | grep -E '^(\.githooks/|user/kit-hooks/[^/]+\.cjs$|project/\.claude/[^/]+\.cjs$|user/kit-tools/agent-markers\.json$)' || true)"
           # #232-D (R7 -- Trust Rails): immutable CRITICAL fast-seal + git tree 120000 symlink check + trusted main state-gate.mjs --ci-classify (0 PR code execution).
@@ -223,7 +223,7 @@ jobs:
             if [ "$has_label" = "true" ] && [ "$head_repo" = "$REPO" ] && [[ "${head_ref:-}" =~ ^[A-Za-z0-9._/@+-]+$ ]]; then
               sole_pr="$(gh api "repos/$REPO/pulls?head=${REPO%%/*}:$head_ref&state=all&per_page=10" --jq '(length == 1) and (.[0].number == ('"$PR"' | tonumber))' || true)"
               prev_ok="$(gh api "repos/$REPO/actions/workflows/workflow-guard.yml/runs?head_sha=$BEFORE&event=pull_request_target&status=completed&per_page=20" --jq '[.workflow_runs[] | select(.head_sha == "'"$BEFORE"'" and .head_branch == "'"$head_ref"'" and (.head_repository.full_name // "") == "'"$REPO"'")] | sort_by([.created_at // "", .id // 0]) | last | (.conclusion == "success")' || true)"
-              actor="$(gh api --paginate "repos/$REPO/issues/$PR/events?per_page=100" --jq '[.[] | select((.event == "labeled" or .event == "unlabeled") and .label.name == "owner-approved")] | last | if .event == "labeled" then (.actor.login // "") else "" end' 2>/dev/null || true)"
+              actor="$(gh api --paginate "repos/$REPO/issues/$PR/events?per_page=100" 2>/dev/null | jq -s -r '(add // []) | [.[] | select((.event == "labeled" or .event == "unlabeled") and .label.name == "owner-approved")] | last | if .event == "labeled" then (.actor.login // "") else "" end' 2>/dev/null || true)"
               approver_list=" $(printf '%s' "${APPROVERS:-}" | tr ',\r\n\t' '    ') "
               actor_ok=false
               if [ -n "$actor" ] && { [ "$actor" = "$OWNER" ] || [[ "$approver_list" == *" $actor "* ]]; }; then actor_ok=true; fi
@@ -236,11 +236,51 @@ jobs:
                   if [ -n "$disallowed_records" ]; then
                     d_hit="$(printf '%s\n' "$disallowed_records" | grep -E '^(\.github/workflows/|user/kit-hooks/holds\.json$)' || true)"
                     d_app="$(printf '%s\n' "$disallowed_records" | grep -E '(^|/)\.claude/(approvals\.ya?ml$|classifiers/)' || true)"
-                    d_run="$(printf '%s\n' "$disallowed_records" | grep -xE 'scripts/test-run\.mjs|scripts/test-check\.mjs|scripts/security-contract-verify\.mjs|scripts/ci-map-resolve\.mjs|scripts/ci-install-check\.mjs|project/\.claude/kit-temp\.cjs|project/\.claude/guard-outward-check\.cjs|project/\.claude/guard-delete-check\.cjs' || true)"
+                    d_run="$(printf '%s\n' "$disallowed_records" | grep -xE 'scripts/test-run\.mjs|scripts/test-check\.mjs|scripts/security-contract-verify\.mjs|scripts/ci-map-resolve\.mjs|scripts/ci-install-check\.mjs|scripts/map-merge\.mjs|project/\.claude/kit-temp\.cjs|project/\.claude/guard-outward-check\.cjs|project/\.claude/guard-delete-check\.cjs' || true)"
                     d_hk="$(printf '%s\n' "$disallowed_records" | grep -E '^(\.githooks/|user/kit-hooks/[^/]+\.cjs$|project/\.claude/[^/]+\.cjs$|user/kit-tools/agent-markers\.json$)' || true)"
                     d_crit="$(printf '%s\n' "$disallowed_records" | LC_ALL=C grep -iE '(^|/)\.(githooks|github|claude|kit|gitignore|gitattributes)(/|$)|[. ]/|//|[\\:]|(^|/)(AGENTS\.md|CLAUDE[^/]*\.md|approve\.mjs|memory-base\.jsonl|kit\.config\.json|package(-lock)?\.json|vendor-index\.json|scrub\.local\.json|VERSION|rule-enforcers\.json|untagged-allowlist\.json|model-floors\.json|holds\.json|settings(\.local)?\.json|agent-markers\.json)$|^(rules|standards|project/standards|user/kit-hooks|user/kit-tools/audits)/|^docs/(builds|ledger|migrations|plans)/|^project/_(Start Here|Session Log|State|Working Memory|List|Master Roadmap|Active Plan|Loop Learnings|Decisions)' || true)"
                     if [ -n "$(printf '%s\n%s\n%s\n%s\n%s\n' "$d_hit" "$d_app" "$d_run" "$d_hk" "$d_crit" | sed '/^$/d')" ]; then
                       delta_protected=true
+                    fi
+                  fi
+                  # F2(a): fetch HEAD tree once and refuse carry-over if any delta path has mode 120000 (symlink).
+                  if [ -n "$delta" ] && [ "$delta_protected" = "false" ]; then
+                    d_tree_out="$(gh api "repos/$REPO/git/trees/$HEAD?recursive=1" --jq 'if .truncated == true or (.tree | type) != "array" then "BAD" else ("OK", (.tree[] | select(.mode == "120000") | if (.path | (test("[\u0001-\u001f\u007f]") or contains("\u0000"))) then "BAD" else ("S " + .path) end)) end' 2>/dev/null | tr -d '\r' || echo "BAD")"
+                    d_first_tree="${d_tree_out%%$'\n'*}"
+                    if [ "$d_first_tree" != "OK" ] || grep -qx 'BAD' <<< "$d_tree_out"; then
+                      delta_protected=true
+                    else
+                      d_sym_paths="$(printf '%s\n' "$d_tree_out" | sed -n 's/^S //p')"
+                      if [ -n "$d_sym_paths" ]; then
+                        while IFS= read -r df; do
+                          [ -n "$df" ] || continue
+                          while IFS= read -r sp; do
+                            [ -n "$sp" ] || continue
+                            if [ "$df" = "$sp" ] || [[ "$df" == "$sp/"* ]]; then
+                              delta_protected=true
+                              break 2
+                            fi
+                          done <<< "$d_sym_paths"
+                        done <<< "$delta"
+                      fi
+                    fi
+                  fi
+                  # F2(b): run base state-gate.mjs --ci-classify over non-allowlisted delta files and refuse on any tier-0 output.
+                  if [ -n "$disallowed_records" ] && [ "$delta_protected" = "false" ]; then
+                    if [ "$base_ok" -ne 1 ]; then
+                      delta_protected=true
+                    else
+                      printf '%s\n' "$disallowed_records" > "$sg_tmp/delta-changed.txt"
+                      mkdir -p "$sg_tmp/delta-bundle"
+                      d_bundle_arg="$sg_tmp/delta-bundle"
+                      command -v cygpath >/dev/null 2>&1 && d_bundle_arg="$(cygpath -m "$d_bundle_arg")"
+                      if ! fetch_bundle "$HEAD" "$sg_tmp/delta-changed.txt" "$sg_tmp/delta-bundle"; then
+                        delta_protected=true
+                      elif ! d_tier0="$(cd "$sg_main_arg" && node user/kit-tools/state-gate.mjs --ci-classify . "$d_bundle_arg" 2>/dev/null)"; then
+                        delta_protected=true
+                      elif [ -n "$d_tier0" ]; then
+                        delta_protected=true
+                      fi
                     fi
                   fi
                   # Condition 3: securityDiffHash(BASE..BEFORE) === securityDiffHash(BASE..HEAD) via origin/main state-gate.mjs --ci-security-hash.

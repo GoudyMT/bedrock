@@ -69,9 +69,16 @@ jobs:
           if [ ! -f "$P" ]; then
             echo "the base has no project/.claude/$A: this PR's copy runs"
             P="project/.claude/$A"
-          elif ! git diff --quiet "$PR_BASE" HEAD -- "project/.claude/$A"; then
-            echo "using PR HEAD copy of project/.claude/$A"
-            P="project/.claude/$A"
+          else
+            rc=0
+            git diff --quiet "$PR_BASE" HEAD -- "project/.claude/$A" || rc=$?
+            if [ "$rc" -eq 1 ]; then
+              echo "using PR HEAD copy of project/.claude/$A"
+              P="project/.claude/$A"
+            elif [ "$rc" -gt 1 ]; then
+              echo "git diff failed (exit $rc) checking project/.claude/$A" >&2
+              exit 1
+            fi
           fi
           if node "$P" "$RUNNER_TEMP/pr-body.md" "$PR_TITLE" "$PR_NUMBER"; then :; else exit 1
           fi

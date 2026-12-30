@@ -422,7 +422,7 @@ jobs:
           G="$RUNNER_TEMP/base"; [ -f "$G/scripts/test-integrity.mjs" ] || { echo "the base has no test-integrity script: this PR's copy runs"; G=.; }
           node "$G/scripts/test-integrity.mjs" "$BASE_SHA" --retests "$RUNNER_TEMP/retests.json"
           if [ -s "$RUNNER_TEMP/retests.json" ]; then
-            node -e 'const fs=require("fs"); const rows=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (Array.isArray(rows) && rows.length && process.env.GITHUB_STEP_SUMMARY) { const bt=String.fromCharCode(96); const re=new RegExp("[\\x60<>&\\r\\n]","g"); const lines=["### Retest commits (K367 visibility)", ...rows.map((r)=>"- " + bt + "retest: " + String(r.sha||"").slice(0,7) + bt + " " + String(r.subject||"").replace(re,""))]; fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n"); }' "$RUNNER_TEMP/retests.json"
+            node -e 'const fs=require("fs"); const rows=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (Array.isArray(rows) && rows.length && process.env.GITHUB_STEP_SUMMARY) { const bt=String.fromCharCode(96); const re=new RegExp("[\\x60<>&\\r\\n]","g"); const lines=["### Retest commits (K367 visibility)", ...rows.map((r)=>"- " + bt + String(r.kind||"retest").replace(re,"") + ": " + String(r.sha||"").slice(0,7) + bt + " " + String(r.subject||"").replace(re,""))]; fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n"); }' "$RUNNER_TEMP/retests.json"
           fi
 
   # #214 D3 / #220 Track C: the Vendor-Parity Gate. Every agent tool the kit supports (Claude, Antigravity, Codex, Cursor, Grok) must read the
@@ -509,7 +509,15 @@ jobs:
           if [ "$EVENT" = "pull_request" ] && [ -f "$RUNNER_TEMP/overlay-map.json" ]; then
             extra+=(--overlay-base "$RUNNER_TEMP/overlay-map.json")
           fi
-          node scripts/map-merge.mjs "${parts[@]}" "${extra[@]}"
+          M="scripts/map-merge.mjs"
+          if [ "$EVENT" = "pull_request" ]; then
+            M="$RUNNER_TEMP/base/scripts/map-merge.mjs"
+            if ! [ -f "$M" ] || ! grep -q -- '--overlay-base' "$M"; then
+              echo "the base map-merge.mjs lacks --overlay-base: this PR's copy runs"
+              M="scripts/map-merge.mjs"
+            fi
+          fi
+          node "$M" "${parts[@]}" "${extra[@]}"
 
       - name: Keep the coverage map
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -669,6 +677,7 @@ jobs:
     outputs:
       slow: ${{ steps.find.outputs.slow }}
       install: ${{ steps.install.outputs.install }}
+      lane: ${{ steps.lane.outputs.lane }}
       unit: ${{ steps.size.outputs.unit }}
       unit_n: ${{ steps.size.outputs.unit_n }}
       check: ${{ steps.size.outputs.check }}
@@ -704,6 +713,32 @@ jobs:
           git show "$BASE_SHA:scripts/pr-scope.mjs" > "$RUNNER_TEMP/pr-scope.mjs" 2>/dev/null || true
           lane="$(node "$RUNNER_TEMP/pr-scope.mjs" --install "$BASE_SHA" 2>/dev/null | grep -E '^install=(true|false)$' || true)"
           echo "${lane:-install=true}" >> "$GITHUB_OUTPUT"
+
+      # U4 / F5: informational 3-lane risk classification (small | medium | large) from base pr-scope.mjs --lane (zero gate weakening).
+      - name: Classify PR lane (informational)
+        id: lane
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then echo "lane=large" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ ! -f "$RUNNER_TEMP/pr-scope.mjs" ]; then
+            git show "$BASE_SHA:scripts/pr-scope.mjs" > "$RUNNER_TEMP/pr-scope.mjs" 2>/dev/null || true
+          fi
+          out=""
+          if [ -f "$RUNNER_TEMP/pr-scope.mjs" ] && grep -q -- '--lane' "$RUNNER_TEMP/pr-scope.mjs"; then
+            out="$(node "$RUNNER_TEMP/pr-scope.mjs" --lane "$BASE_SHA" 2>/dev/null || true)"
+          fi
+          lane="$(printf '%s\n' "$out" | grep -E '^lane=(small|medium|large)$' | head -n 1 || true)"
+          why="$(printf '%s\n' "$out" | sed -n 's/^why=//p' | head -n 1 || true)"
+          lane_val="${lane#lane=}"
+          [ -n "$lane_val" ] || lane_val="large"
+          echo "lane=$lane_val" >> "$GITHUB_OUTPUT"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '### PR Lane (informational)\n- lane: `%s`%s\n' "$lane_val" "${why:+ ($why)}" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Coverage map for the sizing
         id: map

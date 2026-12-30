@@ -271,18 +271,25 @@ function verifySafeSpawn(rel, content) {
 function verifyShellHook(rel, content) {
 	const violations = [];
 	const lines = String(content || '').replace(/\r\n?/g, '\n').split('\n');
-	// Inspect leading non-comment executable lines (before any conditional/if block) for unconditional exit 0.
-	let checked = 0;
-	for (const raw of lines) {
+	// Full-file scan for unconditional early exit 0 (before any conditional, or at top-level before the final executable line).
+	let lastExecIdx = -1;
+	for (let i = lines.length - 1; i >= 0; i--) {
+		const t = lines[i].trim();
+		if (t && !t.startsWith('#')) { lastExecIdx = i; break; }
+	}
+	let sawControl = false;
+	for (let i = 0; i < lines.length; i++) {
+		const raw = lines[i];
 		const t = raw.trim();
 		if (!t || t.startsWith('#')) continue;
-		if (/^(if\b|case\b|for\b|while\b|\[\[|\[)/.test(t)) break;
-		if (/^exit\s+0(\s*;|\s*$)/.test(t)) {
-			violations.push(`${rel}: unconditional early "exit 0" before guard evaluation`);
-			break;
+		const isTopLevel = !/^\s/.test(raw);
+		if (/^exit\s+0(?:\s*;|\s*$)/.test(t)) {
+			if (!sawControl || (isTopLevel && (i < lastExecIdx || i === 0))) {
+				violations.push(`${rel}: unconditional early "exit 0" before guard evaluation`);
+				break;
+			}
 		}
-		checked++;
-		if (checked >= 15) break;
+		if (/^(if\b|case\b|for\b|while\b|\[\[|\[)/.test(t)) sawControl = true;
 	}
 	return violations;
 }
@@ -290,20 +297,33 @@ function verifyShellHook(rel, content) {
 function verifyJsGuard(rel, content) {
 	const violations = [];
 	const stripped = stripJsComments(String(content || ''));
+	// Full-file scan for top-level (brace depth 0) unconditional process.exit(0).
 	const lines = stripped.replace(/\r\n?/g, '\n').split('\n');
-	let checked = 0;
+	let depth = 0;
+	let inQuote = null;
 	for (const raw of lines) {
+		const depthAtStart = depth;
 		const t = raw.trim();
-		if (!t || /^['"]use strict['"];?$/.test(t) || /^(import|const|let|var)\b/.test(t)) continue;
-		if (/^(if|for|while|switch|try|function|class|export)\b/.test(t)) break;
-		if (/^process\.exit\s*\(\s*0\s*\)/.test(t)) {
+		if (depthAtStart === 0 && !inQuote && /(?:^|;)\s*process\.exit\s*\(\s*0\s*\)/.test(t) && !/^(?:if|else|switch|case|for|while)\b/.test(t) && !/(?:&&|\|\||\?|:)\s*process\.exit\s*\(\s*0\s*\)/.test(t)) {
 			violations.push(`${rel}: unconditional early process.exit(0) before guard evaluation`);
 			break;
 		}
-		checked++;
-		if (checked >= 10) break;
+		for (let i = 0; i < raw.length; i++) {
+			const c = raw[i];
+			if (inQuote) {
+				if (c === '\\') { i++; continue; }
+				if (c === inQuote) inQuote = null;
+				continue;
+			}
+			if (c === '\'' || c === '"' || c === '`') { inQuote = c; continue; }
+			if (c === '{') depth++;
+			else if (c === '}' && depth > 0) depth--;
+		}
 	}
-	if (/function\s+\w+\s*\([^)]*\)\s*\{\s*return\s*\{\s*ok\s*:\s*true\s*\}\s*;?\s*\}/.test(stripped)) {
+	if (
+		/function(?:\s+\w+)?\s*\([^)]*\)\s*\{\s*return\s*\{\s*ok\s*:\s*true\s*\}\s*;?\s*\}/.test(stripped)
+		|| /(?:\([^)]*\)|\b[A-Za-z_$][\w$]*)\s*=>\s*(?:\(\s*\{\s*ok\s*:\s*true\s*\}\s*\)|\{\s*return\s*\{\s*ok\s*:\s*true\s*\}\s*;?\s*\})/.test(stripped)
+	) {
 		violations.push(`${rel}: stubbed unconditional return { ok: true } in guard`);
 	}
 	return violations;
@@ -312,7 +332,10 @@ function verifyJsGuard(rel, content) {
 function verifyTestCheck(rel, content) {
 	const violations = [];
 	const stripped = stripJsComments(String(content || ''));
-	if (/findings\.filter\s*\([\s\S]{0,120}!\s*\/[^/]*time budget ran out/.test(stripped)) {
+	if (
+		/\.filter\s*\([\s\S]{0,160}!\s*\/[^/\n]*time budget ran out/i.test(stripped)
+		|| /\.filter\s*\([\s\S]{0,160}(?:!\s*[A-Za-z0-9_$.()]*\.(?:endsWith|includes)\s*\(\s*['"`][^'"`\n]*time budget ran out[^'"`\n]*['"`]\s*\)|\.(?:endsWith|includes)\s*\(\s*['"`][^'"`\n]*time budget ran out[^'"`\n]*['"`]\s*\)\s*===?\s*false)/i.test(stripped)
+	) {
 		violations.push(`${rel}: forbidden K24 silent timeout filter reintroduced`);
 	}
 	if (!/\bdeadlineHit\b/.test(stripped)) {
