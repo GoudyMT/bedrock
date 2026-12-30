@@ -135,7 +135,7 @@
   ],
   "verification": [
     "U1..U6 verified (bd314cd6, 0311ed35 Owner-TTY parity, 9183015d): 42/42 U1..U6 tests, 37/37 test-check, 26/26 test-integrity, 15/15 hotfix/a1, 10/10 state-gate, 8/8 vendor-parity, test-integrity 0, strict test-check 0, scrub clean.",
-    "retest: 9347961, retest: a5055b0, retest: 657e2dc (v2.6.5 test alignment and ci-workflows restore)"
+    "retest: 9347961, retest: a5055b0, retest: 657e2dc, retest: f6d05d6 (v2.6.5 test alignment)"
   ],
   "items": [
     {
