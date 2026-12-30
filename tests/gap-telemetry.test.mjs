@@ -55,7 +55,7 @@ function linkDir(target, at) {
 	fs.symlinkSync(target, at, process.platform === 'win32' ? 'junction' : 'dir');
 }
 
-// why: catches mutable stream descriptors, wrong read-only method metadata, or non-null rollbackLatchPath.
+// why: guards rule:security-standards GAP_TELEMETRY_STREAM_DESCRIPTOR and module constants stay frozen, read-only GET, and null rollbackLatchPath
 test('GAP_TELEMETRY_STREAM_DESCRIPTOR and module constants are frozen, read-only GET, and rollbackLatchPath null', () => {
 	assert.equal(GAP_TELEMETRY_SCHEMA_VERSION, 1);
 	assert.equal(MAX_GAP_LOG_BYTES, 512 * 1024);
