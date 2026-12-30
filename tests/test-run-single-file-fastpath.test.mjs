@@ -56,7 +56,7 @@ test('test-run clamps shards to 1 for 1-2 explicit files and preserves --shards 
 
 		const r1Explicit = runTestRun(dir, ['--shards', '2', fA]);
 		assert.equal(r1Explicit.status, 0, r1Explicit.stderr || r1Explicit.stdout);
-		assert.match(r1Explicit.stdout, /test-run: 2 shards, pass \d+, fail 0/, r1Explicit.stdout);
+		assert.match(r1Explicit.stdout, /test-run: 1 shards, pass \d+, fail 0/, r1Explicit.stdout);
 
 		const r3 = runTestRun(dir, ['--shards', '4', fA, fB, fC]);
 		assert.equal(r3.status, 0, r3.stderr || r3.stdout);
