@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="Bedrock v2.6.6 One-Pass Live Board Data and Honest Gaps">
+  <rect width="960" height="540" fill="#f5f3ee"/>
+  <rect x="24" y="20" width="912" height="500" rx="16" fill="#ffffff" stroke="#d4ccc0" stroke-width="1.5"/>
+
+  <!-- TOP BANNER -->
+  <rect x="24" y="20" width="912" height="82" rx="16" fill="#18364d"/>
+  <rect x="24" y="76" width="912" height="26" fill="#18364d"/>
+  <text x="52" y="56" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">One-Pass Live Board Data and Honest Gaps</text>
+  <text x="52" y="80" fill="#c9d9e8" font-family="Segoe UI, Arial, sans-serif" font-size="13">Bedrock v2.6.6 reads every local status file once, shares the same numbers across all views, and flags missing data plainly.</text>
+
+  <!-- LEFT COLUMN: SHARED LOCAL FILES -->
+  <rect x="48" y="124" width="248" height="248" rx="12" fill="#f8fafc" stroke="#c7d5e4" stroke-width="1.2"/>
+  <rect x="48" y="124" width="248" height="36" rx="12" fill="#e6eff8"/>
+  <text x="172" y="147" text-anchor="middle" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Local Project Records</text>
+  <text x="66" y="184" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">7 Live Activity Logs</text>
+  <text x="66" y="201" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Events, leases, lanes, budget,</text>
+  <text x="66" y="216" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">approvals, merge gate, fix rounds</text>
+  <line x1="66" y1="234" x2="278" y2="234" stroke="#dce4ee" stroke-width="1"/>
+  <text x="66" y="256" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Project History Ledgers</text>
+  <text x="66" y="273" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Findings, owner asks, run streaks,</text>
+  <text x="66" y="288" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">and automatic safety stop logs</text>
+  <line x1="66" y1="306" x2="278" y2="306" stroke="#dce4ee" stroke-width="1"/>
+  <text x="66" y="328" fill="#1b6b50" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="700">Strictly Read-Only Safety</text>
+  <text x="66" y="345" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Zero writes, 512 KB cap, link block</text>
+  <text x="66" y="360" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">and secrets removed before display</text>
+
+  <!-- ARROW 1 -->
+  <line x1="304" y1="248" x2="344" y2="248" stroke="#18364d" stroke-width="2"/>
+  <polygon points="344,242 356,248 344,254" fill="#18364d"/>
+
+  <!-- MIDDLE COLUMN: ONE-PASS SNAPSHOT -->
+  <rect x="362" y="124" width="236" height="248" rx="12" fill="#eef6f2" stroke="#9ecbb9" stroke-width="1.4"/>
+  <rect x="362" y="124" width="236" height="36" rx="12" fill="#d7ece2"/>
+  <text x="480" y="147" text-anchor="middle" fill="#1b6b50" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">One-Pass Snapshot</text>
+  <text x="380" y="186" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Reads Each File Once</text>
+  <text x="380" y="203" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="11">All nine board views share one</text>
+  <text x="380" y="218" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="11">matching snapshot per update.</text>
+  <line x1="380" y1="238" x2="580" y2="238" stroke="#b9dccb" stroke-width="1"/>
+  <text x="380" y="260" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Skips Duplicate Sends</text>
+  <text x="380" y="277" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="11">Only changed panels push updates;</text>
+  <text x="380" y="292" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="11">new viewers get their own copy.</text>
+  <line x1="380" y1="312" x2="580" y2="312" stroke="#b9dccb" stroke-width="1"/>
+  <text x="380" y="334" fill="#8f341b" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="700">Honest Gap Labels</text>
+  <text x="380" y="351" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="11">Missing or cut files show a gap</text>
+  <text x="380" y="366" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="11">instead of guessed zeros.</text>
+
+  <!-- ARROW 2 -->
+  <line x1="606" y1="248" x2="646" y2="248" stroke="#18364d" stroke-width="2"/>
+  <polygon points="646,242 658,248 646,254" fill="#18364d"/>
+
+  <!-- RIGHT COLUMN: NINE BOARD VIEWS -->
+  <rect x="664" y="124" width="248" height="248" rx="12" fill="#f8fafc" stroke="#c7d5e4" stroke-width="1.2"/>
+  <rect x="664" y="124" width="248" height="36" rx="12" fill="#e6eff8"/>
+  <text x="788" y="147" text-anchor="middle" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Nine Live Board Views</text>
+  <text x="682" y="182" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">7 Core Status Streams</text>
+  <text x="682" y="199" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Agents, Build, Review Sweep,</text>
+  <text x="682" y="214" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Checks, Release, Drift, Scorecard</text>
+  <line x1="682" y1="232" x2="894" y2="232" stroke="#dce4ee" stroke-width="1"/>
+  <text x="682" y="254" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Gap Telemetry View</text>
+  <text x="682" y="271" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Active reviewers, timing estimates,</text>
+  <text x="682" y="286" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">safe charts, and owner sign-off links</text>
+  <line x1="682" y1="304" x2="894" y2="304" stroke="#dce4ee" stroke-width="1"/>
+  <text x="682" y="326" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Repeat Issue Detail View</text>
+  <text x="682" y="343" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Groups recurring bugs and asks</text>
+  <text x="682" y="358" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="11">across releases and worktrees</text>
+
+  <!-- BOTTOM SUMMARY BAR -->
+  <rect x="48" y="392" width="864" height="106" rx="12" fill="#f8f6f1" stroke="#d4ccc0" stroke-width="1.2"/>
+  <text x="72" y="420" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Measured Guarantees in Bedrock v2.6.6</text>
+
+  <rect x="72" y="434" width="192" height="46" rx="8" fill="#ffffff" stroke="#c7d5e4" stroke-width="1"/>
+  <text x="168" y="454" text-anchor="middle" fill="#1b6b50" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">1 Read Per File</text>
+  <text x="168" y="471" text-anchor="middle" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Matching counts across views</text>
+
+  <rect x="280" y="434" width="192" height="46" rx="8" fill="#ffffff" stroke="#c7d5e4" stroke-width="1"/>
+  <text x="376" y="454" text-anchor="middle" fill="#1b6b50" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">0 Disk Writes</text>
+  <text x="376" y="471" text-anchor="middle" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Zero network or remote lookups</text>
+
+  <rect x="488" y="434" width="192" height="46" rx="8" fill="#ffffff" stroke="#c7d5e4" stroke-width="1"/>
+  <text x="584" y="454" text-anchor="middle" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">9 Live Views</text>
+  <text x="584" y="471" text-anchor="middle" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Filtered updates per open tab</text>
+
+  <rect x="696" y="434" width="192" height="46" rx="8" fill="#ffffff" stroke="#c7d5e4" stroke-width="1"/>
+  <text x="792" y="454" text-anchor="middle" fill="#18364d" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">126 Tests</text>
+  <text x="792" y="471" text-anchor="middle" fill="#44505c" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Zero new outside packages</text>
+</svg>
