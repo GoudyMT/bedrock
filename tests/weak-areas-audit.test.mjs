@@ -806,8 +806,32 @@ test('R4.F1: resolves git worktree .git file and commondir to pass guard-log to 
 		assert.equal(res.report.sources.latency.guardLogScanned, 1);
 		assert.ok(res.report.items.some((x) => x.id === 'LAT-wt-slow.cjs'));
 
-		// Worktree with missing guard log must not crash with ENOTDIR; reports honest latency gap.
+		// Worktree with missing guard log must still pass --guard-log commonDir/kit-guard-latency.log
+		// so Linux never hits ENOTDIR on wtRoot/.git/kit-guard-latency.log, and must report honest latency gap.
 		fs.rmSync(path.join(mainGit, 'kit-guard-latency.log'), { force: true });
+		const argCapture = path.join(base, 'lat-args.json');
+		const argProbeScript = path.join(base, 'lat-arg-probe.mjs');
+		writeStubScript(
+			argProbeScript,
+			`import fs from 'node:fs';\n` +
+				`fs.writeFileSync(${JSON.stringify(argCapture)}, JSON.stringify(process.argv.slice(2)), 'utf8');\n` +
+				`process.stdout.write(JSON.stringify({ ok: true, findings: [], sources: { guardLog: { scanned: 0, rows: 0, skippedLines: 0 }, transcripts: { scanned: 0, calls: 0, skippedLines: 0 } }, skippedFiles: [] }) + '\\n');\n`,
+		);
+		const resProbe = runWeakAreasAudit({
+			root: wtRoot,
+			slopScript: fx.slopScript,
+			coherenceScript: fx.coherenceScript,
+			latencyScript: argProbeScript,
+		});
+		assert.equal(resProbe.exitCode, 0, JSON.stringify(resProbe.report.sourceFaults));
+		const capturedArgs = JSON.parse(fs.readFileSync(argCapture, 'utf8'));
+		const glIdx = capturedArgs.indexOf('--guard-log');
+		assert.ok(glIdx >= 0, `expected --guard-log even when missing, got: ${JSON.stringify(capturedArgs)}`);
+		assert.equal(
+			path.resolve(capturedArgs[glIdx + 1]),
+			path.resolve(path.join(mainGit, 'kit-guard-latency.log')),
+		);
+
 		const resMissing = runWeakAreasAudit({
 			root: wtRoot,
 			slopScript: fx.slopScript,
@@ -818,6 +842,32 @@ test('R4.F1: resolves git worktree .git file and commondir to pass guard-log to 
 		assert.equal(resMissing.report.sources.latency.present, false);
 		assert.equal(resMissing.report.sources.latency.gap, true);
 		assert.equal(resMissing.report.sources.latency.guardLogScanned, 0);
+
+		// Worktree with unresolvable .git file must not pass --repo wtRoot without --guard-log (prevents Linux ENOTDIR).
+		const brokenWt = path.join(base, 'wt-broken');
+		const fxBroken = makeFixture(brokenWt);
+		writeFile(path.join(brokenWt, '.git'), 'gitdir: ./nonexistent-gitdir\n');
+		const resBrokenProbe = runWeakAreasAudit({
+			root: brokenWt,
+			slopScript: fxBroken.slopScript,
+			coherenceScript: fxBroken.coherenceScript,
+			latencyScript: argProbeScript,
+		});
+		assert.equal(resBrokenProbe.exitCode, 0, JSON.stringify(resBrokenProbe.report.sourceFaults));
+		const brokenArgs = JSON.parse(fs.readFileSync(argCapture, 'utf8'));
+		assert.equal(
+			brokenArgs.includes('--repo'),
+			false,
+			`must omit --repo when .git is an unresolvable file, got: ${JSON.stringify(brokenArgs)}`,
+		);
+		const resBrokenReal = runWeakAreasAudit({
+			root: brokenWt,
+			slopScript: fxBroken.slopScript,
+			coherenceScript: fxBroken.coherenceScript,
+			latencyScript: realLatencyScript,
+		});
+		assert.equal(resBrokenReal.exitCode, 0, JSON.stringify(resBrokenReal.report.sourceFaults));
+		assert.equal(resBrokenReal.report.sources.latency.gap, true);
 	} finally {
 		fs.rmSync(base, { recursive: true, force: true });
 	}
@@ -1043,6 +1093,8 @@ test('R18.F1: scrubs POSIX paths, C:/Users paths, AKIA and sk- tokens from parse
 		const rawJson = JSON.stringify(res.report);
 		const data = JSON.parse(rawJson);
 		assert.equal(data.hookFault, true);
+		assert.equal(data.sources.latency.gap, true);
+		assert.equal(data.sources.fleet.gap, true);
 		assert.ok(!JSON.stringify(data).includes('Alice'));
 		assert.ok(!JSON.stringify(data).includes('alice'));
 		assert.ok(!JSON.stringify(data).includes('secret-repo'));
@@ -1076,7 +1128,9 @@ test('R18.F3: main() captures clean exit 0 output and ignores bypass env vars on
 			stderr: (s) => errClean.push(s),
 		});
 		assert.equal(codeClean, 0, errClean.join(''));
-		const dataClean = JSON.parse(outClean.join(''));
+		const cleanStdout = outClean.join('');
+		assert.ok(cleanStdout.trim().length > 0, 'main() must write JSON output to injected stdout');
+		const dataClean = JSON.parse(cleanStdout);
 		assert.equal(dataClean.ok, true);
 		assert.equal(dataClean.hookFault, false);
 
@@ -1090,7 +1144,9 @@ test('R18.F3: main() captures clean exit 0 output and ignores bypass env vars on
 			stderr: (s) => errFault.push(s),
 		});
 		assert.equal(codeFault, 1);
-		const dataFault = JSON.parse(outFault.join(''));
+		const faultStdout = outFault.join('');
+		assert.ok(faultStdout.trim().length > 0, 'main() must write fault JSON output to injected stdout');
+		const dataFault = JSON.parse(faultStdout);
 		assert.equal(dataFault.ok, false);
 		assert.equal(dataFault.hookFault, true);
 	} finally {
@@ -1161,6 +1217,8 @@ test('R18.F4: formatBrief truncates 2KB non-ASCII to <=480B ASCII ending in ...,
 		sortedReport.items.map((x) => x.id),
 		['FLEET-TOP-ITEM', 'FLEET-A-TIE', 'FLEET-Z-TIE'],
 	);
+	assert.equal(sortedReport.sources.latency.gap, true);
+	assert.equal(sortedReport.sources.fleet.gap, false);
 });
 
 // why: catches isExactRejectedMatch failing on ref/slug/rawId alone, mixed case, or reverse substring matches (R18.F5).
@@ -1174,6 +1232,28 @@ test('R18.F5: isExactRejectedMatch matches ref/slug/rawId alone, mixed-case K35 
 		isExactRejectedMatch({ id: 'S1', rawId: 'S1', ref: 'S1', slug: 's1' }, new Set(['s1_regression_flake'])),
 		false,
 	);
+	const filteredReport = buildWeakAreasReport({
+		slop: { groups: [] },
+		coherence: { faults: [], warnings: [], exitCode: 0 },
+		latency: { findings: [] },
+		fleet: {
+			present: true,
+			rows: [
+				{ id: 'K35', stage: 'detection', occurrences: 2 },
+				{ id: 's1_regression_flake', stage: 'detection', occurrences: 1 },
+			],
+			skippedLines: 0,
+		},
+		rejectedIds: rejected,
+		limit: 5,
+	});
+	assert.equal(filteredReport.rejectedFiltered, 1);
+	assert.deepEqual(
+		filteredReport.items.map((x) => x.id),
+		['FLEET-s1_regression_flake'],
+	);
+	assert.equal(filteredReport.sources.fleet.gap, false);
+	assert.equal(filteredReport.sources.latency.gap, true);
 });
 
 // why: catches --ci-audit accepting malformed JSON/array docs or mis-scoring flakes and redRuns fallback (R18.F7).
@@ -1218,6 +1298,8 @@ test('R18.F7: --ci-audit faults on malformed JSON and array doc, handles redRuns
 			rFlakes.report.items.map((x) => ({ id: x.id, source: x.source, score: x.score })),
 			[{ id: 'CI-test_flake', source: 'ci-audit', score: 80 }],
 		);
+		assert.equal(rFlakes.report.sources.latency.gap, true);
+		assert.equal(rFlakes.report.sources.fleet.gap, true);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
