@@ -39,30 +39,14 @@ const SLEEP_ARR = typeof SharedArrayBuffer === 'function'
   ? new Int32Array(new SharedArrayBuffer(4))
   : null;
 
-function isSafeWindowsAbsoluteRoot(rawPath) {
-  if (typeof rawPath !== 'string') return false;
-  const trimmed = rawPath.trim();
-  if (!trimmed) return false;
-  // Require an absolute drive-rooted Windows path (rejects relative paths, drive-relative \foo, and .. traversal).
-  if (!path.win32.isAbsolute(trimmed)) return false;
-  if (process.platform === 'win32' && !path.isAbsolute(trimmed)) return false;
-  if (!/^[A-Za-z]:[\\/]/.test(trimmed)) return false;
-  const segments = trimmed.split(/[\\/]+/);
-  if (segments.includes('..')) return false;
-  return true;
-}
-
-// Safe nvidia-smi resolution (verifies path.isAbsolute(SystemRoot) to prevent cwd/relative hijack on Windows).
+// Safe nvidia-smi resolution: uses fixed Windows system candidates and fixed absolute paths on Unix/WSL2.
 export function resolveNvidiaSmiPath({
   platform = process.platform,
-  env = process.env,
   existsSync = fs.existsSync,
 } = {}) {
   if (platform === 'win32') {
-    const rawSysRoot = env && typeof env.SystemRoot === 'string' ? env.SystemRoot.trim() : '';
-    const sysRoot = isSafeWindowsAbsoluteRoot(rawSysRoot) ? rawSysRoot : 'C:\\Windows';
     const candidates = [
-      path.win32.join(sysRoot, 'System32', 'nvidia-smi.exe'),
+      'C:\\Windows\\System32\\nvidia-smi.exe',
       'C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe',
     ];
     for (const p of candidates) {
@@ -76,7 +60,12 @@ export function resolveNvidiaSmiPath({
     }
     return null;
   }
-  const unixCandidates = ['/usr/bin/nvidia-smi', '/usr/local/bin/nvidia-smi', '/opt/nvidia/bin/nvidia-smi'];
+  const unixCandidates = [
+    '/usr/bin/nvidia-smi',
+    '/usr/local/bin/nvidia-smi',
+    '/opt/nvidia/bin/nvidia-smi',
+    '/usr/lib/wsl/lib/nvidia-smi',
+  ];
   for (const p of unixCandidates) {
     if (!path.posix.isAbsolute(p)) continue;
     try {
@@ -95,6 +84,9 @@ export function parseEnvMaxRoSlots(env = process.env) {
     return { cap: MAX_SLOTS, active: false, valid: true, raw: null };
   }
   const str = String(raw).trim();
+  if (!/^-?\d+$/.test(str)) {
+    return { cap: SAFE_FALLBACK_SLOTS, active: true, valid: false, raw: str };
+  }
   const n = Number(str);
   if (!Number.isFinite(n) || !Number.isInteger(n)) {
     return { cap: SAFE_FALLBACK_SLOTS, active: true, valid: false, raw: str };
@@ -138,10 +130,13 @@ export function snapshotCpuTimes(cpusOverride = null) {
   return { ok: total > 0, idle, total, cores: cpus.length, model: cpus[0]?.model || 'unknown' };
 }
 
-// Pure delta computation: empty cpus or totalDelta <= 0 -> ok: false, cpuPct: null (never fake 0%).
+// Pure delta computation: empty cpus, core-count mismatch, or totalDelta <= 0 -> ok: false, cpuPct: null (never fake 0%).
 export function computeCpuDelta(a, b) {
   if (!a || !b || !a.ok || !b.ok || b.cores <= 0) {
     return { ok: false, cpuPct: null, cores: b?.cores || 0, model: b?.model || 'unknown', error: 'no-cpus' };
+  }
+  if (a.cores !== b.cores) {
+    return { ok: false, cpuPct: null, cores: b.cores, model: b.model, error: 'core-count-mismatch' };
   }
   const idleDelta = b.idle - a.idle;
   const totalDelta = b.total - a.total;
@@ -217,9 +212,27 @@ function parseNvidiaSmiOutput(stdout, latencyMs) {
   };
 }
 
+const ALLOWED_GPU_ERR_CODES = new Set(['ENOENT', 'EACCES', 'ETIMEDOUT']);
+
+function classifyGpuExecError(err) {
+  if (!err) return 'exec-error';
+  if (err.killed || err.code === 'ETIMEDOUT') return 'timeout';
+  if (typeof err.code === 'number') return 'exit-nonzero';
+  if (typeof err.code === 'string' && ALLOWED_GPU_ERR_CODES.has(err.code)) return err.code;
+  return 'exec-error';
+}
+
 // SIGKILL + outer Promise.race deadline timer + safe absolute path resolution.
-function probeNvidiaGpuAsync(timeoutMs = 150) {
-  const smiPath = resolveNvidiaSmiPath();
+export function probeGpuAsync(arg = {}) {
+  const {
+    timeoutMs = 150,
+    platform = process.platform,
+    env = process.env,
+    existsSync = fs.existsSync,
+    execFile = cp.execFile,
+  } = typeof arg === 'number' ? { timeoutMs: arg } : (arg || {});
+
+  const smiPath = resolveNvidiaSmiPath({ platform, env, existsSync });
   if (!smiPath) {
     return Promise.resolve(unavailableGpu('not-found', 0));
   }
@@ -229,21 +242,21 @@ function probeNvidiaGpuAsync(timeoutMs = 150) {
 
   const execPromise = new Promise((resolve) => {
     try {
-      child = cp.execFile(
+      child = execFile(
         smiPath,
         ['--query-gpu=name,utilization.gpu,memory.free,memory.total', '--format=csv,noheader,nounits'],
         { encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', windowsHide: true, shell: false },
         (err, stdout) => {
           const latencyMs = Number((performance.now() - t0).toFixed(1));
           if (err) {
-            resolve(unavailableGpu(err.killed ? 'timeout' : String(err.code || 'exec-error'), latencyMs));
+            resolve(unavailableGpu(classifyGpuExecError(err), latencyMs));
             return;
           }
           resolve(parseNvidiaSmiOutput(stdout, latencyMs));
         }
       );
     } catch (err) {
-      resolve(unavailableGpu(String(err.code || 'spawn-throw'), Number((performance.now() - t0).toFixed(1))));
+      resolve(unavailableGpu(classifyGpuExecError(err), Number((performance.now() - t0).toFixed(1))));
     }
   });
 
@@ -256,7 +269,6 @@ function probeNvidiaGpuAsync(timeoutMs = 150) {
       }
       resolve(unavailableGpu('deadline-timeout', Number((performance.now() - t0).toFixed(1))));
     }, timeoutMs + 25);
-    if (typeof timer.unref === 'function') timer.unref();
   });
 
   return Promise.race([execPromise, deadlinePromise]).finally(() => {
@@ -264,12 +276,20 @@ function probeNvidiaGpuAsync(timeoutMs = 150) {
   });
 }
 
-function probeNvidiaGpuSync(timeoutMs = 150) {
-  const smiPath = resolveNvidiaSmiPath();
+export function probeGpuSync(arg = {}) {
+  const {
+    timeoutMs = 150,
+    platform = process.platform,
+    env = process.env,
+    existsSync = fs.existsSync,
+    execFileSync = cp.execFileSync,
+  } = typeof arg === 'number' ? { timeoutMs: arg } : (arg || {});
+
+  const smiPath = resolveNvidiaSmiPath({ platform, env, existsSync });
   if (!smiPath) return unavailableGpu('not-found', 0);
   const t0 = performance.now();
   try {
-    const stdout = cp.execFileSync(
+    const stdout = execFileSync(
       smiPath,
       ['--query-gpu=name,utilization.gpu,memory.free,memory.total', '--format=csv,noheader,nounits'],
       { encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'ignore'] }
@@ -277,7 +297,7 @@ function probeNvidiaGpuSync(timeoutMs = 150) {
     return parseNvidiaSmiOutput(stdout, Number((performance.now() - t0).toFixed(1)));
   } catch (err) {
     const latencyMs = Number((performance.now() - t0).toFixed(1));
-    return unavailableGpu(err.killed || err.code === 'ETIMEDOUT' ? 'timeout' : String(err.code || 'exec-error'), latencyMs);
+    return unavailableGpu(classifyGpuExecError(err), latencyMs);
   }
 }
 
@@ -292,11 +312,21 @@ function readMemoryStats() {
   }
 }
 
-export async function probeHardware({ sampleMs = 50, gpuTimeoutMs = 150, includeGpu = true } = {}) {
+export async function probeHardware({
+  sampleMs = 50,
+  gpuTimeoutMs = 150,
+  includeGpu = true,
+  platform = process.platform,
+  env = process.env,
+  existsSync = fs.existsSync,
+  execFile = cp.execFile,
+} = {}) {
   const t0 = performance.now();
   const [cpuRes, gpuRes] = await Promise.all([
     sampleCpuPctAsync(sampleMs),
-    includeGpu ? probeNvidiaGpuAsync(gpuTimeoutMs) : Promise.resolve(unavailableGpu('skipped', 0)),
+    includeGpu
+      ? probeGpuAsync({ timeoutMs: gpuTimeoutMs, platform, env, existsSync, execFile })
+      : Promise.resolve(unavailableGpu('skipped', 0)),
   ]);
   const { memOk, totalRamGb, freeRamGb } = readMemoryStats();
   const probeMs = Number((performance.now() - t0).toFixed(1));
@@ -315,29 +345,26 @@ export async function probeHardware({ sampleMs = 50, gpuTimeoutMs = 150, include
   };
 }
 
-// Fast synchronous probe (~48ms) for synchronous boot telemetry.
-export function probeHardwareSync({ gpuTimeoutMs = 150, includeGpu = true, cpuSampleMs = 40 } = {}) {
+// Fast synchronous probe using live CPU-time delta consistently across all platforms.
+export function probeHardwareSync({
+  gpuTimeoutMs = 150,
+  includeGpu = true,
+  cpuSampleMs = 40,
+  platform = process.platform,
+  env = process.env,
+  existsSync = fs.existsSync,
+  execFileSync = cp.execFileSync,
+} = {}) {
   const t0 = performance.now();
   const snapA = snapshotCpuTimes();
-  const gpuRes = includeGpu ? probeNvidiaGpuSync(gpuTimeoutMs) : unavailableGpu('skipped', 0);
+  const gpuRes = includeGpu
+    ? probeGpuSync({ timeoutMs: gpuTimeoutMs, platform, env, existsSync, execFileSync })
+    : unavailableGpu('skipped', 0);
 
   let cpuRes;
   if (!snapA.ok) {
     cpuRes = { ok: false, cpuPct: null, cores: 0, model: 'unknown', error: 'no-cpus' };
-  } else if (process.platform !== 'win32') {
-    const load1m = os.loadavg()[0];
-    if (Number.isFinite(load1m) && snapA.cores > 0) {
-      cpuRes = {
-        ok: true,
-        cpuPct: Number(Math.max(0, Math.min(100, (load1m / snapA.cores) * 100)).toFixed(1)),
-        cores: snapA.cores,
-        model: snapA.model,
-      };
-    } else {
-      cpuRes = { ok: false, cpuPct: null, cores: snapA.cores, model: snapA.model, error: 'loadavg-unavailable' };
-    }
   } else {
-    // On Windows, nvidia-smi execFileSync provides ~40-55ms natural I/O wait for a real CPU delta.
     let snapB = snapshotCpuTimes();
     cpuRes = computeCpuDelta(snapA, snapB);
     if (!cpuRes.ok && cpuSampleMs > 0 && SLEEP_ARR) {
@@ -368,6 +395,9 @@ export function probeHardwareSync({ gpuTimeoutMs = 150, includeGpu = true, cpuSa
   };
 }
 
+/**
+ * Compute allowed RO concurrency slots (1..6), or allowedSlots: 0 as the wait sentinel when wait === true.
+ */
 export function computeAllowedSlots({
   cpuPct = null,
   freeRamGb = null,
@@ -380,8 +410,9 @@ export function computeAllowedSlots({
   probeOk = true,
   logicalThreads = 0,
   maxRoSlots = undefined,
+  env = process.env,
 } = {}) {
-  // Invariant 1: Fail-closed on invalid/non-finite/null/array activeLocks and return 0 ("wait") when activeLocks >= 1.
+  // Invariant 1: Fail-closed on invalid/non-finite/null/array activeLocks and return allowedSlots: 0 (wait sentinel) when activeLocks >= 1.
   const lockState = parseActiveLocks(activeLocks);
   if (!lockState.valid) {
     return {
@@ -414,10 +445,25 @@ export function computeAllowedSlots({
     };
   }
 
-  // Invariant 4 (Kill Switch): KIT_MAX_RO_SLOTS (explicit arg overrides process.env for deterministic tests).
-  const envCapInfo = maxRoSlots !== undefined
-    ? parseEnvMaxRoSlots({ KIT_MAX_RO_SLOTS: maxRoSlots })
-    : parseEnvMaxRoSlots(process.env);
+  // Invariant 4 (Kill Switch): KIT_MAX_RO_SLOTS can only lower the cap and can never be bypassed via null, '', or a higher arg.
+  const processEnvCap = parseEnvMaxRoSlots(env);
+  const hasExplicitArg = maxRoSlots != null && String(maxRoSlots).trim() !== '';
+  let envCapInfo;
+  if (hasExplicitArg) {
+    const argCapInfo = parseEnvMaxRoSlots({ KIT_MAX_RO_SLOTS: maxRoSlots });
+    if (processEnvCap.active) {
+      envCapInfo = {
+        cap: Math.min(argCapInfo.cap, processEnvCap.cap),
+        active: true,
+        valid: argCapInfo.valid && processEnvCap.valid,
+        raw: processEnvCap.cap <= argCapInfo.cap ? processEnvCap.raw : argCapInfo.raw,
+      };
+    } else {
+      envCapInfo = argCapInfo;
+    }
+  } else {
+    envCapInfo = processEnvCap;
+  }
   const envCap = envCapInfo.cap;
 
   const coreCap = Number.isFinite(logicalThreads) && logicalThreads > 0
@@ -502,15 +548,16 @@ export function computeAllowedSlots({
   };
 }
 
-export function formatBootSlotsLine(roSlots, { shadow = true, proseCap = PROSE_CAP_SHADOW } = {}) {
+export function formatBootSlotsLine(roSlots, { shadow = true, proseCap = PROSE_CAP_SHADOW, wait = false } = {}) {
+  const roLabel = wait === true ? 'wait' : roSlots;
   return shadow
-    ? `SLOTS: ro=${roSlots} lock=1 (shadow; prose=${proseCap})`
-    : `SLOTS: ro=${roSlots} lock=1`;
+    ? `SLOTS: ro=${roLabel} lock=1 (shadow; prose=${proseCap})`
+    : `SLOTS: ro=${roLabel} lock=1`;
 }
 
-// Convenience helper for shadow boot telemetry (keeps prose cap at 3).
+// Convenience helper for shadow boot telemetry (keeps prose cap at 3; omits role -> fail-closed serial lock 1).
 export function evaluateShadowSlotsSync({
-  role = 'eval',
+  role = '',
   activeLocks = 0,
   hasLocalGpuWork = false,
   gpuTimeoutMs = 150,
@@ -519,48 +566,85 @@ export function evaluateShadowSlotsSync({
   shadow = true,
   proseCap = PROSE_CAP_SHADOW,
   maxRoSlots = undefined,
+  env = process.env,
+  hardware = null,
+  existsSync = fs.existsSync,
+  execFileSync = cp.execFileSync,
 } = {}) {
-  const probe = probeHardwareSync({ gpuTimeoutMs, includeGpu, cpuSampleMs });
+  const probe = hardware && typeof hardware === 'object'
+    ? hardware
+    : probeHardwareSync({ gpuTimeoutMs, includeGpu, cpuSampleMs, env, existsSync, execFileSync });
   const decision = computeAllowedSlots({
     cpuPct: probe.cpuPct,
     freeRamGb: probe.freeRamGb,
     totalRamGb: probe.totalRamGb,
-    gpuUtilPct: probe.gpu.utilPct,
-    freeVramGb: probe.gpu.freeVramGb,
+    gpuUtilPct: probe.gpu ? probe.gpu.utilPct : null,
+    freeVramGb: probe.gpu ? probe.gpu.freeVramGb : null,
     hasLocalGpuWork,
     role,
     activeLocks,
     probeOk: probe.probeOk,
     logicalThreads: probe.logicalThreads,
     maxRoSlots,
+    env,
   });
-  const line = formatBootSlotsLine(decision.allowedSlots, { shadow, proseCap });
+  const line = formatBootSlotsLine(decision.allowedSlots, { shadow, proseCap, wait: decision.wait });
   return { probe, decision, line, shadow, proseCap };
 }
 
-function parseCliArgs(argv) {
+export function parseCliArgs(argv) {
   const flags = {
     json: false,
     async: false,
     shadow: true,
     gpuWork: false,
-    role: 'eval',
+    role: '',
     activeLocks: 0,
   };
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === '--json') flags.json = true;
-    else if (a === '--async') flags.async = true;
-    else if (a === '--no-shadow') flags.shadow = false;
-    else if (a === '--gpu-work') flags.gpuWork = true;
-    else if (a === '--role' && i + 1 < argv.length) flags.role = argv[++i];
-    else if (a === '--active-locks' && i + 1 < argv.length) flags.activeLocks = argv[++i];
+    const raw = argv[i];
+    if (typeof raw !== 'string' || !raw.startsWith('--')) {
+      return { ok: false, error: 'unknown-flag' };
+    }
+    const eqIdx = raw.indexOf('=');
+    const name = eqIdx >= 0 ? raw.slice(0, eqIdx) : raw;
+    const hasInlineVal = eqIdx >= 0;
+    const inlineVal = hasInlineVal ? raw.slice(eqIdx + 1) : null;
+
+    if (name === '--json' || name === '--async' || name === '--no-shadow' || name === '--gpu-work') {
+      if (hasInlineVal) return { ok: false, error: 'unexpected-flag-value' };
+      if (name === '--json') flags.json = true;
+      else if (name === '--async') flags.async = true;
+      else if (name === '--no-shadow') flags.shadow = false;
+      else if (name === '--gpu-work') flags.gpuWork = true;
+    } else if (name === '--role' || name === '--active-locks') {
+      let val;
+      if (hasInlineVal) {
+        val = inlineVal;
+      } else {
+        if (i + 1 >= argv.length) return { ok: false, error: 'missing-flag-value' };
+        val = argv[++i];
+      }
+      if (name === '--role') {
+        flags.role = val;
+      } else {
+        flags.activeLocks = parseActiveLocks(val).valid ? val : null;
+      }
+    } else {
+      return { ok: false, error: 'unknown-flag' };
+    }
   }
-  return flags;
+  return { ok: true, flags };
 }
 
 async function runCli() {
-  const flags = parseCliArgs(process.argv.slice(2));
+  const parsed = parseCliArgs(process.argv.slice(2));
+  if (!parsed.ok) {
+    process.stderr.write('invalid-cli-args\n');
+    process.exitCode = 2;
+    return;
+  }
+  const { flags } = parsed;
   const probe = flags.async ? await probeHardware() : probeHardwareSync();
   const decision = computeAllowedSlots({
     cpuPct: probe.cpuPct,
@@ -574,7 +658,7 @@ async function runCli() {
     probeOk: probe.probeOk,
     logicalThreads: probe.logicalThreads,
   });
-  const line = formatBootSlotsLine(decision.allowedSlots, { shadow: flags.shadow, proseCap: PROSE_CAP_SHADOW });
+  const line = formatBootSlotsLine(decision.allowedSlots, { shadow: flags.shadow, proseCap: PROSE_CAP_SHADOW, wait: decision.wait });
   if (flags.json) {
     console.log(JSON.stringify({ probe, decision, line, shadow: flags.shadow, proseCap: PROSE_CAP_SHADOW }, null, 2));
   } else {
@@ -583,5 +667,8 @@ async function runCli() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
-  runCli();
+  runCli().catch(() => {
+    process.stderr.write('hw-concurrency-failed\n');
+    process.exitCode = 1;
+  });
 }
