@@ -360,3 +360,412 @@ test('sync and async hardware probes finish under 200ms and evaluateShadowSlotsS
   assert.equal(parsed.proseCap, 3);
   assert.equal(parsed.probe.probeOk, true);
 });
+
+// why: catches null, empty string, or higher maxRoSlots bypassing an active KIT_MAX_RO_SLOTS env kill switch.
+test('KIT_MAX_RO_SLOTS env kill switch cannot be bypassed by null, empty string, or higher arg', () => {
+  const prev = process.env.KIT_MAX_RO_SLOTS;
+  try {
+    process.env.KIT_MAX_RO_SLOTS = '2';
+
+    const withNull = computeAllowedSlots({ ...BASE_IDLE, maxRoSlots: null });
+    assert.equal(withNull.allowedSlots, 2);
+    assert.match(withNull.reason, /env-kill-switch/);
+
+    const withEmpty = computeAllowedSlots({ ...BASE_IDLE, maxRoSlots: '' });
+    assert.equal(withEmpty.allowedSlots, 2);
+    assert.match(withEmpty.reason, /env-kill-switch/);
+
+    const withHigher = computeAllowedSlots({ ...BASE_IDLE, maxRoSlots: '6' });
+    assert.equal(withHigher.allowedSlots, 2);
+    assert.match(withHigher.reason, /env-kill-switch/);
+
+    const withLower = computeAllowedSlots({ ...BASE_IDLE, maxRoSlots: '1' });
+    assert.equal(withLower.allowedSlots, 1);
+
+    const withCleanEnv = computeAllowedSlots({ ...BASE_IDLE, maxRoSlots: '5', env: {} });
+    assert.equal(withCleanEnv.allowedSlots, 5);
+  } finally {
+    if (prev === undefined) delete process.env.KIT_MAX_RO_SLOTS;
+    else process.env.KIT_MAX_RO_SLOTS = prev;
+  }
+});
+
+// why: catches omitted role defaulting to an RO role instead of failing closed to a 1-slot serial lock.
+test('omitted role in evaluateShadowSlotsSync and CLI fails closed to 1 serial slot', () => {
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.KIT_MAX_RO_SLOTS;
+
+  const shadowDefault = evaluateShadowSlotsSync({
+    includeGpu: false,
+    env: {},
+    hardware: {
+      probeOk: true,
+      cpuPct: 10,
+      freeRamGb: 64,
+      totalRamGb: 128,
+      logicalThreads: 32,
+      gpu: { available: false, reason: 'skipped', utilPct: null, freeVramGb: null, totalVramGb: null },
+    },
+  });
+  assert.equal(shadowDefault.decision.allowedSlots, 1);
+  assert.equal(shadowDefault.decision.reason, 'non-ro-role-serial-lock');
+  assert.equal(shadowDefault.line, 'SLOTS: ro=1 lock=1 (shadow; prose=3)');
+
+  const cliDefault = cp.spawnSync(process.execPath, [HW_SCRIPT, '--json'], {
+    cwd: REPO_ROOT,
+    env: cleanEnv,
+    encoding: 'utf8',
+    timeout: 5000,
+    windowsHide: true,
+  });
+  assert.equal(cliDefault.status, 0, cliDefault.stderr);
+  const parsedDefault = JSON.parse(cliDefault.stdout);
+  assert.equal(parsedDefault.decision.allowedSlots, 1);
+  assert.equal(parsedDefault.decision.reason, 'non-ro-role-serial-lock');
+});
+
+// why: catches CLI failing open on --flag=value, unparseable active-locks, missing flag values, or unknown flags.
+test('CLI supports --flag=value, fails closed on bad active-locks, and exits 2 on invalid flags', () => {
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.KIT_MAX_RO_SLOTS;
+
+  const lockEq = cp.spawnSync(process.execPath, [HW_SCRIPT, '--json', '--role=eval', '--active-locks=2'], {
+    cwd: REPO_ROOT,
+    env: cleanEnv,
+    encoding: 'utf8',
+    timeout: 5000,
+    windowsHide: true,
+  });
+  assert.equal(lockEq.status, 0, lockEq.stderr);
+  const lockData = JSON.parse(lockEq.stdout);
+  assert.equal(lockData.decision.allowedSlots, 0);
+  assert.equal(lockData.decision.wait, true);
+  assert.equal(lockData.decision.reason, 'active-lock-wait');
+  assert.equal(lockData.line, 'SLOTS: ro=wait lock=1 (shadow; prose=3)');
+
+  const badLock = cp.spawnSync(process.execPath, [HW_SCRIPT, '--json', '--role=eval', '--active-locks=abc'], {
+    cwd: REPO_ROOT,
+    env: cleanEnv,
+    encoding: 'utf8',
+    timeout: 5000,
+    windowsHide: true,
+  });
+  assert.equal(badLock.status, 0, badLock.stderr);
+  const badLockData = JSON.parse(badLock.stdout);
+  assert.equal(badLockData.decision.allowedSlots, 0);
+  assert.equal(badLockData.decision.wait, true);
+  assert.equal(badLockData.decision.reason, 'invalid-active-locks-wait');
+
+  for (const badArgs of [['--unknown-flag'], ['--active-locks'], ['--role'], ['--json=true'], ['positional']]) {
+    const res = cp.spawnSync(process.execPath, [HW_SCRIPT, ...badArgs], {
+      cwd: REPO_ROOT,
+      env: cleanEnv,
+      encoding: 'utf8',
+      timeout: 5000,
+      windowsHide: true,
+    });
+    assert.equal(res.status, 2, `expected exit 2 for ${JSON.stringify(badArgs)}, got ${res.status}`);
+    assert.equal(res.stderr.trim(), 'invalid-cli-args');
+  }
+});
+
+// why: catches WSL2 nvidia-smi path missing on Linux and arbitrary Windows SystemRoot paths being trusted.
+test('resolveNvidiaSmiPath supports WSL2 path on Linux and rejects non-C:\\Windows SystemRoot', () => {
+  const wslFound = resolveNvidiaSmiPath({
+    platform: 'linux',
+    env: {},
+    existsSync: (p) => p === '/usr/lib/wsl/lib/nvidia-smi',
+  });
+  assert.equal(wslFound, '/usr/lib/wsl/lib/nvidia-smi');
+
+  const untrustedRoots = [
+    'D:\\Windows',
+    'C:\\Users\\attacker\\Windows',
+    'C:\\Windows\\..\\evil',
+    '.\\evil',
+  ];
+  for (const badRoot of untrustedRoots) {
+    const probed = [];
+    const found = resolveNvidiaSmiPath({
+      platform: 'win32',
+      env: { SystemRoot: badRoot },
+      existsSync: (p) => {
+        probed.push(p);
+        return p.toLowerCase().startsWith(badRoot.toLowerCase());
+      },
+    });
+    assert.equal(found, null, `untrusted SystemRoot ${badRoot} must never be returned`);
+    assert.ok(probed.every((p) => !p.includes('..')), `traversal path probed: ${probed.join(', ')}`);
+    assert.ok(
+      probed.every((p) => !p.toLowerCase().startsWith(badRoot.toLowerCase())),
+      `untrusted root probed: ${probed.join(', ')}`
+    );
+  }
+});
+
+// why: catches GPU probe failure modes leaking raw exit codes or failing to cap gpu-unknown in computeAllowedSlots.
+test('GPU sync and async probes handle all failure modes deterministically with injected hooks', async () => {
+  const mod = await import('../user/kit-tools/hw-concurrency.mjs');
+  assert.equal(typeof mod.probeGpuSync, 'function');
+  assert.equal(typeof mod.probeGpuAsync, 'function');
+
+  const notFoundSync = mod.probeGpuSync({ platform: 'linux', existsSync: () => false });
+  assert.equal(notFoundSync.available, false);
+  assert.equal(notFoundSync.reason, 'not-found');
+
+  const notFoundAsync = await mod.probeGpuAsync({ platform: 'linux', existsSync: () => false });
+  assert.equal(notFoundAsync.available, false);
+  assert.equal(notFoundAsync.reason, 'not-found');
+
+  const existLinux = (p) => p === '/usr/bin/nvidia-smi';
+
+  const timeoutSync = mod.probeGpuSync({
+    platform: 'linux',
+    existsSync: existLinux,
+    execFileSync: () => {
+      const err = new Error('timed out');
+      err.code = 'ETIMEDOUT';
+      throw err;
+    },
+  });
+  assert.equal(timeoutSync.available, false);
+  assert.equal(timeoutSync.reason, 'timeout');
+
+  const timeoutAsync = await mod.probeGpuAsync({
+    platform: 'linux',
+    existsSync: existLinux,
+    execFile: (_cmd, _args, _opts, cb) => {
+      const err = new Error('killed');
+      err.killed = true;
+      cb(err, '');
+      return { killed: true, kill() {} };
+    },
+  });
+  assert.equal(timeoutAsync.available, false);
+  assert.equal(timeoutAsync.reason, 'timeout');
+
+  let killCalled = false;
+  const deadlineAsync = await mod.probeGpuAsync({
+    timeoutMs: 15,
+    platform: 'linux',
+    existsSync: existLinux,
+    execFile: () => ({
+      killed: false,
+      kill() {
+        killCalled = true;
+      },
+    }),
+  });
+  assert.equal(deadlineAsync.available, false);
+  assert.equal(deadlineAsync.reason, 'deadline-timeout');
+  assert.equal(killCalled, true);
+
+  const nanSync = mod.probeGpuSync({
+    platform: 'linux',
+    existsSync: existLinux,
+    execFileSync: () => 'RTX 4090, N/A, 8192, 24576\n',
+  });
+  assert.equal(nanSync.available, false);
+  assert.equal(nanSync.reason, 'nan-reading');
+
+  const exitNonzeroSync = mod.probeGpuSync({
+    platform: 'linux',
+    existsSync: existLinux,
+    execFileSync: () => {
+      const err = new Error('failed');
+      err.code = 127;
+      throw err;
+    },
+  });
+  assert.equal(exitNonzeroSync.available, false);
+  assert.equal(exitNonzeroSync.reason, 'exit-nonzero');
+
+  const execErrAsync = await mod.probeGpuAsync({
+    platform: 'linux',
+    existsSync: existLinux,
+    execFile: (_cmd, _args, _opts, cb) => {
+      const err = new Error('strange error');
+      err.code = 'ECUSTOM_LEAK';
+      cb(err, '');
+      return { killed: false, kill() {} };
+    },
+  });
+  assert.equal(execErrAsync.available, false);
+  assert.equal(execErrAsync.reason, 'exec-error');
+
+  const gpuUnknownDecision = computeAllowedSlots({
+    ...BASE_IDLE,
+    env: {},
+    gpuUtilPct: exitNonzeroSync.utilPct,
+    freeVramGb: exitNonzeroSync.freeVramGb,
+    hasLocalGpuWork: true,
+  });
+  assert.equal(gpuUnknownDecision.allowedSlots, GPU_UNKNOWN_CAP);
+  assert.match(gpuUnknownDecision.reason, /gpu-unknown/);
+});
+
+// why: catches guard-clause precedence regressions when probe failure combines with locks, roles, or kill switches.
+test('computeAllowedSlots enforces strict guard-clause precedence table', () => {
+  const cases = [
+    {
+      name: 'probeOk false + maxRoSlots 1',
+      input: { ...BASE_IDLE, env: {}, probeOk: false, maxRoSlots: '1' },
+      slots: 1,
+      wait: false,
+      reason: 'probe-unavailable-bounded-fallback',
+    },
+    {
+      name: 'probeOk false + invalid maxRoSlots',
+      input: { ...BASE_IDLE, env: {}, probeOk: false, maxRoSlots: 'bad' },
+      slots: 3,
+      wait: false,
+      reason: 'probe-unavailable-bounded-fallback',
+    },
+    {
+      name: 'probeOk false + non-RO role',
+      input: { ...BASE_IDLE, env: {}, probeOk: false, role: 'write' },
+      slots: 1,
+      wait: false,
+      reason: 'non-ro-role-serial-lock',
+    },
+    {
+      name: 'probeOk false + activeLocks 1',
+      input: { ...BASE_IDLE, env: {}, probeOk: false, activeLocks: 1 },
+      slots: 0,
+      wait: true,
+      reason: 'active-lock-wait',
+    },
+    {
+      name: 'probeOk false + invalid activeLocks',
+      input: { ...BASE_IDLE, env: {}, probeOk: false, activeLocks: null },
+      slots: 0,
+      wait: true,
+      reason: 'invalid-active-locks-wait',
+    },
+    {
+      name: 'invalid activeLocks + non-RO role',
+      input: { ...BASE_IDLE, env: {}, activeLocks: 'bad', role: 'write' },
+      slots: 0,
+      wait: true,
+      reason: 'invalid-active-locks-wait',
+    },
+  ];
+  for (const c of cases) {
+    const res = computeAllowedSlots(c.input);
+    assert.equal(res.allowedSlots, c.slots, c.name);
+    assert.equal(res.wait, c.wait, c.name);
+    assert.equal(res.reason, c.reason, c.name);
+  }
+});
+
+// why: catches off-by-one threshold regressions at exact CPU, free RAM, and GPU cutoff boundaries.
+test('computeAllowedSlots respects exact edge-1, edge, and edge+1 cutoff triples', () => {
+  const cpuTriples = [
+    [49, 6], [50, 5], [51, 5],
+    [64, 5], [65, 4], [66, 4],
+    [79, 4], [80, 2], [81, 2],
+    [89, 2], [90, 1], [91, 1],
+  ];
+  for (const [cpuPct, expected] of cpuTriples) {
+    assert.equal(computeAllowedSlots({ ...BASE_IDLE, env: {}, cpuPct }).allowedSlots, expected, `cpuPct=${cpuPct}`);
+  }
+
+  const ramTriples = [
+    [2.9, 1], [3.0, 2], [3.1, 2],
+    [3.9, 2], [4.0, 3], [4.1, 3],
+    [7.9, 3], [8.0, 4], [8.1, 4],
+    [11.9, 4], [12.0, 5], [12.1, 5],
+    [15.9, 5], [16.0, 6], [16.1, 6],
+  ];
+  for (const [freeRamGb, expected] of ramTriples) {
+    assert.equal(computeAllowedSlots({ ...BASE_IDLE, env: {}, freeRamGb }).allowedSlots, expected, `freeRamGb=${freeRamGb}`);
+  }
+
+  const gpuTriples = [
+    [49, 6], [50, 4], [51, 4],
+    [69, 4], [70, 2], [71, 2],
+    [84, 2], [85, 1], [86, 1],
+  ];
+  for (const [gpuUtilPct, expected] of gpuTriples) {
+    assert.equal(
+      computeAllowedSlots({ ...BASE_IDLE, env: {}, hasLocalGpuWork: true, gpuUtilPct, freeVramGb: 16 }).allowedSlots,
+      expected,
+      `gpuUtilPct=${gpuUtilPct}`
+    );
+  }
+});
+
+// why: catches computeCpuDelta misreporting negative deltas, idle > total, or core-count mismatches.
+test('computeCpuDelta handles negative delta, idle > total, and core-count mismatch', () => {
+  const neg = computeCpuDelta(
+    { ok: true, idle: 100, total: 300, cores: 8, model: 'test-cpu' },
+    { ok: true, idle: 120, total: 200, cores: 8, model: 'test-cpu' }
+  );
+  assert.equal(neg.ok, false);
+  assert.equal(neg.cpuPct, null);
+
+  const idleOverTotal = computeCpuDelta(
+    { ok: true, idle: 100, total: 200, cores: 8, model: 'test-cpu' },
+    { ok: true, idle: 250, total: 300, cores: 8, model: 'test-cpu' }
+  );
+  assert.equal(idleOverTotal.ok, true);
+  assert.equal(idleOverTotal.cpuPct, 0);
+
+  const mismatch = computeCpuDelta(
+    { ok: true, idle: 100, total: 200, cores: 8, model: 'test-cpu' },
+    { ok: true, idle: 125, total: 300, cores: 4, model: 'test-cpu' }
+  );
+  assert.equal(mismatch.ok, false);
+  assert.equal(mismatch.cpuPct, null);
+  assert.equal(mismatch.error, 'core-count-mismatch');
+});
+
+// why: catches parseEnvMaxRoSlots edge-case regressions across whitespace, negatives, scientific/hex, and floats.
+test('parseEnvMaxRoSlots edge table covers empty, whitespace, negatives, non-decimal, numeric, and float', () => {
+  assert.deepEqual(parseEnvMaxRoSlots({ KIT_MAX_RO_SLOTS: '' }), { cap: 6, active: false, valid: true, raw: null });
+  assert.deepEqual(parseEnvMaxRoSlots({ KIT_MAX_RO_SLOTS: ' 3 ' }), { cap: 3, active: true, valid: true, raw: '3' });
+  assert.deepEqual(parseEnvMaxRoSlots({ KIT_MAX_RO_SLOTS: '-1' }), { cap: 1, active: true, valid: true, raw: '-1' });
+  assert.deepEqual(parseEnvMaxRoSlots({ KIT_MAX_RO_SLOTS: 3 }), { cap: 3, active: true, valid: true, raw: '3' });
+
+  for (const bad of ['1e1', '0x3', '3abc', '2.5']) {
+    const parsed = parseEnvMaxRoSlots({ KIT_MAX_RO_SLOTS: bad });
+    assert.equal(parsed.cap, SAFE_FALLBACK_SLOTS, bad);
+    assert.equal(parsed.valid, false, bad);
+    assert.equal(parsed.active, true, bad);
+  }
+});
+
+// why: catches sync/async probe key drift or formatBootSlotsLine printing ro=0 when waiting.
+test('probeHardware and probeHardwareSync share identical keys and formatBootSlotsLine prints ro=wait when waiting', async () => {
+  const syncRes = probeHardwareSync({ includeGpu: false, cpuSampleMs: 25 });
+  const asyncRes = await probeHardware({ includeGpu: false, sampleMs: 25 });
+  assert.deepEqual(Object.keys(syncRes).sort(), Object.keys(asyncRes).sort());
+  assert.equal(syncRes.probeOk, true);
+  assert.equal(asyncRes.probeOk, true);
+
+  assert.equal(
+    formatBootSlotsLine(0, { shadow: true, proseCap: 3, wait: true }),
+    'SLOTS: ro=wait lock=1 (shadow; prose=3)'
+  );
+  assert.equal(
+    formatBootSlotsLine(0, { shadow: false, wait: true }),
+    'SLOTS: ro=wait lock=1'
+  );
+
+  const waitEval = evaluateShadowSlotsSync({
+    role: 'eval',
+    activeLocks: 1,
+    env: {},
+    hardware: {
+      probeOk: true,
+      cpuPct: 10,
+      freeRamGb: 64,
+      totalRamGb: 128,
+      logicalThreads: 32,
+      gpu: { available: false, reason: 'skipped', utilPct: null, freeVramGb: null, totalVramGb: null },
+    },
+  });
+  assert.equal(waitEval.decision.allowedSlots, 0);
+  assert.equal(waitEval.decision.wait, true);
+  assert.equal(waitEval.line, 'SLOTS: ro=wait lock=1 (shadow; prose=3)');
+});
