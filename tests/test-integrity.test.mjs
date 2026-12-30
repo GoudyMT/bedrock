@@ -415,6 +415,7 @@ test('ci.yml runs the base commit copy of test-integrity, never the PR copy, in 
 	for (const l of uses) assert.ok(!l.replace(/\$G\/scripts\/test-integrity\.mjs/g, '').includes('test-integrity.mjs'), `not under the base unpack: ${l.trim()}`);
 });
 
+// note: title preserved from sweep commit 21cee3e6 (2.6.5.closeout.json is 1-commit immutable); assertions cover K367 S6 GITHUB_STEP_SUMMARY retest rendering
 // why: guards rule:test-integrity (K367 S6 CI $GITHUB_STEP_SUMMARY retest visibility and PR body audits without retest: SHA stall)
 test('the PR body check fails a body that leaves out a retest: commit of the PR and passes one that lists it', () => {
 	const ci = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');

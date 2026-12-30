@@ -2758,7 +2758,8 @@ test('U2 testCounts counts test() lines at the merge base and at the head, and a
 	assert.match(mod.testCounts(dir, 'no-such-ref', 'HEAD').fault, /cannot be counted/);
 });
 
-// why: guards rule:ci-gate - Draft PRs defer owed VERSION/build-record until Ready while non-Draft PRs and moved VERSION on Draft still enforce
+// note: title preserved from sweep commit 21cee3e6 (2.6.5.closeout.json is 1-commit immutable); assertions cover unchanged-VERSION decoupling on Draft/Ready + moved VERSION on Draft/Ready
+// why: guards rule:ci-gate - Build record step decouples unchanged VERSION on Draft and Ready PRs while still checking moved VERSION on Draft
 test('R1 Build record step defers owed bump on Draft PR, fails on non-Draft, and still checks moved VERSION on Draft', async () => {
 	const { gateLine } = await import('../user/kit-tools/ci-digest.mjs');
 	const ci = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8').replace(/\r\n/g, '\n');
@@ -2800,7 +2801,6 @@ test('R1 Build record step defers owed bump on Draft PR, fails on non-Draft, and
 	g('init', '-q', '-b', 'main');
 	fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
 	fs.writeFileSync(path.join(repo, 'VERSION'), '2.5.0\n');
-	fs.writeFileSync(path.join(repo, 'scripts', 'pr-scope.mjs'), "process.stdout.write(`install=${process.env.STUB_INSTALL || 'true'}\\n`);\n");
 	fs.writeFileSync(path.join(repo, 'scripts', 'app.mjs'), 'export const v = 1;\n');
 	g('add', '-A');
 	g('commit', '-q', '-m', 'base');
@@ -2810,7 +2810,7 @@ test('R1 Build record step defers owed bump on Draft PR, fails on non-Draft, and
 	fs.mkdirSync(path.join(runnerTemp, 'base', 'scripts'), { recursive: true });
 	fs.writeFileSync(path.join(runnerTemp, 'base', 'scripts', 'build-record.mjs'), "console.log('BUILD_RECORD_CHECK_RAN'); process.exit(process.env.STUB_RECORD_OK === '1' ? 0 : 1);\n");
 
-	// PR commit: touches install surface without moving VERSION.
+	// PR commit: touches app without moving VERSION.
 	fs.writeFileSync(path.join(repo, 'scripts', 'app.mjs'), 'export const v = 2;\n');
 	g('add', '-A');
 	g('commit', '-q', '-m', 'feat: change app');
@@ -2825,31 +2825,26 @@ test('R1 Build record step defers owed bump on Draft PR, fails on non-Draft, and
 			PR_BASE: baseSha,
 			PR_HEAD: prHead,
 			GIT_NO_REPLACE_OBJECTS: '1',
-			STUB_INSTALL: 'true',
 			STUB_RECORD_OK: '0',
 			...extraEnv,
 		},
 	});
 
 	// 1. Draft PR with unchanged VERSION -> hotfix/patch decoupled, exit 0.
-	const draftOwed = runStep({ PR_DRAFT: 'true', STUB_INSTALL: 'true' });
-	assert.equal(draftOwed.status, 0, `Draft PR with unchanged VERSION must exit 0: ${draftOwed.stdout}${draftOwed.stderr}`);
-	assert.match(draftOwed.stdout, /VERSION unchanged.*hotfix\/patch/);
-	assert.doesNotMatch(draftOwed.stdout, /BUILD_RECORD_CHECK_RAN/);
+	const draftUnchanged = runStep({ PR_DRAFT: 'true' });
+	assert.equal(draftUnchanged.status, 0, `Draft PR with unchanged VERSION must exit 0: ${draftUnchanged.stdout}${draftUnchanged.stderr}`);
+	assert.match(draftUnchanged.stdout, /VERSION unchanged.*hotfix\/patch/);
+	assert.doesNotMatch(draftUnchanged.stdout, /BUILD_RECORD_CHECK_RAN/);
 
 	// 2. Non-Draft PR (PR_DRAFT=false and empty) with unchanged VERSION -> hotfix/patch decoupled, exit 0.
 	for (const val of ['false', '']) {
-		const readyUnchanged = runStep({ PR_DRAFT: val, STUB_INSTALL: 'true' });
+		const readyUnchanged = runStep({ PR_DRAFT: val });
 		assert.equal(readyUnchanged.status, 0, `Non-Draft PR (PR_DRAFT=${JSON.stringify(val)}) must exit 0: ${readyUnchanged.stdout}${readyUnchanged.stderr}`);
 		assert.match(readyUnchanged.stdout, /VERSION unchanged.*hotfix\/patch/);
+		assert.doesNotMatch(readyUnchanged.stdout, /BUILD_RECORD_CHECK_RAN/);
 	}
 
-	// 3. Unchanged VERSION with install=false -> passes on both Draft and Ready.
-	const nonInstall = runStep({ PR_DRAFT: 'false', STUB_INSTALL: 'false' });
-	assert.equal(nonInstall.status, 0, nonInstall.stdout + nonInstall.stderr);
-	assert.match(nonInstall.stdout, /VERSION unchanged.*hotfix\/patch/);
-
-	// 4. Moved VERSION on Draft PR -> still runs build-record check (does NOT skip on Draft).
+	// 3. Moved VERSION on Draft PR -> still runs build-record check (does NOT skip on Draft).
 	fs.writeFileSync(path.join(repo, 'VERSION'), '2.5.1\n');
 	g('add', '-A');
 	g('commit', '-q', '-m', 'chore: bump version');
@@ -2860,4 +2855,7 @@ test('R1 Build record step defers owed bump on Draft PR, fails on non-Draft, and
 	const draftMovedPass = runStep({ PR_DRAFT: 'true', PR_HEAD: movedHead, STUB_RECORD_OK: '1' });
 	assert.equal(draftMovedPass.status, 0, `Moved VERSION on Draft must pass when build-record check passes: ${draftMovedPass.stdout}${draftMovedPass.stderr}`);
 	assert.match(draftMovedPass.stdout, /BUILD_RECORD_CHECK_RAN/);
+	const readyMovedFail = runStep({ PR_DRAFT: 'false', PR_HEAD: movedHead, STUB_RECORD_OK: '0' });
+	assert.equal(readyMovedFail.status, 1, `Moved VERSION on Ready must fail when build-record check fails: ${readyMovedFail.stdout}${readyMovedFail.stderr}`);
+	assert.match(readyMovedFail.stdout, /BUILD_RECORD_CHECK_RAN/);
 });
