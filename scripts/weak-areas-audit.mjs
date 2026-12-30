@@ -22,6 +22,32 @@ const SUB_MAX_BUFFER = 16 * 1024 * 1024;
 const SAFE_CWD = path.dirname(process.execPath);
 const SELF_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const NOT_A_LINK_CODES = new Set(['EINVAL', 'ENOENT', 'ENOTDIR', 'EISDIR', 'UNKNOWN']);
+const SAFE_ENV_ALLOWLIST = new Set([
+	'path',
+	'pathext',
+	'systemroot',
+	'comspec',
+	'windir',
+	'temp',
+	'tmp',
+	'home',
+	'userprofile',
+	'lang',
+	'lc_all',
+	'lc_ctype',
+	'term',
+]);
+
+function buildSafeSubEnv(sourceEnv = process.env) {
+	const clean = {};
+	for (const [k, v] of Object.entries(sourceEnv || {})) {
+		if (v === undefined) continue;
+		if (SAFE_ENV_ALLOWLIST.has(k.toLowerCase())) {
+			clean[k] = v;
+		}
+	}
+	return clean;
+}
 
 export const BANNED_MUTATION_FLAGS = Object.freeze(new Set([
 	'--fix',
@@ -140,7 +166,51 @@ function stopAtFor(filePath, root) {
 	if (rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
 		return absRoot;
 	}
-	return path.dirname(absFile);
+	return null;
+}
+
+function findWorktreeCommonDir(root) {
+	const dotGit = path.join(root, '.git');
+	let st;
+	try {
+		st = fs.lstatSync(dotGit);
+	} catch {
+		return null;
+	}
+	if (isLinkOrJunction(dotGit)) return null;
+	if (st.isDirectory()) return dotGit;
+	if (!st.isFile()) return null;
+	let raw;
+	try {
+		raw = readBoundedText(dotGit, { maxBytes: 4096, stopAt: root });
+	} catch {
+		return null;
+	}
+	const match = /^gitdir:\s*(.+)$/m.exec(raw);
+	if (!match) return null;
+	const gitDirRaw = match[1].trim();
+	if (!gitDirRaw) return null;
+	const gitDir = path.isAbsolute(gitDirRaw) ? path.resolve(gitDirRaw) : path.resolve(root, gitDirRaw);
+	if (hasSymlinkAncestor(gitDir, null) || isLinkOrJunction(gitDir)) return null;
+	const commonFile = path.join(gitDir, 'commondir');
+	let commonSt;
+	try {
+		commonSt = fs.lstatSync(commonFile);
+	} catch {
+		return gitDir;
+	}
+	if (!commonSt.isFile() || isLinkOrJunction(commonFile)) return gitDir;
+	let commonRaw;
+	try {
+		commonRaw = readBoundedText(commonFile, { maxBytes: 4096, stopAt: null });
+	} catch {
+		return gitDir;
+	}
+	const relCommon = commonRaw.trim().split(/\r?\n/, 1)[0].trim();
+	if (!relCommon) return gitDir;
+	const commonDir = path.isAbsolute(relCommon) ? path.resolve(relCommon) : path.resolve(gitDir, relCommon);
+	if (hasSymlinkAncestor(commonDir, null) || isLinkOrJunction(commonDir)) return null;
+	return commonDir;
 }
 
 function readSafeFile(filePath, root, label) {
@@ -220,16 +290,23 @@ function loadTwinGroups(root) {
 	return [...groups.values()];
 }
 
-function loadFleetIncidents(filePath, root) {
-	let exists = true;
-	try {
-		fs.lstatSync(filePath);
-	} catch (err) {
-		if (err && err.code === 'ENOENT') exists = false;
-		else throw new Error(`fleet-incidents stat failed: ${err && err.code ? err.code : 'ERR'}`);
-	}
-	if (!exists) {
-		return { present: false, rows: [], skippedLines: 0 };
+function loadFleetIncidents(filePath, root, { required = false } = {}) {
+	if (!required) {
+		const abs = path.resolve(filePath);
+		const stopAt = stopAtFor(abs, root);
+		if (hasSymlinkAncestor(abs, stopAt)) {
+			throw new Error('fleet-incidents rejected: symlink or junction ancestor');
+		}
+		let exists = true;
+		try {
+			fs.lstatSync(abs);
+		} catch (err) {
+			if (err && err.code === 'ENOENT') exists = false;
+			else throw new Error(`fleet-incidents stat failed: ${err && err.code ? err.code : 'ERR'}`);
+		}
+		if (!exists) {
+			return { present: false, gap: true, rows: [], skippedLines: 0 };
+		}
 	}
 	const raw = readSafeFile(filePath, root, 'fleet-incidents');
 	const rows = [];
@@ -265,7 +342,7 @@ function loadFleetIncidents(filePath, root) {
 			occurrences: Math.floor(row.occurrences),
 		});
 	}
-	return { present: true, rows, skippedLines };
+	return { present: true, gap: false, rows, skippedLines };
 }
 
 function loadCiAudit(filePath, root) {
@@ -288,15 +365,15 @@ function loadCiAudit(filePath, root) {
 	return doc;
 }
 
-function runSubAuditor(name, scriptPath, args, root, allowedExits = [0]) {
-	const stopAt = stopAtFor(scriptPath, root);
+function runSubAuditor(name, scriptPath, args, stopAt, allowedExits = [0], timeoutMs = SUB_TIMEOUT_MS) {
 	assertPlainPath(scriptPath, { expectDir: false, stopAt, label: `${name} script` });
 	const res = spawnSync(process.execPath, [scriptPath, ...args], {
 		cwd: SAFE_CWD,
+		env: buildSafeSubEnv(),
 		shell: false,
 		windowsHide: true,
 		encoding: 'utf8',
-		timeout: SUB_TIMEOUT_MS,
+		timeout: timeoutMs,
 		maxBuffer: SUB_MAX_BUFFER,
 	});
 	if (res.error) {
@@ -317,7 +394,8 @@ function runSubAuditor(name, scriptPath, args, root, allowedExits = [0]) {
 	try {
 		data = JSON.parse(stdout);
 	} catch {
-		throw new Error(`${name} produced invalid JSON`);
+		const excerpt = cleanText(stdout, 160);
+		throw new Error(`${name} produced invalid JSON${excerpt ? `: ${excerpt}` : ''}`);
 	}
 	if (!data || typeof data !== 'object' || Array.isArray(data)) {
 		throw new Error(`${name} JSON root is not an object`);
@@ -344,13 +422,9 @@ export function isExactRejectedMatch(item, rejectedIds) {
 function dedupSlopGroupSites(sites, twinGroups) {
 	if (!Array.isArray(sites) || sites.length === 0) return [];
 	const fileToTwinIdx = new Map();
-	const twinBasenames = new Map();
 	for (let i = 0; i < twinGroups.length; i += 1) {
 		for (const f of twinGroups[i]) {
 			fileToTwinIdx.set(f, i);
-			const base = path.posix.basename(f);
-			if (!twinBasenames.has(base)) twinBasenames.set(base, new Set());
-			twinBasenames.get(base).add(i);
 		}
 	}
 	const kept = [];
@@ -567,6 +641,16 @@ export function buildWeakAreasReport({
 	}));
 
 	const cleanCid = cid !== null && cid !== undefined ? cleanText(cid, 128) : null;
+	const guardLogScanned = Math.max(0, Math.floor(Number(latency?.sources?.guardLog?.scanned) || 0));
+	const transcriptsScanned = Math.max(0, Math.floor(Number(latency?.sources?.transcripts?.scanned) || 0));
+	const latencySkippedFiles = Array.isArray(latency?.skippedFiles)
+		? latency.skippedFiles.length
+		: Array.isArray(latency?.sources?.skippedFiles)
+			? latency.sources.skippedFiles.length
+			: Math.max(0, Math.floor(Number(latency?.sources?.skippedFiles) || 0));
+	const latencyPresent = guardLogScanned > 0 || transcriptsScanned > 0;
+	const latencyGap = !latencyPresent;
+	const fleetPresent = Boolean(fleet?.present);
 
 	return {
 		ok: true,
@@ -588,10 +672,16 @@ export function buildWeakAreasReport({
 			},
 			latency: {
 				ok: true,
+				present: latencyPresent,
+				gap: latencyGap,
+				guardLogScanned,
+				transcriptsScanned,
+				skippedFiles: latencySkippedFiles,
 				findings: latFindings.length,
 			},
 			fleet: {
-				present: Boolean(fleet?.present),
+				present: fleetPresent,
+				gap: !fleetPresent,
 				items: fleetRows.length,
 				skippedLines: Number(fleet?.skippedLines) || 0,
 			},
@@ -619,8 +709,16 @@ function buildFaultReport(sourceFaults, cid = null) {
 		sources: {
 			slop: { ok: false, groups: 0, mirrorsDeduped: 0 },
 			coherence: { ok: false, faults: 0, warnings: 0, exitCode: null },
-			latency: { ok: false, findings: 0 },
-			fleet: { present: false, items: 0, skippedLines: 0 },
+			latency: {
+				ok: false,
+				present: false,
+				gap: true,
+				guardLogScanned: 0,
+				transcriptsScanned: 0,
+				skippedFiles: 0,
+				findings: 0,
+			},
+			fleet: { present: false, gap: true, items: 0, skippedLines: 0 },
 			ciAudit: { present: false, items: 0 },
 		},
 		fleetSkippedLines: 0,
@@ -632,10 +730,30 @@ function buildFaultReport(sourceFaults, cid = null) {
 	};
 }
 
+function extractSkippedLatencyLinks(data) {
+	const raw = Array.isArray(data?.skippedFiles)
+		? data.skippedFiles
+		: Array.isArray(data?.sources?.skippedFiles)
+			? data.sources.skippedFiles
+			: [];
+	return raw.filter((entry) => {
+		if (typeof entry === 'string') return true;
+		if (entry && typeof entry === 'object') {
+			const reason = String(entry.reason || '');
+			return reason === '' || /symlink|junction/i.test(reason);
+		}
+		return false;
+	});
+}
+
 export function runWeakAreasAudit(opts = {}) {
 	const root = path.resolve(opts.root || SELF_ROOT);
 	const cid = opts.cid ?? null;
 	const sourceFaults = [];
+	const subTimeoutMs =
+		Number.isFinite(opts.subTimeoutMs) && opts.subTimeoutMs > 0
+			? Math.min(SUB_TIMEOUT_MS, Math.max(50, Math.floor(opts.subTimeoutMs)))
+			: SUB_TIMEOUT_MS;
 
 	try {
 		assertPlainPath(root, { expectDir: true, stopAt: path.dirname(root), label: 'root' });
@@ -647,18 +765,28 @@ export function runWeakAreasAudit(opts = {}) {
 	const rejectedPath = opts.rejected
 		? path.resolve(opts.rejected)
 		: path.join(root, 'docs', 'evals', 'rejected-ideas.jsonl');
-	const fleetPath = opts.fleet
+	const explicitFleet = Boolean(opts.fleet);
+	const fleetPath = explicitFleet
 		? path.resolve(opts.fleet)
 		: path.join(root, 'docs', 'evals', 'fleet-incidents.jsonl');
-	const slopScript = opts.slopScript
-		? path.resolve(opts.slopScript)
-		: path.join(root, 'scripts', 'slop-audit.mjs');
-	const coherenceScript = opts.coherenceScript
-		? path.resolve(opts.coherenceScript)
-		: path.join(root, 'scripts', 'coherence-audit.mjs');
-	const latencyScript = opts.latencyScript
-		? path.resolve(opts.latencyScript)
-		: path.join(root, 'user', 'kit-tools', 'tool-latency-audit.mjs');
+
+	const slopIsDefault = !opts.slopScript;
+	const coherenceIsDefault = !opts.coherenceScript;
+	const latencyIsDefault = !opts.latencyScript;
+
+	const slopScript = slopIsDefault
+		? path.join(SELF_ROOT, 'scripts', 'slop-audit.mjs')
+		: path.resolve(opts.slopScript);
+	const coherenceScript = coherenceIsDefault
+		? path.join(SELF_ROOT, 'scripts', 'coherence-audit.mjs')
+		: path.resolve(opts.coherenceScript);
+	const latencyScript = latencyIsDefault
+		? path.join(SELF_ROOT, 'user', 'kit-tools', 'tool-latency-audit.mjs')
+		: path.resolve(opts.latencyScript);
+
+	const slopStopAt = slopIsDefault ? SELF_ROOT : stopAtFor(slopScript, root);
+	const coherenceStopAt = coherenceIsDefault ? SELF_ROOT : stopAtFor(coherenceScript, root);
+	const latencyStopAt = latencyIsDefault ? SELF_ROOT : stopAtFor(latencyScript, root);
 
 	let rejectedIds = new Set();
 	try {
@@ -674,9 +802,9 @@ export function runWeakAreasAudit(opts = {}) {
 		sourceFaults.push(`twins: ${err.message}`);
 	}
 
-	let fleet = { present: false, rows: [], skippedLines: 0 };
+	let fleet = { present: false, gap: true, rows: [], skippedLines: 0 };
 	try {
-		fleet = loadFleetIncidents(fleetPath, root);
+		fleet = loadFleetIncidents(fleetPath, root, { required: explicitFleet });
 	} catch (err) {
 		sourceFaults.push(`fleet: ${err.message}`);
 	}
@@ -692,7 +820,7 @@ export function runWeakAreasAudit(opts = {}) {
 
 	let slopData = null;
 	try {
-		const res = runSubAuditor('slop', slopScript, ['--root', root, '--json'], root, [0]);
+		const res = runSubAuditor('slop', slopScript, ['--root', root, '--json'], slopStopAt, [0], subTimeoutMs);
 		if (!Array.isArray(res.data.groups)) throw new Error('slop JSON missing groups array');
 		slopData = res.data;
 	} catch (err) {
@@ -701,7 +829,14 @@ export function runWeakAreasAudit(opts = {}) {
 
 	let coherenceData = null;
 	try {
-		const res = runSubAuditor('coherence', coherenceScript, ['--root', root, '--json'], root, [0, 1]);
+		const res = runSubAuditor(
+			'coherence',
+			coherenceScript,
+			['--root', root, '--json'],
+			coherenceStopAt,
+			[0, 1],
+			subTimeoutMs,
+		);
 		if (!Array.isArray(res.data.faults) || !Array.isArray(res.data.warnings)) {
 			throw new Error('coherence JSON missing faults or warnings array');
 		}
@@ -711,17 +846,83 @@ export function runWeakAreasAudit(opts = {}) {
 	}
 
 	let latencyData = null;
-	try {
-		const latArgs = ['--repo', root, '--json'];
-		if (opts.guardLog) latArgs.push('--guard-log', path.resolve(opts.guardLog));
-		if (Array.isArray(opts.transcripts)) {
-			for (const t of opts.transcripts) latArgs.push('--transcript', path.resolve(t));
+	const latArgs = ['--repo', root, '--json'];
+	let latInputFailed = false;
+
+	if (opts.guardLog) {
+		const absGuardLog = path.resolve(opts.guardLog);
+		try {
+			assertPlainPath(absGuardLog, {
+				expectDir: false,
+				stopAt: stopAtFor(absGuardLog, root),
+				label: 'guard-log',
+			});
+			latArgs.push('--guard-log', absGuardLog);
+		} catch (err) {
+			sourceFaults.push(`latency: ${err.message}`);
+			latInputFailed = true;
 		}
-		const res = runSubAuditor('latency', latencyScript, latArgs, root, [0]);
-		if (!Array.isArray(res.data.findings)) throw new Error('latency JSON missing findings array');
-		latencyData = res.data;
-	} catch (err) {
-		sourceFaults.push(`latency: ${err.message}`);
+	} else {
+		const commonDir = findWorktreeCommonDir(root);
+		if (commonDir) {
+			const candidate = path.join(commonDir, 'kit-guard-latency.log');
+			let cst = null;
+			try {
+				cst = fs.lstatSync(candidate);
+			} catch {
+				cst = null;
+			}
+			if (cst) {
+				try {
+					assertPlainPath(candidate, {
+						expectDir: false,
+						stopAt: stopAtFor(candidate, root),
+						label: 'guard-log',
+					});
+					latArgs.push('--guard-log', candidate);
+				} catch (err) {
+					sourceFaults.push(`latency: ${err.message}`);
+					latInputFailed = true;
+				}
+			}
+		}
+	}
+
+	if (Array.isArray(opts.transcripts)) {
+		for (const t of opts.transcripts) {
+			const absT = path.resolve(t);
+			const stopAt = stopAtFor(absT, root);
+			try {
+				let expectDir = false;
+				if (!hasSymlinkAncestor(absT, stopAt) && !isLinkOrJunction(absT)) {
+					const tst = fs.lstatSync(absT);
+					expectDir = tst.isDirectory();
+				}
+				assertPlainPath(absT, { expectDir, stopAt, label: 'transcript' });
+				latArgs.push('--transcript', absT);
+			} catch (err) {
+				sourceFaults.push(`latency: ${err.message}`);
+				latInputFailed = true;
+			}
+		}
+	}
+
+	if (!latInputFailed) {
+		try {
+			const res = runSubAuditor('latency', latencyScript, latArgs, latencyStopAt, [0], subTimeoutMs);
+			if (!Array.isArray(res.data.findings)) throw new Error('latency JSON missing findings array');
+			const skippedLinks = extractSkippedLatencyLinks(res.data);
+			if (skippedLinks.length > 0) {
+				const names = skippedLinks
+					.map((e) => (typeof e === 'string' ? e : e.file || e.reason || 'link'))
+					.slice(0, 4)
+					.join(', ');
+				throw new Error(`latency skipped symlink or junction file(s): ${names}`);
+			}
+			latencyData = res.data;
+		} catch (err) {
+			sourceFaults.push(`latency: ${err.message}`);
+		}
 	}
 
 	if (sourceFaults.length > 0) {
@@ -753,9 +954,6 @@ export function parseArgs(argv) {
 		guardLog: null,
 		transcripts: [],
 		ciAudit: null,
-		slopScript: null,
-		coherenceScript: null,
-		latencyScript: null,
 	};
 	for (let i = 0; i < argv.length; i += 1) {
 		const raw = String(argv[i]);
@@ -797,18 +995,6 @@ export function parseArgs(argv) {
 			const next = argv[++i];
 			if (!next || next.startsWith('--')) return { error: USAGE };
 			opts.ciAudit = next;
-		} else if (raw === '--slop-script') {
-			const next = argv[++i];
-			if (!next || next.startsWith('--')) return { error: USAGE };
-			opts.slopScript = next;
-		} else if (raw === '--coherence-script') {
-			const next = argv[++i];
-			if (!next || next.startsWith('--')) return { error: USAGE };
-			opts.coherenceScript = next;
-		} else if (raw === '--latency-script') {
-			const next = argv[++i];
-			if (!next || next.startsWith('--')) return { error: USAGE };
-			opts.latencyScript = next;
 		} else {
 			return { error: `weak-areas-audit: unknown option: ${cleanText(raw, 48)}\n${USAGE}` };
 		}
@@ -825,14 +1011,25 @@ export function formatHumanReport(report) {
 		for (const f of report.sourceFaults) lines.push(`  fault: ${f}`);
 		return `${lines.join('\n')}\n`;
 	}
+	const latSummary = report.sources.latency.gap ? '[GAP]' : String(report.sources.latency.findings);
+	const fleetSummary = report.sources.fleet.gap
+		? '[GAP]'
+		: `${report.sources.fleet.items} (skipped=${report.fleetSkippedLines})`;
 	lines.push(
 		`sources: slop=${report.sources.slop.groups} coherence_faults=${report.sources.coherence.faults} ` +
-			`coherence_warnings=${report.sources.coherence.warnings} latency=${report.sources.latency.findings} ` +
-			`fleet=${report.sources.fleet.items} (skipped=${report.fleetSkippedLines}) ` +
+			`coherence_warnings=${report.sources.coherence.warnings} latency=${latSummary} ` +
+			`fleet=${fleetSummary} ` +
 			`rejected_filtered=${report.rejectedFiltered}`,
 	);
+	if (report.sources.latency.gap) {
+		lines.push('latency: no data [GAP]');
+	}
 	if (report.prompts.length === 0) {
-		lines.push('prompts: none (clean)');
+		if (report.sources.latency.gap) {
+			lines.push('prompts: none (incomplete - latency [GAP])');
+		} else {
+			lines.push('prompts: none (clean)');
+		}
 	} else {
 		lines.push(`prompts (${report.prompts.length}):`);
 		for (const p of report.prompts) {
@@ -842,15 +1039,22 @@ export function formatHumanReport(report) {
 	return `${lines.join('\n')}\n`;
 }
 
-export function main(argv) {
+export function main(argv, io = {}) {
+	const writeOut = typeof io?.stdout === 'function' ? io.stdout : (s) => process.stdout.write(s);
+	const writeErr = typeof io?.stderr === 'function' ? io.stderr : (s) => process.stderr.write(s);
 	const parsed = parseArgs(argv);
 	if (parsed.error) {
-		process.stderr.write(cleanText(parsed.error) + '\n');
+		writeErr(cleanText(parsed.error) + '\n');
 		return 2;
 	}
-	const { exitCode, report } = runWeakAreasAudit(parsed.opts);
+	const auditOpts = { ...parsed.opts };
+	if (io?.slopScript) auditOpts.slopScript = io.slopScript;
+	if (io?.coherenceScript) auditOpts.coherenceScript = io.coherenceScript;
+	if (io?.latencyScript) auditOpts.latencyScript = io.latencyScript;
+	if (io?.subTimeoutMs) auditOpts.subTimeoutMs = io.subTimeoutMs;
+	const { exitCode, report } = runWeakAreasAudit(auditOpts);
 	const out = parsed.opts.json ? `${JSON.stringify(report)}\n` : formatHumanReport(report);
-	process.stdout.write(out);
+	writeOut(out);
 	return exitCode;
 }
 
