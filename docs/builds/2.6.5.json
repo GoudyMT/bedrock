@@ -35,7 +35,7 @@
       },
       {
         "title": "Zero-Execution Safety Checks and Owner Approvals",
-        "what": "Layers static YAML and AST safety verification from main with runner regex limits and owner-approved review, plus security diff hashing, 4-condition carry-over, and automatic retest summaries.",
+        "what": "Layers static YAML and pattern-based safety verification from main with runner regex limits and owner-approved review, plus security diff hashing, 4-condition carry-over, and automatic retest summaries.",
         "why": "Safety checks must catch weakened workflows or guard tampering through defense-in-depth without running unreviewed pull request code or stalling on manual retest lines.",
         "before": "Workflow guard lacked static contract checks and security diff hashes, and pull request bodies stalled when retest commit hashes were not copied by hand.",
         "after": "Defense-in-depth layers main static checks (workflows, hooks, guards, all four safe-spawn copies) with runner regex and owner-approved sign-off, 4-condition carry-over, and retest check summaries.",
@@ -109,12 +109,12 @@
     "visuals": [
       {
         "alt": "Chart: Pull Request Parity and Faster Check Slicing showing how Bedrock v2.6.5 matches pull request timing maps to main, blocks silent timeouts, and splits checks into smaller parallel slices",
-        "src": "https://github.com/GoudyMT/bedrock/raw/317d876195a86ef08f5a95a22657a42e69562481/docs/visuals/v2.6.5-ci-gate-parity.svg",
+        "src": "https://github.com/GoudyMT/bedrock/raw/d92890957111cfdb371ed29ef2d3b283e858496c/docs/visuals/v2.6.5-ci-gate-parity.svg",
         "look": "How pull requests measure every changed test in 25-test slices across up to 12 runners, stop cleanly on timeouts, and keep small patches moving."
       },
       {
         "alt": "Chart: Zero-Execution Safety Verification and Owner Approvals showing trusted main static verification, 4-condition owner approval carry-over, and automatic retest visibility",
-        "src": "https://github.com/GoudyMT/bedrock/raw/317d876195a86ef08f5a95a22657a42e69562481/docs/visuals/v2.6.5-security-contract-flow.svg",
+        "src": "https://github.com/GoudyMT/bedrock/raw/d92890957111cfdb371ed29ef2d3b283e858496c/docs/visuals/v2.6.5-security-contract-flow.svg",
         "look": "How Bedrock checks safety rules without running unreviewed pull request code and preserves owner approvals only when all four safety checks hold."
       }
     ]
@@ -134,9 +134,9 @@
     }
   ],
   "verification": [
-    "U1..U6 verified (bd314cd6, 0311ed35 Owner-TTY, 9183015d): 42/42 U1..U6, 37/37 test-check, 26/26 integrity.",
-    "Suite parity: 15/15 hotfix/a1, 10/10 state-gate, 8/8 vendor-parity; integrity 0, strict check 0, scrub clean.",
-    "retest: 9347961, retest: a5055b0, retest: 657e2dc, retest: f6d05d6, retest: d0d2d67, retest: 949998e"
+    "U1..U6 verified (bd314cd6, 0311ed35, 9183015d): 42/42 U1..U6, 37/37 test-check, 26/26 integrity.",
+    "Suite parity: 15/15 hotfix, 10/10 state-gate, 8/8 vendor; retest: 9347961, retest: a5055b0.",
+    "retest: 657e2dc, retest: f6d05d6, retest: d0d2d67, retest: 949998e, retest: a669938"
   ],
   "items": [
     {
@@ -164,10 +164,10 @@
       "reach": "kit",
       "rollback": true,
       "humanCheck": true,
-      "text": "Adds zero-execution AST/YAML security-contract-verify.mjs, state-gate security diff hashing and CRITICAL_SCRIPTS pins, workflow-guard 4-condition carry-over, single-pass pr-body audits, and CI step-summary K367 retest visibility.",
+      "text": "Adds zero-execution pattern/YAML security-contract-verify.mjs, state-gate security diff hashing and CRITICAL_SCRIPTS pins, workflow-guard 4-condition carry-over, single-pass pr-body audits, and CI step-summary K367 retest visibility.",
       "evidence": "scripts/security-contract-verify.mjs, user/kit-tools/state-gate.mjs, .github/workflows/workflow-guard.yml, .github/workflows/pr-body.yml, .github/workflows/ci.yml, user/kit-tools/audits/pr-body-audit.mjs, user/kit-tools/audits/pr-body-audit-lean.mjs, project/.claude/pr-body-audit.mjs, project/.claude/pr-body-audit-lean.mjs, tests/security-contract-verify.test.mjs, tests/workflow-guard-v21.test.mjs, tests/test-integrity.test.mjs",
       "where": "Tier-0 security contract verifier, state-gate critical manifest and security diff hash, workflow-guard, and PR body audits",
-      "before": "Workflow guard lacked static AST/YAML contract verification and security diff hashing, pr-body ran duplicate audit passes, and PR bodies stalled on manual retest SHA lines",
+      "before": "Workflow guard lacked static YAML and pattern-based contract verification and security diff hashing, pr-body ran duplicate audit passes, and PR bodies stalled on manual retest SHA lines",
       "after": "Defense-in-depth layers origin/main static checks (workflows, hooks, guards, all 4 safe-spawn copies) with runner regex and owner-approved sign-off, 4-condition carry-over, single-pass pr-body audit, and GITHUB_STEP_SUMMARY retests",
       "tests": [
         "tests/security-contract-verify.test.mjs::U3 state-gate CRITICAL_SCRIPTS pins test-check.mjs and security-contract-verify.mjs via isCriticalManifestPath",

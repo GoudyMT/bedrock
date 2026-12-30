@@ -11,7 +11,7 @@ Aligns PR timing maps to main, fails closed on test-check timeouts, adds zero-ex
 - Aligns PR map overlay merge and 180s predicted budget enforcement with main, fails closed on strict test-check A2 timeouts with sb.v1, and sizes check slices at 25 tests up to 12 slices.
 
 ### Security
-- Adds zero-execution AST/YAML security-contract-verify.mjs, state-gate security diff hashing and CRITICAL_SCRIPTS pins, workflow-guard 4-condition carry-over, single-pass pr-body audits, and CI step-summary K367 retest visibility.
+- Adds zero-execution pattern/YAML security-contract-verify.mjs, state-gate security diff hashing and CRITICAL_SCRIPTS pins, workflow-guard 4-condition carry-over, single-pass pr-body audits, and CI step-summary K367 retest visibility.
 
 ## 2.6.4 - Board and Memory Plane (2026-12-29)
 
