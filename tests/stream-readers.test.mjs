@@ -874,12 +874,14 @@ test('R17.F1: scrubs secrets, host paths, and traversal across every free-text s
 		fs.writeFileSync(path.join(common, 'kit-guard-open.log'), JSON.stringify({
 			at: '2026-12-30T14:59:50Z', hook: 'edit-fence', cause: `canary-guard-cause ${fakeAnt} ${fakeTrav}`, wouldDeny: true,
 		}) + '\n');
+		fs.writeFileSync(path.join(dir, 'kit.config.json'), JSON.stringify({ leadEditFence: 'leaked-fence-mode' }) + '\n');
 
 		const snap = buildStreamReadersSnapshot({ root: dir, common, nowMs: tNow });
 		const serialized = JSON.stringify(snap);
-		for (const forbidden of [fakeAnt, fakeGh, 'alice', 'key.pem', 'etc/shadow', '../']) {
+		for (const forbidden of [fakeAnt, fakeGh, 'alice', 'key.pem', 'etc/shadow', '../', 'leaked-fence-mode']) {
 			assert.equal(serialized.includes(forbidden), false, `must not leak ${forbidden}`);
 		}
+		assert.equal(snap.streams.agents.leadEditFence, 'shadow');
 		assert.equal(/^[\x20-\x7e]*$/.test(serialized), true);
 		assert.ok(serialized.includes(REDACTED_SECRET));
 		assert.ok(serialized.includes(REDACTED_PATH));
@@ -951,7 +953,7 @@ test('R17.F2: scorecard shadowTrial denies 9 clean, hookFault, canary, and strea
 test('R17.F3: CLI discovers .git common dir after git init, returns seeded unit, and exits 2 with clean stderr on bad or missing --stream', () => {
 	const { dir } = mkTempFixture();
 	try {
-		const gitInit = spawnSync('git', ['init', '-q'], { cwd: dir, encoding: 'utf8', windowsHide: true });
+		const gitInit = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir, encoding: 'utf8', windowsHide: true });
 		assert.equal(gitInit.status, 0, gitInit.stderr);
 		const nowIso = new Date().toISOString();
 		fs.writeFileSync(path.join(dir, '.git', 'kit-events.jsonl'), JSON.stringify({
@@ -1045,6 +1047,7 @@ test('R17.F4: zero-writes invariant verified by content hashes, mtimes, throwing
 		]);
 		const imports = [...src.matchAll(/^\s*import\s+[\s\S]*?\s+from\s+['"]([^'"]+)['"]\s*;/gm)].map((m) => m[1]);
 		assert.ok(imports.length >= 5);
+		assert.equal(imports.includes('./lane-ctl.mjs'), false);
 		for (const spec of imports) {
 			assert.ok(allowlist.has(spec), `unexpected import specifier: ${spec}`);
 		}
