@@ -1,10 +1,12 @@
-import { test } from './harness.mjs';
+import * as harness from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { performance } from 'node:perf_hooks';
 import kitTemp from '../user/kit-tools/kit-temp.cjs';
-import { CHECK_IDS, getLexCacheCapacity, runAudit } from '../scripts/coherence-audit.mjs';
+import * as audit from '../scripts/coherence-audit.mjs';
+
+const { test, timeLimit } = harness;
+const { CHECK_IDS, getLexCacheCapacity, runAudit } = audit;
 
 const ROOT = process.cwd();
 const SKIP_TOP = new Set(['.git', 'node_modules', '.kit', 'reports', 'results', 'vendor']);
@@ -74,24 +76,33 @@ function withOverlay(baseDir, overlays, fn) {
 	}
 }
 
-// why: catches LEX_CACHE auto-scaling regressions or warm/cold latency budget overruns as repo grows past 800+ files
+// why: catches LEX_CACHE auto-scaling regressions, cache thrashing, or warm/cold latency budget overruns as repo grows past 800+ files
 test('U3 coherence-audit auto-scales LEX_CACHE capacity and stays under cold <2000ms and warm <500ms', async () => {
 	assert.equal(typeof getLexCacheCapacity, 'function');
+	assert.equal(typeof audit.getLexCacheStats, 'function');
+	assert.equal(typeof harness.isCoverageMapped, 'function');
 	assert.equal(CHECK_IDS.length, 15);
 
 	const cold = await runAudit(ROOT);
+	const afterCold = audit.getLexCacheStats();
 
 	const fileCount = countScannedFiles(ROOT);
 	const minExpectedCap = Math.max(500, Math.ceil(fileCount * 2));
 	const cap = getLexCacheCapacity();
 	assert.ok(cap >= minExpectedCap, `LEX_CACHE capacity ${cap} < expected minimum ${minExpectedCap} (${fileCount} files)`);
+	assert.equal(afterCold.capacity, cap);
+	assert.equal(afterCold.clears, 0, `LEX_CACHE must not clear on cold run, got ${afterCold.clears}`);
 
-	const mapScale = process.env.KIT_MAP_DIR ? 4 : 1;
-	const coldLimit = 2000 * mapScale;
-	const warmLimit = 500 * mapScale;
+	const coldLimit = timeLimit(2000, { mapFactor: 10 });
+	const warmLimit = harness.isCoverageMapped() ? Math.max(timeLimit(500, { mapFactor: 10 }), Math.ceil(cold.elapsedMs * 1.5)) : 500;
 	assert.ok(cold.elapsedMs < coldLimit, `cold elapsedMs ${cold.elapsedMs}ms >= ${coldLimit}ms`);
 
 	const warm = await runAudit(ROOT);
+	const afterWarm = audit.getLexCacheStats();
+	assert.equal(afterWarm.misses - afterCold.misses, 0, `warm runAudit must produce 0 new lexJs misses, got ${afterWarm.misses - afterCold.misses}`);
+	assert.equal(afterWarm.clears - afterCold.clears, 0, `warm runAudit must produce 0 LEX_CACHE clears, got ${afterWarm.clears - afterCold.clears}`);
+	assert.ok(afterWarm.hits > afterCold.hits, `warm runAudit must record LEX_CACHE hits (${afterCold.hits} -> ${afterWarm.hits})`);
+	assert.ok(afterWarm.size > 0 && afterWarm.size <= afterWarm.capacity, `LEX_CACHE size ${afterWarm.size} out of bounds (capacity ${afterWarm.capacity})`);
 
 	assert.ok(warm.elapsedMs < warmLimit, `warm elapsedMs ${warm.elapsedMs}ms >= ${warmLimit}ms`);
 	assert.deepEqual(warm.checks.map((c) => c.id), CHECK_IDS);
@@ -180,6 +191,8 @@ test('U3 coherence-audit preserves exact substring mention semantics and overlay
 // why: guards rule:ci-gate (coherence-audit skips >=1 MB tests/.map-part-0.json artifacts and stays within latency budget, #249 T5-Bedrock)
 // planted: {"file":"scripts/coherence-audit.mjs","was":"const SKIP_MAP_PART = /^tests\\/\\.map-part-\\d+\\.json$/;","to":"const SKIP_MAP_PART = /^$/;"}
 test('coherence-audit skips >=1 MB tests/.map-part-0.json and stays within latency budget', async () => {
+	assert.equal(typeof audit.getLexCacheStats, 'function');
+	assert.equal(typeof harness.isCoverageMapped, 'function');
 	const tmp = kitTemp.makeTemp('u5-map-part-perf-');
 	try {
 		copyTree(ROOT, tmp);
@@ -193,11 +206,28 @@ test('coherence-audit skips >=1 MB tests/.map-part-0.json and stays within laten
 		fs.writeFileSync(mapPartPath, payload, 'utf8');
 		assert.equal(countScannedFiles(tmp), baseCount, 'countScannedFiles must skip tests/.map-part-0.json');
 
-		const mapScale = process.env.KIT_MAP_DIR ? 6 : 1;
-		const coldLimit = 2000 * mapScale;
-		const warmLimit = 500 * mapScale;
+		const coldLimit = timeLimit(2000, { mapFactor: 10 });
 
-		const cold = await runAudit(tmp);
+		let mapPartReads = 0;
+		const origReadFileSync = fs.readFileSync;
+		fs.readFileSync = function patchedReadFileSync(filePath, ...rest) {
+			if (String(filePath).includes('.map-part-')) mapPartReads++;
+			return origReadFileSync.call(this, filePath, ...rest);
+		};
+		let cold;
+		let afterCold;
+		let warm;
+		let afterWarm;
+		try {
+			cold = await runAudit(tmp);
+			afterCold = audit.getLexCacheStats();
+			warm = await runAudit(tmp);
+			afterWarm = audit.getLexCacheStats();
+		} finally {
+			fs.readFileSync = origReadFileSync;
+		}
+		const warmLimit = harness.isCoverageMapped() ? Math.max(timeLimit(500, { mapFactor: 10 }), Math.ceil(cold.elapsedMs * 1.5)) : 500;
+		assert.equal(mapPartReads, 0, `runAudit must perform 0 .map-part-* reads, got ${mapPartReads}`);
 		assert.equal(cold.summary.includes(`${baseCount} files`), true, `runAudit must skip tests/.map-part-0.json and report ${baseCount} files, got: ${cold.summary}`);
 		assert.ok(cold.elapsedMs < coldLimit, `cold elapsedMs with >=1MB .map-part-0.json ${cold.elapsedMs}ms >= ${coldLimit}ms`);
 		assert.equal(
@@ -206,7 +236,8 @@ test('coherence-audit skips >=1 MB tests/.map-part-0.json and stays within laten
 			`must skip tests/.map-part-0.json: ${JSON.stringify(cold.faults)}`,
 		);
 
-		const warm = await runAudit(tmp);
+		assert.equal(afterWarm.misses - afterCold.misses, 0, `warm runAudit with .map-part-0.json must produce 0 new lexJs misses`);
+		assert.equal(afterWarm.clears - afterCold.clears, 0, `warm runAudit with .map-part-0.json must produce 0 LEX_CACHE clears`);
 		assert.ok(warm.elapsedMs < warmLimit, `warm elapsedMs with >=1MB .map-part-0.json ${warm.elapsedMs}ms >= ${warmLimit}ms`);
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });

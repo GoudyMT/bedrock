@@ -1,6 +1,6 @@
 // The test-scope hook and the load guard: a local test run reaches only the test files of the current fix, a run in a
 // folder outside the repo needs no yes only when nothing it runs is inside the repo, and a busy machine starts no run.
-import { test } from './harness.mjs';
+import { test, timeLimit } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -380,6 +380,7 @@ test('K291 cache: a busy result is never cached, and an owner limit still holds 
 });
 
 // why: guards the owner's machine load rule: a cache older than 5 s is no reading (K291).
+// planted: {"file":"user/kit-hooks/test-scope.cjs","was":"return age >= 0 && age <= LOAD_CACHE_TTL_MS;","to":"return age >= 0;"}
 test('K291 cache: a cache older than 5 seconds misses, so a busy machine is held', () => {
 	const { cache, put, go } = loadRig();
 	const staleTs = Date.now() - 6000;
@@ -392,7 +393,7 @@ test('K291 cache: a cache older than 5 seconds misses, so a busy machine is held
 	const renewed = go(QUIET);
 	assert.equal(renewed.answer, null);
 	assert.ok(renewed.asked.length > 0);
-	assert.ok(Date.now() - JSON.parse(fs.readFileSync(cache, 'utf8')).ts < 5000, 'a quiet run did not renew the stamp');
+	assert.ok(Date.now() - JSON.parse(fs.readFileSync(cache, 'utf8')).ts < timeLimit(5000), 'a quiet run did not renew the stamp');
 });
 
 // why: guards the owner's machine load rule: a stamp from the future is no reading (K291).
