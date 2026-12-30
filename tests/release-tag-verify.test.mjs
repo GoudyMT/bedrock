@@ -105,13 +105,47 @@ test('release-tag-verify enforces first-parent VERSION bump on tag, watches rele
 		const tagOk = verifyReleaseTag({ mode: 'tag', tag: 'v2.4.5', head: 'HEAD', checkTagHead: true, root: dir });
 		assert.equal(tagOk.ok, true, JSON.stringify(tagOk));
 
-		// Non-VERSION commit tagged v2.4.5 -> fails first-parent VERSION bump check.
+		// 0-bump hotfix descendant commit after a real VERSION bump:
+		// (1) tag still pointing at prior bump commit fails --check-tag-head;
+		// (2) moving tag v2.4.5 onto the hotfix descendant passes --check-tag-head;
+		// (3) wrong tag version still fails.
 		fs.writeFileSync(path.join(dir, 'README.md'), 'touch\n');
 		sh(dir, 'add', 'README.md');
-		sh(dir, 'commit', '-qm', 'non-version commit');
-		const tagBad = verifyReleaseTag({ mode: 'tag', tag: 'v2.4.5', head: 'HEAD', root: dir });
-		assert.equal(tagBad.ok, false);
-		assert.match(tagBad.faults.join('\n'), /first-parent VERSION bump|did not bump VERSION/);
+		sh(dir, 'commit', '-qm', 'hotfix descendant commit');
+		const shaHotfix = sh(dir, 'rev-parse', 'HEAD');
+		const tagMismatch = verifyReleaseTag({ mode: 'tag', tag: 'v2.4.5', head: 'HEAD', checkTagHead: true, root: dir });
+		assert.equal(tagMismatch.ok, false);
+		assert.match(tagMismatch.faults.join('\n'), /does not match HEAD/);
+
+		sh(dir, 'tag', '-f', 'v2.4.5', shaHotfix);
+		const tagHotfixOk = verifyReleaseTag({ mode: 'tag', tag: 'v2.4.5', head: 'HEAD', checkTagHead: true, root: dir });
+		assert.equal(tagHotfixOk.ok, true, JSON.stringify(tagHotfixOk));
+
+		const tagWrongVer = verifyReleaseTag({ mode: 'tag', tag: 'v2.4.9', head: 'HEAD', checkTagHead: true, root: dir });
+		assert.equal(tagWrongVer.ok, false);
+		assert.match(tagWrongVer.faults.join('\n'), /does not match VERSION=2\.4\.5/);
+
+		// Non-bump first-parent VERSION touch (parent already has the same VERSION) -> fails closed,
+		// both directly on the no-op VERSION commit and on a subsequent hotfix descendant.
+		sh(dir, 'checkout', '-q', '-b', 'noop-version-touch');
+		fs.writeFileSync(path.join(dir, 'VERSION'), '2.4.5 \n');
+		sh(dir, 'commit', '-qam', 'no-op VERSION whitespace touch');
+		const shaNoop = sh(dir, 'rev-parse', 'HEAD');
+		sh(dir, 'tag', '-f', 'v2.4.5', shaNoop);
+		const tagNoop = verifyReleaseTag({ mode: 'tag', tag: 'v2.4.5', head: 'HEAD', checkTagHead: true, root: dir });
+		assert.equal(tagNoop.ok, false);
+		assert.match(tagNoop.faults.join('\n'), /first-parent VERSION commit .* did not bump VERSION \(parent is already 2\.4\.5\)/);
+
+		fs.writeFileSync(path.join(dir, 'README.md'), 'touch 2\n');
+		sh(dir, 'commit', '-qam', 'descendant after no-op VERSION touch');
+		sh(dir, 'tag', '-f', 'v2.4.5', sh(dir, 'rev-parse', 'HEAD'));
+		const tagNoopDesc = verifyReleaseTag({ mode: 'tag', tag: 'v2.4.5', head: 'HEAD', checkTagHead: true, root: dir });
+		assert.equal(tagNoopDesc.ok, false);
+		assert.match(tagNoopDesc.faults.join('\n'), /first-parent VERSION commit .* did not bump VERSION \(parent is already 2\.4\.5\)/);
+
+		// Return to main at shaHotfix (with v2.4.5 restored on shaHotfix) for PR/push checks below.
+		sh(dir, 'checkout', '-q', 'main');
+		sh(dir, 'tag', '-f', 'v2.4.5', shaHotfix);
 
 		// PR mode skips when VERSION is unchanged even if another WATCHED_PATH changes (U4 hotfix decoupling),
 		// while --always and explicit VERSION bumps stay 100% hard-blocking.
