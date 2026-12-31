@@ -106,9 +106,14 @@
     ],
     "visuals": [
       {
-        "alt": "Chart: Seven-Tab Build Dashboard and Stage Report Card across all 7 live tabs and 10 live feeds",
-        "src": "https://github.com/GoudyMT/bedrock/raw/f50add3d502662d81fb472a3397d7f2cd915eb64/docs/visuals/v2.7.0-dashboard-overview.svg",
-        "look": "How Bedrock v2.7.0 organizes the top metrics strip, scrollable worker rail, seven steady stage tabs, and three slide-over drawers on one local page."
+        "alt": "Screenshot: seven-tab-slate-dashboard: live v2.7.0 Build tab showing 4 lanes, 4 KPI sparklines, Build eval A+, and worker rail",
+        "src": "https://github.com/GoudyMT/bedrock/raw/36da0d0f2cfb926e844398658a32edddf355b37e/docs/visuals/v2.7.0-dashboard-build.png",
+        "look": "The live v2.7.0 Build tab rendered from the local server with 4 KPI sparklines, Build eval A+ pill, scrollable worker rail, and 4 build lanes."
+      },
+      {
+        "alt": "Screenshot: memory-contrib-and-browser-sandbox: live v2.7.0 Tab 7 Memory showing Contributed and Reused columns and Curator L3 saves",
+        "src": "https://github.com/GoudyMT/bedrock/raw/36da0d0f2cfb926e844398658a32edddf355b37e/docs/visuals/v2.7.0-dashboard-memory.png",
+        "look": "The live v2.7.0 Tab 7 Memory view showing read-only vs writable shelves, Curator L3 saves, and split Contributed and Reused role hit rates."
       },
       {
         "alt": "Chart: Read-Only Feed, Memory Split, and Browser Safety Rails with 86 new tests and 0 disk writes",
@@ -133,7 +138,7 @@
   ],
   "verification": [
     "All 11 units pass across 25 files (20 created, 5 edited, 0 CRITICAL, $0 recall cost); 86 new tests pass alongside 4987 existing tests (5073 total).",
-    "retest: dda443d, retest: cd050f1, retest: 4f6697e"
+    "retest: dda443d, retest: cd050f1, retest: 4f6697e, retest: 6c561da"
   ],
   "items": [
     {
@@ -274,21 +279,27 @@
   },
   "release": {
     "brand": "Bedrock",
-    "headline": "Bedrock v2.7.0 adds the seven-tab build dashboard, live stage grades, read-only message feed, and memory split.",
+    "headline": "Bedrock v2.7.0 adds the seven-tab dashboard, live stage grades, read-only feed, and memory split.",
     "items": [
-      "Serves all seven steady build views on one local page with metrics, worker rail, drawers, and live stage grades.",
-      "Adds a bounded 512 KB read-only message feed, split Contributed and Reused memory columns, and dual-hash script safety."
+      "Serves seven steady build views on one local page with metrics, worker rail, drawers, and stage grades.",
+      "Adds a 512 KB read-only message feed, split Contributed and Reused columns, and dual-hash safety."
     ],
     "supportingItems": [
-      "Adds 86 new tests across 11 suites with zero core rule or gate edits.",
+      "Keeps legacy fallback intact with zero core rule edits.",
       "Ships strictly read-only with zero writes and zero new packages."
     ],
-    "safety": "Dual-hash script lock, zero raw markup writes, 512 KB link-safe cap, and local read-only access.",
-    "visualCaption": "Two plain-English diagrams of the seven-tab dashboard and safety rails."
+    "safety": "Dual-hash script lock, zero raw markup writes, 512 KB cap, and local read-only access.",
+    "visualCaption": "Live Build and Memory screenshots plus a safety diagram."
   },
   "sweep": {
     "tier": "Feature (standard)",
     "commit": "f50add3d502662d81fb472a3397d7f2cd915eb64",
+    "deltaReview": {
+      "from": "f50add3d502662d81fb472a3397d7f2cd915eb64",
+      "to": "36da0d0f2cfb926e844398658a32edddf355b37e",
+      "reviewers": 1,
+      "outcome": "pass"
+    },
     "dimensions": [
       {
         "name": "Privacy",
@@ -308,7 +319,7 @@
       },
       {
         "name": "Gaps, scaling, test value",
-        "result": "86 new tests pass alongside 4987 existing checks (5073 total); test-integrity exit 0; state-gate 25/25 0-CRITICAL."
+        "result": "86 new tests pass alongside 4987 existing checks (5073 total); 0 undefined CSS classes; state-gate 25/25 0-CRITICAL."
       },
       {
         "name": "Alignment",
