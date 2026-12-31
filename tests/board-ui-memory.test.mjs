@@ -320,3 +320,23 @@ test('module source enforces pure ASCII, zero external URLs, zero unsafe sinks, 
     assert.equal(new RegExp(pat, 'i').test(src), false, `banned pattern found: ${pat}`);
   }
 });
+
+// why: guards the owner's locked v2.7.0 contract: Tab 7 Memory maps real memory-contrib.mjs object-keyed byRole
+test('Agent hit rates renders real object-keyed byRole from memory-contrib', () => {
+  const html = renderMemoryTab({
+    memory: {
+      contributions: {
+        totals: { contributed: 7, reused: 5 },
+        byRole: {
+          lead: { role: 'lead', contributed: 4, reused: 3 },
+          worker: { role: 'worker', contributed: 3, reused: 2 },
+        },
+      },
+    },
+  }, { view: 'rates' });
+  assert.equal(html.includes('lead'), true);
+  assert.equal(html.includes('worker'), true);
+  assert.equal(html.includes('>4<'), true);
+  assert.equal(html.includes('>3<'), true);
+  assert.equal(html.includes('7 saved'), true);
+});

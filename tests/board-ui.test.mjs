@@ -202,3 +202,13 @@ test('integrated U3, U4, U9 features and custom opts.cspHeader are rendered prop
 		'opts.cspHeader must be HTML-escaped and reflected in CSP meta tag',
 	);
 });
+
+// why: guards the owner's locked v2.7.0 contract: client SSE hydrator listens for real server event names
+test('V270_CLIENT_SCRIPT subscribes to real board SSE events and maps stages safely', () => {
+	assert.equal(V270_CLIENT_SCRIPT.includes("'stream:agentFeed'"), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes("'stream:scorecard'"), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes("'build-stage'"), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes("'memory:fault'"), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes('STAGE_TAB_MAP'), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes('unwrapStreamFrame'), true);
+});

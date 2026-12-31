@@ -282,3 +282,36 @@ test('renderAgentsRail enforces cacheHitPct thresholds, passive countdown, and S
 	assert.equal(devHtml.includes('T1'), true, 'Dev mode may show tier tags');
 	assert.equal(devHtml.includes('Keepalive active'), true, 'may show keepalive only when keeperEnabled && maxPings > 0');
 });
+
+// why: guards the owner's locked v2.7.0 contract: Build eval pill maps real stage-scorecard.mjs topBarPill shape
+test('renderTopHalf Build eval pill maps real stage-scorecard topBarPill shape', () => {
+	const html = renderTopHalf({
+		streams: {
+			scorecard: {
+				stageGrades: {
+					buildKey: 'v2.7.0',
+					topBarPill: {
+						label: 'Stage Grade',
+						activeStage: 'ci',
+						activeGrade: 'A',
+						splitBadge: '84/16',
+						dropdown: {
+							stages: [
+								{ stage: 'build', grade: 'A+' },
+								{ stage: 'sweep', grade: 'A-' },
+								{ stage: 'ci', grade: 'A' },
+								{ stage: 'release', grade: '--' },
+							],
+						},
+					},
+				},
+			},
+		},
+	});
+	assert.equal(html.includes('Build eval'), true);
+	assert.equal(html.includes('Stage Grade'), false);
+	assert.equal(html.includes('CI A'), true, 'must map activeStage ci -> CI');
+	assert.equal(html.includes('Split 84/16'), true, 'must map splitBadge');
+	assert.equal(html.includes('A+'), true, 'must map dropdown.stages grades');
+	assert.equal(html.includes('A-'), true, 'must map sweep grade');
+});
