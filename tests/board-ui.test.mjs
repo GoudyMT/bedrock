@@ -210,6 +210,70 @@ test('integrated U3, U4, U9 features and custom opts.cspHeader are rendered prop
 		true,
 		'opts.cspHeader must be HTML-escaped and reflected in CSP meta tag',
 	);
+
+	// Mechanical CSS coverage: every class emitted across all 7 tabs and drawers must be defined in embedded CSS
+	const richHtml = renderV270Html({
+		branch: 'feat/v270-dashboard',
+		state: 'CI active',
+		reachedStages: ['build', 'sweep', 'ci', 'release'],
+		asks: [{ id: 'ask-1', title: 'Approve merge', summary: 'Owner tap', age: '2m', href: '/approve' }],
+		kpis: {
+			accuracy: { value: '100%', sub: '7 clean runs', delta: '+2%', tone: 'good', points: [96, 98, 100] },
+			time: { value: '18m', sub: 'Build + wrap-up', delta: '-3m', tone: 'good', points: [24, 21, 18] },
+			cost: { value: '$1.42', sub: '$0 K198', delta: '-$0.14', tone: 'neutral', points: [1.6, 1.5, 1.42] },
+			drift: { value: '0', sub: '0 slipped', delta: '0', tone: 'good', points: [1, 0, 0] },
+		},
+		agents: [
+			{ id: 'lead-1', name: 'Lead', role: 'lead', status: 'active', cacheHitPct: 96, contextPct: 42, cacheTtlSec: 1200, tier: 'T1', task: 'U11' },
+		],
+		lanes: [
+			{ id: 1, units: [{ id: 'U1', title: 'Stage grades', wave: 'W1', status: 'done' }] },
+		],
+		streams: {
+			scorecard: {
+				cleanRun: true,
+				streak: 7,
+				streakTarget: 10,
+				stageGrades: {
+					buildKey: 'v2.7.0',
+					topBarPill: { activeStage: 'CI', activeGrade: 'A+', splitBadge: '90/10' },
+					scorecardTab: {
+						overallGrade: 'A+',
+						stages: [{ stage: 'Build', status: 'complete', grade: 'A+', durMin: 18, sharePct: 90 }],
+						split: { target: '80/20', buildPct: 90, wrapUpPct: 10 },
+					},
+				},
+			},
+			agentFeed: {
+				seq: 3,
+				openDecisionsCount: 1,
+				items: [{ id: 'ev-1', from: 'lead', to: 'hub', cls: 'C1', kind: 'decision', decisionState: 'open', key: 'decision:u11', summary: 'Ready' }],
+			},
+		},
+		memory: {
+			totalVerified: 6,
+			shelf: { totalCards: 6, byLayer: { L1: 2, L2: 2, L3: 2 } },
+			rows: [{ kind: 'mem:use', cardId: 'l3-1', layer: 'L3', role: 'builder', score: 8.4, at: '2026-12-30T12:00:00Z' }],
+			contributions: {
+				totals: { contributed: 4, reused: 3 },
+				byRole: { lead: { contributed: 2, reused: 1 }, builder: { contributed: 2, reused: 2 } },
+			},
+		},
+	}, { tab: 'memory' });
+	const styleMatch = richHtml.match(/<style>([\s\S]*?)<\/style>/);
+	assert.ok(styleMatch, 'embedded <style> block must exist');
+	const defined = new Set();
+	for (const m of styleMatch[1].matchAll(/\.([A-Za-z_][A-Za-z0-9_-]*)/g)) {
+		defined.add(m[1]);
+	}
+	const bodyHtml = richHtml.slice(richHtml.indexOf('</style>') + 8, richHtml.indexOf('<script>'));
+	const missing = new Set();
+	for (const m of bodyHtml.matchAll(/class="([^"]+)"/g)) {
+		for (const tok of m[1].split(/\s+/)) {
+			if (tok && !defined.has(tok)) missing.add(tok);
+		}
+	}
+	assert.deepEqual([...missing].sort(), [], `undefined CSS classes found: ${[...missing].sort().join(', ')}`);
 });
 
 // why: guards the owner's locked v2.7.0 contract: client SSE hydrator listens for real server event names

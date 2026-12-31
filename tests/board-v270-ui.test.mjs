@@ -215,6 +215,34 @@ test('GET /api/snapshot includes streams.agentFeed, live streams.scorecard.stage
 		snap.memory.contributions === null || typeof snap.memory.contributions === 'object',
 		'memory.contributions must be an object or null',
 	);
+
+	// Live streams.* adapter check: verify seeded server populates Build lanes, Agents rail, KPIs, and Build eval on GET /
+	const nowMs = Date.now();
+	const iso = (s) => new Date(nowMs + s * 1000).toISOString();
+	fs.mkdirSync(path.join(ws.root, 'docs', 'ledger'), { recursive: true });
+	fs.writeFileSync(path.join(ws.common, 'kit-lane-state.json'), JSON.stringify({
+		epoch: 2,
+		lanes: {
+			L1: { lane: 'L1', role: 'builder', units: 2, files: ['user/kit-tools/board-ui.mjs'], status: 'done' },
+			L2: { lane: 'L2', role: 'builder', units: 1, files: ['user/kit-tools/agent-feed.mjs'], status: 'active' },
+		},
+	}) + '\n', 'utf8');
+	fs.writeFileSync(path.join(ws.common, 'kit-leases.json'), JSON.stringify({
+		leases: [{ id: 'lead-v270', role: 'lead', unit: 'U11', session: 'sess-lead', expiresAt: iso(1800), expiresAtMs: nowMs + 1800000 }],
+	}) + '\n', 'utf8');
+	fs.writeFileSync(path.join(ws.common, 'kit-spend-state.json'), JSON.stringify({
+		run: 'v2.7.0', runSpawns: 11, usdRun: 1.42, apiUsdRun: 0.84, subEqUsdRun: 0.58,
+	}) + '\n', 'utf8');
+	fs.writeFileSync(path.join(ws.root, 'docs', 'ledger', 'runs.jsonl'), [
+		JSON.stringify({ ver: '2.6.6', build: '2.6.6', ts: '2026-12-30T13:44:00Z', evRef: 'EVT-0847', cleanRun: true, streak: 6, apiUsd: 0.96, subEqUsd: 0.62, exp: 0 }),
+		JSON.stringify({ ver: '2.7.0', build: '2.7.0', ts: '2026-12-30T23:06:00Z', evRef: 'EVT-0852', cleanRun: true, streak: 7, apiUsd: 0.84, subEqUsd: 0.58, exp: 0 }),
+	].join('\n') + '\n', 'utf8');
+
+	const htmlRes = await httpRequest({ port, reqPath: '/?tab=build', headers: { Host: `127.0.0.1:${port}` } });
+	assert.equal(htmlRes.status, 200);
+	assert.equal(htmlRes.body.includes('No agents yet'), false, 'Agents rail must populate from live streams.agents');
+	assert.equal(htmlRes.body.includes('Waiting for first Stage 0 event'), false, 'Build tab must populate from live streams.build');
+	assert.equal(htmlRes.body.includes('$1.42'), true, 'Cost KPI must reflect live spendState usdRun');
 });
 
 // why: guards the owner's locked v2.7.0 contract: read-only GET-only dashboard server and v2.7.0 CSP header on 405 responses
