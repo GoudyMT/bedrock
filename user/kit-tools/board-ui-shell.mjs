@@ -1,5 +1,23 @@
-// V270-DASHBOARD (v2.7.0) Unit U3: Slate Tonal shell, persistent top half, tab bar, and agents rail.
+// V270-DASHBOARD (v2.7.0) Unit U3 / V271 U0a: Slate Tonal shell, canonical tokens, popovers, tab bar, and agents rail.
 // Pure ASCII, read-only HTML rendering, zero external URLs, zero mutation forms.
+
+import {
+	LOCKED_GEOMETRY,
+	DESIGN_TOKENS,
+	WIREFRAME_MANIFEST_SHA256,
+	ROOT_SELECTOR,
+	DEFINED_CSS_CLASSES,
+	LOCKED_SHELL_CSS,
+} from './board-ui-tokens.mjs';
+
+export {
+	LOCKED_GEOMETRY,
+	DESIGN_TOKENS,
+	WIREFRAME_MANIFEST_SHA256,
+	ROOT_SELECTOR,
+	DEFINED_CSS_CLASSES,
+	LOCKED_SHELL_CSS,
+};
 
 export const rollbackLatchPath = null;
 
@@ -103,6 +121,14 @@ function renderSparklineSvg(points, tone) {
 			'</svg>'
 		);
 	}
+	if (nums.length === 1) {
+		return (
+			`<svg class="kpi-spark" width="42" height="16" viewBox="0 0 42 16" aria-hidden="true">` +
+			`<line x1="2" y1="8" x2="40" y2="8" stroke="${color}" stroke-width="1.35" stroke-opacity="0.45"/>` +
+			`<rect x="19.5" y="6.5" width="3" height="3" fill="${color}"/>` +
+			`</svg>`
+		);
+	}
 	const min = Math.min(...nums);
 	const max = Math.max(...nums);
 	const span = max - min || 1;
@@ -126,11 +152,15 @@ function renderSparklineSvg(points, tone) {
 	);
 }
 
+const TOKEN_CSS_DECLS = Object.entries(DESIGN_TOKENS)
+	.map(([k, v]) => `  ${k}: ${v};`)
+	.join('\n');
+
 export const SLATE_TONAL_CSS = `
 *, *::before, *::after { box-sizing: border-box; }
 html, body {
   margin: 0; padding: 0;
-  background: #070a0f;
+  background: #0c0f15;
   color: #e6edf3;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   -webkit-text-size-adjust: 100%;
@@ -140,30 +170,20 @@ html, body {
 .hidden { display: none !important; }
 
 .board {
-  --bg: #0c0f15;
-  --surf: #131924;
-  --elev: #192130;
-  --hover: #1d2637;
-  --bdr: #202a3b;
-  --bdr-hi: #2e3d55;
-  --hair: #1b2331;
-  --ink: #e6edf3;
-  --muted: #93a0b2;
-  --dim: #68758a;
-  --ok: #5aa882;
-  --warn: #b8944c;
-  --crit: #e05d65;
-  --blue: #5b9bf8;
-  --purple: #a78bfa;
-  --r-frame: 10px;
-  --r-card: 7px;
-  --r-inner: 5px;
-  --r-badge: 4px;
-  --r-bar: 3px;
+${TOKEN_CSS_DECLS}
+  --surf: var(--surface);
+  --bdr: var(--border);
+  --bdr-hi: var(--border-hi);
+  --hair: var(--hairline);
+  --ok: var(--green);
+  --warn: var(--gold);
+  --crit: var(--red);
+  --hover-legacy: #1d2637;
   position: relative;
-  width: 100%;
-  max-width: 760px;
-  height: 640px;
+  width: ${LOCKED_GEOMETRY.width}px;
+  max-width: ${LOCKED_GEOMETRY.width}px;
+  height: ${LOCKED_GEOMETRY.height}px;
+  min-height: ${LOCKED_GEOMETRY.height}px;
   margin: 0 auto;
   background: var(--bg);
   border: 1px solid #242e40;
@@ -204,13 +224,18 @@ html, body {
   0%, 100% { border-color: rgba(224,93,101,0.85); box-shadow: 0 0 0 0 rgba(224,93,101,0.25), inset 0 0 10px rgba(224,93,101,0.09); }
   50% { border-color: rgba(224,93,101,0.34); box-shadow: 0 0 0 3px rgba(224,93,101,0), inset 0 0 3px rgba(224,93,101,0.02); }
 }
+@keyframes dotBeacon {
+  0%, 100% { opacity: 1; box-shadow: 0 0 0 3px rgba(224,93,101,0.28); }
+  50% { opacity: 0.4; box-shadow: 0 0 0 0 rgba(224,93,101,0); }
+}
 .is-tier0-tick { animation: routineFade 700ms ease-out; }
 .is-tier1-watch { animation: watchArrival 1.6s ease-out 1; }
 .is-beacon { animation: criticalBeacon 1.9s ease-in-out infinite; }
+.is-dot-beacon { animation: dotBeacon 1.9s ease-in-out infinite; }
 
 /* Header */
 .b-head {
-  height: 26px; flex-shrink: 0;
+  height: 24px; flex-shrink: 0;
   display: flex; align-items: center; justify-content: space-between;
   padding-bottom: 5px; border-bottom: 1px solid var(--hair);
 }
@@ -218,6 +243,9 @@ html, body {
 .b-title { font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; }
 .b-branch { font-size: 10px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .b-head-r { display: flex; align-items: center; gap: 10px; font-size: 9.5px; color: var(--muted); flex-shrink: 0; }
+.b-status { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); }
+.b-sound { background: none; border: none; color: var(--muted); font: inherit; cursor: pointer; padding: 0; }
+.b-sound:hover { color: var(--ink); }
 .mode-toggle { display: inline-flex; background: var(--surf); border: 1px solid var(--bdr); border-radius: var(--r-badge); padding: 1px; gap: 1px; }
 .mode-btn {
   background: none; border: none; color: var(--dim); font: inherit; font-size: 8.5px;
@@ -229,14 +257,19 @@ html, body {
 .anchor { position: relative; flex-shrink: 0; }
 .b-needs {
   background: var(--surf); border: 1px solid var(--bdr); border-radius: var(--r-card);
-  padding: 6px 10px; min-height: 44px; max-height: 44px; overflow-y: auto;
+  padding: 6px 10px; min-height: 34px; max-height: 60px; overflow-y: auto;
   display: flex; flex-direction: column; justify-content: center; gap: 3px;
 }
 .b-needs.has-ask {
   background: linear-gradient(135deg, rgba(224,93,101,0.10) 0%, var(--surf) 74%);
   border-color: rgba(224,93,101,0.52);
+  min-height: 52px;
 }
+.b-needs-h { display: flex; align-items: center; justify-content: space-between; font-size: 9.5px; font-weight: 600; color: var(--ink); }
+.b-needs-lbl { display: inline-flex; align-items: center; gap: 6px; }
+.b-needs-meta { font-size: 8.5px; color: var(--dim); font-weight: 400; }
 .b-needs-clear { display: flex; align-items: center; justify-content: space-between; font-size: 9.5px; color: var(--muted); }
+.b-needs-ok { display: inline-flex; align-items: center; gap: 6px; }
 .needs-item { font-size: 9.5px; }
 .needs-summary {
   list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer;
@@ -257,11 +290,12 @@ html, body {
 .b-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; flex-shrink: 0; }
 .kpi-btn {
   border: 1px solid var(--bdr); border-radius: var(--r-card);
-  padding: 6px 9px; height: 58px; display: flex; flex-direction: column; justify-content: space-between;
-  cursor: pointer; text-align: left; color: inherit; font-family: inherit;
+  padding: 6px 9px; height: 52px; display: flex; flex-direction: column; justify-content: space-between;
+  cursor: pointer; text-align: left; color: inherit; font-family: inherit; font-size: 9px;
   transition: background 110ms ease, border-color 120ms ease;
 }
 .kpi-btn:hover { background: var(--elev); border-color: var(--bdr-hi); }
+.kpi-btn.is-open { border-color: var(--blue); box-shadow: 0 0 0 1px rgba(91,155,248,0.55); }
 .kpi-top { display: flex; justify-content: space-between; align-items: center; font-size: 9px; color: var(--muted); }
 .kpi-mid { display: flex; align-items: flex-end; justify-content: space-between; gap: 4px; }
 .kpi-val { font-size: 15px; font-weight: 600; line-height: 1.05; }
@@ -275,10 +309,11 @@ html, body {
 .b-pills { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; flex-shrink: 0; }
 .pill-btn, .pill-details {
   position: relative; background: var(--surf); border: 1px solid var(--bdr); border-radius: var(--r-card);
-  padding: 5px 9px; height: 38px; display: flex; flex-direction: column; justify-content: center; gap: 2px;
-  cursor: pointer; text-align: left; color: inherit; font-family: inherit; min-width: 0;
+  padding: 5px 8px; height: 40px; display: flex; flex-direction: column; justify-content: center; gap: 2px;
+  cursor: pointer; text-align: left; color: inherit; font-family: inherit; font-size: 8.5px; min-width: 0;
 }
 .pill-btn:hover, .pill-details:hover { background: var(--elev); border-color: var(--bdr-hi); }
+.pill-btn.is-open { border-color: var(--blue); box-shadow: 0 0 0 1px rgba(91,155,248,0.55); }
 .pill-details > summary { list-style: none; display: flex; flex-direction: column; gap: 2px; cursor: pointer; }
 .pill-details > summary::-webkit-details-marker { display: none; }
 .pill-top { display: flex; justify-content: space-between; align-items: center; gap: 4px; font-size: 8.5px; color: var(--muted); }
@@ -312,18 +347,22 @@ html, body {
 
 /* Tab bar */
 .b-tabs {
-  height: 27px; flex-shrink: 0;
+  height: 26px; flex-shrink: 0;
   display: flex; align-items: center; justify-content: space-between;
   border-bottom: 1px solid var(--bdr); font-size: 10px;
 }
-.b-tabs-l { display: flex; align-items: center; gap: 13px; }
+.b-tabs-l { display: flex; align-items: center; gap: 12px; }
 .tab-item {
-  color: var(--muted); font-weight: 500; height: 27px; display: inline-flex; align-items: center; gap: 5px;
+  color: var(--muted); font-weight: 500; height: 26px; display: inline-flex; align-items: center; gap: 4px;
   border-bottom: 2px solid transparent; background: none; border-top: none; border-left: none; border-right: none;
   padding: 0; font-family: inherit; font-size: inherit; cursor: pointer;
 }
 .tab-item.is-active { color: var(--ink); border-bottom-color: var(--blue); }
 .tab-item.is-locked { color: #3d485a; cursor: not-allowed; }
+.tab-ind { font-size: 9px; line-height: 1; }
+.tab-ind-done { color: var(--ok); }
+.tab-ind-active { color: var(--blue); }
+.tab-ind-mem { color: var(--ok); }
 .tab-r { display: flex; align-items: center; gap: 5px; }
 .log-btn {
   font-size: 8.5px; font-weight: 500; color: var(--muted); background: var(--surf);
@@ -335,7 +374,7 @@ html, body {
 /* 2-column bounded workspace */
 .workspace {
   flex: 1; min-height: 0; position: relative;
-  display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: 8px;
+  display: grid; grid-template-columns: 184px minmax(0, 1fr); gap: 8px;
 }
 .col-box {
   position: relative; background: var(--surf); border: 1px solid var(--bdr);
@@ -373,20 +412,35 @@ html, body {
 
 /* Popovers, drawers, tooltips */
 .popover {
-  position: absolute; top: calc(100% + 5px); right: 0; min-width: 210px;
+  position: absolute; top: calc(100% + 5px); right: 0; width: 282px; max-width: calc(100% - 8px);
   background: #161e2c; border: 1px solid #32425c; border-radius: var(--r-card);
-  padding: 8px 10px; z-index: 40; box-shadow: 0 18px 42px rgba(0,0,0,0.72);
-  display: flex; flex-direction: column; gap: 4px; font-size: 9px;
+  padding: 10px 11px; z-index: 40; box-shadow: 0 18px 42px rgba(0,0,0,0.72);
+  display: flex; flex-direction: column; gap: 5.5px; font-size: 9px;
 }
+.popover[hidden] { display: none !important; }
+.popover.is-open { display: flex; }
+.popover.align-left { left: 0; right: auto; }
+.popover.align-right { right: 0; left: auto; }
+.pop-h { display: flex; justify-content: space-between; align-items: center; padding-bottom: 5px; border-bottom: 1px solid var(--hair); font-weight: 600; font-size: 10px; color: var(--ink); }
 .pop-kv { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .pop-kv span:first-child { color: var(--muted); }
-.pop-kv span:last-child { color: var(--ink); font-weight: 500; }
-.side-drawer {
-  position: absolute; top: 0; right: 0; bottom: 0; width: 274px;
+.pop-kv span:last-child { color: var(--ink); font-weight: 500; text-align: right; }
+.pop-why { font-size: 8.5px; color: var(--muted); line-height: 1.4; padding-top: 5px; border-top: 1px solid var(--hair); }
+.pop-foot { display: flex; justify-content: space-between; align-items: center; padding-top: 5px; border-top: 1px solid var(--hair); font-size: 8px; color: var(--dim); }
+.workspace .drawer-scrim, .drawer-scrim {
+  position: absolute; inset: 0; background: rgba(7, 10, 15, 0.52);
+  z-index: 35; display: none;
+}
+.workspace .drawer-scrim.is-open, .drawer-scrim.is-open { display: block; }
+.workspace .overlay-drawer, .overlay-drawer, .side-drawer {
+  position: absolute; top: 0; right: 0; bottom: 0; width: 274px; max-width: calc(100% - 12px);
   background: #161e2c; border: 1px solid #32425c; border-radius: var(--r-card);
   padding: 9px 10px; z-index: 40; box-shadow: -14px 0 36px rgba(0,0,0,0.72);
-  display: flex; flex-direction: column; gap: 6px;
+  display: none; flex-direction: column; gap: 6px; overflow: hidden;
 }
+.workspace .overlay-drawer.is-open, .overlay-drawer.is-open { display: flex; }
+.side-drawer { display: flex; }
+.feed-drawer, .workspace .overlay-drawer.feed-drawer { width: 356px; max-width: calc(100% - 12px); }
 .has-tip { position: relative; }
 .has-tip::after {
   content: attr(data-tip);
@@ -409,12 +463,15 @@ html, body {
   padding: 2.5px 7px; cursor: pointer;
 }
 .drawer-tab-btn:hover:not(:disabled) { color: var(--ink); background: var(--elev); border-color: var(--blue); }
+.drawer-tab-btn.has-urgent { border-color: rgba(224,93,101,0.52); background: rgba(224,93,101,0.08); color: var(--ink); }
 .drawer-tab-btn:disabled, .drawer-tab-btn.is-dis { color: #3e495c; border-color: #192130; cursor: default; opacity: 0.7; }
 .drawer-badge {
   display: inline-flex; align-items: center; justify-content: center;
-  min-width: 14px; height: 14px; padding: 0 4px; border-radius: 999px;
+  min-width: 14px; height: 14px; padding: 0 4px; border-radius: 7px;
   font-size: 7.5px; font-weight: 600; background: var(--elev); color: var(--ink);
 }
+.b-status-txt { color: inherit; }
+.kpi-pop, .pill-pop { z-index: 45; }
 .drawer-badge.amber { background: rgba(184,148,76,0.22); color: #e2c278; }
 .drawer-badge.red { background: rgba(224,93,101,0.24); color: #f28b92; }
 .drawer-head {
@@ -423,10 +480,11 @@ html, body {
 }
 .drawer-title { font-size: 11px; font-weight: 600; color: var(--ink); }
 .drawer-sub { font-size: 8px; color: var(--dim); }
-.drawer-seq { font-size: 8px; color: var(--dim); margin-left: 6px; }
+.drawer-seq { font-size: 8px; color: var(--dim); margin-left: 6px; white-space: nowrap; flex-shrink: 0; }
 .drawer-close {
   background: var(--elev); border: 1px solid var(--bdr); color: var(--muted);
   border-radius: var(--r-badge); font-size: 9px; padding: 2px 6px; cursor: pointer;
+  white-space: nowrap; flex-shrink: 0;
 }
 .drawer-close:hover { color: var(--ink); border-color: var(--bdr-hi); }
 .drawer-meta { display: flex; flex-direction: column; gap: 3px; font-size: 8.5px; color: var(--muted); }
@@ -436,22 +494,29 @@ html, body {
 .drawer-empty { font-size: 9px; color: var(--dim); padding: 14px 8px; text-align: center; }
 .pr-visuals-drawer, .event-log-drawer, .feed-drawer { color: var(--ink); }
 .visual-grid { display: grid; grid-template-columns: 1fr; gap: 6px; }
-.visual-card { background: var(--elev); border: 1px solid var(--bdr); border-radius: var(--r-inner); padding: 6px; }
+.visual-card { margin: 0; background: var(--elev); border: 1px solid var(--bdr); border-radius: var(--r-inner); padding: 6px; }
 .visual-card img { width: 100%; height: auto; display: block; border-radius: var(--r-badge); }
+.visual-card figcaption { font-size: 11px; color: var(--muted); margin-top: 4px; line-height: 1.3; }
 .visual-skeleton { height: 96px; border-radius: var(--r-inner); background: var(--elev); border: 1px dashed var(--bdr-hi); }
+.flt-row { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .ev-row {
   background: var(--elev); border: 1px solid var(--hair); border-radius: var(--r-inner);
-  padding: 5px 7px; font-size: 8.5px; display: flex; flex-direction: column; gap: 2px;
+  padding: 5px 7px; font-size: 8px; display: grid;
+  grid-template-columns: 34px 44px minmax(0, 1fr); align-items: baseline; gap: 6px;
 }
-.ev-at { font-size: 7.5px; color: var(--dim); }
-.ev-kind { font-weight: 600; color: var(--blue); font-size: 8px; }
-.ev-detail { color: var(--ink); }
+.ev-at { font-size: 7.5px; color: var(--dim); white-space: nowrap; }
+.ev-kind { font-weight: 600; color: var(--blue); font-size: 7.8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ev-detail { color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
 .feed-alert {
   background: rgba(224,93,101,0.12); border: 1px solid rgba(224,93,101,0.45);
   border-radius: var(--r-inner); padding: 5px 7px; font-size: 8.5px; color: #f28b92;
 }
-.fd-summary { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 8.5px; color: var(--muted); }
-.fd-stat { color: var(--ink); font-weight: 500; }
+.fd-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; font-size: 8.5px; color: var(--muted); }
+.fd-stat {
+  background: var(--surf); border: 1px solid var(--bdr); border-radius: var(--r-inner);
+  padding: 4px 6px; display: flex; justify-content: space-between; align-items: center; gap: 4px;
+  color: var(--ink); font-weight: 500; font-size: 8px;
+}
 .fd-filters, .fd-tabs { display: flex; align-items: center; gap: 4px; }
 .feed-row {
   background: var(--elev); border: 1px solid var(--bdr); border-radius: var(--r-inner);
@@ -569,7 +634,7 @@ html, body {
   background: #161e2c; border: 1px solid #32425c; border-radius: var(--r-inner); padding: 6px 8px; font-size: 8px; color: var(--muted);
 }
 .sw-group { background: var(--elev); border: 1px solid var(--bdr); border-radius: var(--r-inner); padding: 6px; }
-.sw-group-h { font-size: 8.5px; font-weight: 600; color: var(--ink); margin-bottom: 4px; }
+.sw-group-h { display: flex; justify-content: space-between; align-items: center; font-size: 8.5px; font-weight: 600; color: var(--ink); margin-bottom: 4px; }
 .sw-group-body { display: flex; flex-direction: column; gap: 3px; }
 .sw-empty { font-size: 8.5px; color: var(--dim); padding: 6px 0; }
 .sw-rev-row { background: var(--bg); border: 1px solid var(--hair); border-radius: var(--r-badge); padding: 4px 6px; font-size: 8px; }
@@ -579,10 +644,10 @@ html, body {
 .fn-box { background: var(--elev); border: 1px solid var(--bdr); border-radius: var(--r-inner); padding: 5px 6px; text-align: center; }
 .fn-k { font-size: 7.5px; color: var(--dim); }
 .fn-v { font-size: 11px; font-weight: 600; color: var(--ink); }
-.sw-sort-meta { font-size: 8px; color: var(--muted); }
+.sw-sort-meta { display: flex; justify-content: space-between; align-items: center; font-size: 8px; color: var(--muted); }
 .sw-fix-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
 .fl-col { background: var(--bg); border: 1px solid var(--hair); border-radius: var(--r-inner); padding: 5px; display: flex; flex-direction: column; gap: 4px; }
-.fl-h { font-size: 8px; font-weight: 600; color: var(--muted); }
+.fl-h { display: flex; justify-content: space-between; align-items: center; font-size: 8px; font-weight: 600; color: var(--muted); }
 .fl-done-top { display: flex; justify-content: space-between; font-size: 7.8px; color: var(--ok); }
 .fl-done-list { display: flex; flex-direction: column; gap: 3px; max-height: 90px; overflow-y: auto; }
 .fl-done-row { display: flex; justify-content: space-between; gap: 4px; font-size: 7.8px; color: var(--muted); }
@@ -594,6 +659,7 @@ html, body {
 .sw-checks { display: flex; flex-direction: column; gap: 3px; }
 .sw-check-row { display: flex; justify-content: space-between; font-size: 8px; padding: 3px 6px; background: var(--elev); border-radius: var(--r-badge); }
 .sw-kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; font-size: 8px; }
+.sw-kv-grid > div { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
 
 /* Tab 3 CI & Tab 4 Release (U6) */
 .tab-ci, .tab-release { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -601,10 +667,24 @@ html, body {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   font-size: 9px; color: var(--muted); padding-bottom: 4px; border-bottom: 1px solid var(--hair);
 }
-.mg-details, .rel-checks-details, .recall-details { background: var(--elev); border: 1px solid var(--bdr); border-radius: var(--r-inner); padding: 5px 7px; }
+.mg-details, .rel-checks-details, .recall-details { position: relative; background: var(--elev); border: 1px solid var(--bdr); border-radius: var(--r-inner); padding: 5px 7px; }
 .stat-summary { list-style: none; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
 .stat-summary::-webkit-details-marker { display: none; }
-.mg-panel { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--hair); display: flex; flex-direction: column; gap: 2px; }
+.mg-panel {
+  background: var(--elev); border: 1px solid #303e54; border-radius: var(--r-inner);
+  padding: 7px 9px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px; font-size: 8px; flex-shrink: 0;
+}
+.mg-panel[hidden], .inline-panel[hidden] { display: none !important; }
+.tab-ci:has(.mg-details[open]) .mg-panel[data-panel="merge-gate"],
+.tab-release:has(.rel-checks-details[open]) .inline-panel[data-panel="release-checks"],
+.tab-release:has(.recall-details[open]) .inline-panel[data-panel="recall-k198"] {
+  display: grid !important;
+}
+.tab-scorecard:has([data-clean-run-details][open]) .mg-panel[data-panel="clean-run"],
+.tab-scorecard:has([data-trial-details][open]) .mg-panel[data-panel="trial"] {
+  display: flex !important;
+}
 .mg-item { display: flex; justify-content: space-between; font-size: 7.8px; color: var(--muted); }
 .round-box, .stage-box { background: var(--bg); border: 1px solid var(--hair); border-radius: var(--r-inner); padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; }
 .round-head, .stage-head { display: flex; justify-content: space-between; align-items: center; font-size: 8.5px; font-weight: 600; color: var(--ink); }
@@ -618,7 +698,7 @@ html, body {
 .round-done-top, .stage-done-top { display: flex; justify-content: space-between; align-items: center; cursor: pointer; color: var(--ink); }
 .stage-done-r { color: var(--dim); font-size: 7.5px; }
 .round-done-body, .stage-done-body { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--hair); display: flex; flex-direction: column; gap: 3px; }
-.roll-bar { background: var(--elev); border: 1px solid var(--bdr); border-radius: var(--r-inner); padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; }
+.roll-bar { background: var(--elev); border: 1px solid var(--bdr); border-radius: var(--r-inner); padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; font-size: 8px; }
 .roll-body { display: flex; flex-direction: column; gap: 3px; }
 .roll-row { display: flex; justify-content: space-between; font-size: 8px; color: var(--muted); }
 .handoff-confirmed { color: var(--ok); }
@@ -630,6 +710,14 @@ html, body {
 .ledger-head { display: flex; justify-content: space-between; align-items: center; font-size: 8.5px; font-weight: 600; color: var(--ink); }
 .drift-rows { display: flex; flex-direction: column; gap: 4px; }
 .drift-empty { font-size: 8.5px; color: var(--dim); padding: 10px 0; text-align: center; }
+.d-row {
+  display: flex; flex-direction: column; gap: 4px; padding: 5.5px 5px; margin: 0 -5px;
+  border-bottom: 1px solid var(--hair); border-radius: var(--r-inner);
+  background: transparent; border-left: none; border-right: none; border-top: none;
+  width: calc(100% + 10px); text-align: left; color: inherit; font-family: inherit; cursor: pointer;
+}
+.d-row:last-child { border-bottom: none; }
+.d-row:hover, .d-row.is-exp { background: var(--hover); }
 .d-main { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 8px; }
 .d-title { color: var(--ink); font-weight: 500; }
 .d-stage, .d-lever, .drift-kind-lbl { font-size: 7.5px; color: var(--dim); }
@@ -653,7 +741,7 @@ html, body {
 .split-meta { display: flex; justify-content: space-between; font-size: 7.5px; color: var(--dim); }
 .pillar-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .pillar-card { background: var(--elev); border: 1px solid var(--bdr); border-radius: var(--r-inner); padding: 6px 8px; display: flex; flex-direction: column; gap: 3px; }
-.pillar-h { font-size: 8.5px; font-weight: 600; color: var(--ink); margin-bottom: 2px; }
+.pillar-h { display: flex; justify-content: space-between; align-items: center; padding-bottom: 4px; border-bottom: 1px solid var(--hair); font-size: 8.5px; font-weight: 600; color: var(--ink); margin-bottom: 2px; }
 .p-kv { display: flex; justify-content: space-between; font-size: 8px; color: var(--muted); }
 .foot-bar { background: var(--elev); border: 1px solid var(--bdr); border-radius: var(--r-inner); padding: 5px 8px; font-size: 8px; }
 .foot-top { display: flex; justify-content: space-between; align-items: center; cursor: pointer; color: var(--ink); font-weight: 500; }
@@ -673,8 +761,8 @@ html, body {
   padding: 7px 9px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0;
 }
 .zone-labels {
-  display: grid; grid-template-columns: 2fr 1fr; gap: 10px;
-  font-size: 7.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--dim);
+  display: grid; grid-template-columns: 2fr 1px 1fr; gap: 8px;
+  font-size: 7.5px; font-weight: 600; color: var(--dim);
 }
 .shelves-split { display: grid; grid-template-columns: 2fr 1px 1fr; gap: 8px; align-items: stretch; }
 .ro-trio { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
@@ -692,7 +780,7 @@ html, body {
 .sh-meta { display: flex; justify-content: space-between; align-items: center; font-size: 7.5px; color: var(--dim); }
 .dream-bars { display: flex; align-items: center; gap: 2px; height: 6px; }
 .conduit-svg { width: 100%; height: 34px; display: block; }
-.end-strip { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.end-strip { display: grid; grid-template-columns: 2fr 1px 1fr; gap: 8px; align-items: center; }
 .end-chip {
   background: var(--elev); border: 1px solid var(--bdr); border-radius: var(--r-badge);
   padding: 4px 7px; display: flex; justify-content: space-between; align-items: center; font-size: 8px; color: var(--muted);
@@ -737,8 +825,18 @@ html, body {
 }
 .tip-dotted:hover::after, .tip-dotted:focus-visible::after { opacity: 1; }
 
+@media (max-width: 720px) {
+  .board { width: 100%; max-width: 100%; min-width: 0; height: auto; min-height: 662px; overflow-x: hidden; }
+  .b-head { flex-wrap: wrap; gap: 4px; }
+  .b-head-r { flex-wrap: wrap; }
+  .b-kpis, .b-pills { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .b-tabs { flex-wrap: wrap; gap: 4px; }
+  .workspace { grid-template-columns: minmax(0, 1fr); overflow: visible; }
+  .overlay-drawer { width: 100%; max-width: 100%; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .is-tier0-tick, .is-tier1-watch, .is-beacon { animation: none !important; }
+  .is-tier0-tick, .is-tier1-watch, .is-beacon, .is-dot-beacon { animation: none !important; }
   *, *::before, *::after { transition-duration: 0.01ms !important; transition-delay: 0ms !important; }
 }
 `.trim();
@@ -752,7 +850,7 @@ export function renderNeedsYouBar(snapshot, opts = {}) {
 		return (
 			'<div class="b-needs" data-needs-state="clear">' +
 			'<div class="b-needs-clear">' +
-			'<span><strong>Needs you</strong> - All clear</span>' +
+			'<span class="b-needs-ok"><span class="dot" style="background:var(--green);"></span><strong>Needs you</strong> - All clear</span>' +
 			'<span class="num">0 waiting</span>' +
 			'</div>' +
 			'</div>'
@@ -788,6 +886,10 @@ export function renderNeedsYouBar(snapshot, opts = {}) {
 		.join('');
 	return (
 		`<div class="b-needs has-ask is-beacon" data-needs-state="open">` +
+		`<div class="b-needs-h">` +
+		`<span class="b-needs-lbl"><span class="dot is-dot-beacon" style="background:var(--red);"></span>Needs you <span class="ex-badge red num" data-needs-count="${asks.length}">${asks.length}</span></span>` +
+		`<span class="num b-needs-meta">${asks.length} waiting</span>` +
+		`</div>` +
 		itemsHtml +
 		`</div>`
 	);
@@ -810,44 +912,36 @@ function renderMemoryPill(memory, mode) {
 	const displayLabel = escHtml(sanitizeSimpleText(memory?.label || label, mode));
 	const sub = escHtml(sanitizeSimpleText(memory?.sub || 'Ready', mode));
 	return (
-		`<button type="button" class="pill-btn ${cls}" data-pill="memory">` +
+		`<button type="button" class="pill-btn ${cls}" data-pill="memory" aria-expanded="false" aria-controls="pill-pop-memory">` +
 		`<div class="pill-top"><span>Memory</span><strong class="mem-st">${displayLabel}</strong></div>` +
 		`<div class="pill-sub">${sub}</div>` +
 		`</button>`
 	);
 }
 
-function renderBuildEvalPill(snapshot) {
+function getBuildEvalModel(snapshot) {
 	const pill = snapshot?.streams?.scorecard?.stageGrades?.topBarPill || null;
-	if (!pill) {
-		return (
-			'<details class="pill-details" data-pill="build-eval">' +
-			'<summary>' +
-			'<div class="pill-top"><span>Build eval</span><strong class="num">Not measured</strong></div>' +
-			'<div class="pill-sub">Waiting for eval data</div>' +
-			'</summary>' +
-			'<div class="popover" role="menu">' +
-			'<div class="pop-kv"><span>Build</span><span class="num">Not measured</span></div>' +
-			'<div class="pop-kv"><span>Sweep</span><span class="num">Not measured</span></div>' +
-			'<div class="pop-kv"><span>CI</span><span class="num">Not measured</span></div>' +
-			'<div class="pop-kv"><span>Release</span><span class="num">Not measured</span></div>' +
-			'</div>' +
-			'</details>'
-		);
-	}
-	const stageNames = { build: 'Build', sweep: 'Sweep', ci: 'CI', release: 'Release' };
-	const rawSection = pill.activeSection || pill.activeStage || 'Build';
-	const normSectionKey = String(rawSection).trim().toLowerCase();
-	const activeSection = escHtml(toAscii(stageNames[normSectionKey] || rawSection));
-	const activeGrade = escHtml(toAscii(pill.activeGrade || 'Not measured'));
-	const rawSplit = pill.splitLabel || pill.splitBadge || '';
-	const splitLabel = rawSplit ? escHtml(toAscii(rawSplit)) : '';
 	const defaultSections = [
 		{ name: 'Build', grade: 'Not measured' },
 		{ name: 'Sweep', grade: 'Not measured' },
 		{ name: 'CI', grade: 'Not measured' },
 		{ name: 'Release', grade: 'Not measured' },
 	];
+	if (!pill) {
+		return {
+			headline: 'Not measured',
+			sub: 'Waiting for eval data',
+			splitLabel: '',
+			sections: defaultSections,
+		};
+	}
+	const stageNames = { build: 'Build', sweep: 'Sweep', ci: 'CI', release: 'Release' };
+	const rawSection = pill.activeSection || pill.activeStage || 'Build';
+	const normSectionKey = String(rawSection).trim().toLowerCase();
+	const activeSection = toAscii(stageNames[normSectionKey] || rawSection);
+	const activeGrade = toAscii(pill.activeGrade || 'Not measured');
+	const rawSplit = pill.splitLabel || pill.splitBadge || '';
+	const splitLabel = rawSplit ? toAscii(rawSplit) : '';
 	let sections = defaultSections;
 	if (Array.isArray(pill.sections) && pill.sections.length > 0) {
 		sections = pill.sections;
@@ -860,41 +954,140 @@ function renderBuildEvalPill(snapshot) {
 			};
 		});
 	}
-	const rows = sections
+	return {
+		headline: `${activeSection} ${activeGrade}`,
+		sub: splitLabel ? `Split ${splitLabel}` : 'Per-section grades',
+		splitLabel,
+		sections,
+	};
+}
+
+function renderBuildEvalPill(snapshot) {
+	const model = getBuildEvalModel(snapshot);
+	return (
+		`<button type="button" class="pill-btn" data-pill="build-eval" aria-expanded="false" aria-controls="pill-pop-build-eval">` +
+		`<div class="pill-top"><span>Build eval</span><strong class="num">${escHtml(model.headline)}</strong></div>` +
+		`<div class="pill-sub">${escHtml(model.sub)}</div>` +
+		`</button>`
+	);
+}
+
+function renderKpiPopover(key, label, data, mode, alignCls) {
+	const val = escHtml(toAscii(data?.value ?? 'Not measured'));
+	const sub = escHtml(sanitizeSimpleText(data?.sub ?? 'Waiting for data', mode));
+	const delta = data?.delta ? escHtml(toAscii(data.delta)) : 'Not measured';
+	const whyByKey = {
+		accuracy: 'Measures how often units pass checks on the first round without rework.',
+		time: 'Tracks critical-chain speed while keeping harmless lane wait outside wall-clock time.',
+		cost: 'Keeping active seats above 95% cache hit keeps multi-hour builds under budget.',
+		drift: 'Tracks off-plan edits and guard nudges so items return to plan early.',
+	};
+	const rows = Array.isArray(data?.popoverRows) && data.popoverRows.length > 0
+		? data.popoverRows.map((entry) => {
+			const k = Array.isArray(entry) ? entry[0] : entry?.label;
+			const v = Array.isArray(entry) ? entry[1] : entry?.value;
+			return `<div class="pop-kv"><span>${escHtml(sanitizeSimpleText(k || '', mode))}</span><span class="num">${escHtml(toAscii(v ?? 'Not measured'))}</span></div>`;
+		}).join('')
+		: (
+			`<div class="pop-kv"><span>Current</span><span class="num">${val}</span></div>` +
+			`<div class="pop-kv"><span>Summary</span><span>${sub}</span></div>` +
+			`<div class="pop-kv"><span>Delta</span><span class="num">${delta}</span></div>`
+		);
+	return (
+		`<div class="popover kpi-pop ${alignCls}" id="kpi-pop-${key}" data-kpi-pop="${key}" role="dialog" aria-label="${escHtml(label)} details" data-close-on="escape backdrop" hidden>` +
+		`<div class="pop-h"><span>${escHtml(label)}</span><span class="num">${val}</span></div>` +
+		rows +
+		`<div class="pop-why">${escHtml(sanitizeSimpleText(whyByKey[key] || '', mode))}</div>` +
+		`<div class="pop-foot"><span>Read-only metric</span><span>Click outside or Esc</span></div>` +
+		`</div>`
+	);
+}
+
+function renderPillPopovers(snapshot, health, mode) {
+	const stops = health.unplannedStops || {};
+	const stopsVal = escHtml(toAscii(stops.value ?? '0'));
+	const stopsSub = escHtml(sanitizeSimpleText(stops.sub ?? '0 crashes', mode));
+
+	const checkins = health.safetyCheckins || {};
+	const waiting = Number.isFinite(checkins.waiting) ? checkins.waiting : 0;
+	const approved = Number.isFinite(checkins.approved) ? checkins.approved : 0;
+	const checkinVal = waiting >= 1 ? `${waiting} waiting` : `${approved} approved`;
+
+	const memory = health.memory || {};
+	const memLabel = escHtml(sanitizeSimpleText(memory.label || memory.state || 'Active', mode));
+	const memSub = escHtml(sanitizeSimpleText(memory.sub || 'Ready', mode));
+
+	const evalModel = getBuildEvalModel(snapshot);
+	const evalRows = evalModel.sections
 		.map(
 			(s) =>
 				`<div class="pop-kv"><span>${escHtml(toAscii(s.name))}</span>` +
 				`<span class="num">${escHtml(toAscii(s.grade || 'Not measured'))}</span></div>`,
 		)
 		.join('');
-	const splitRow = splitLabel
-		? `<div class="pop-kv"><span>Split</span><span class="num">${splitLabel}</span></div>`
+	const splitRow = evalModel.splitLabel
+		? `<div class="pop-kv"><span>Split</span><span class="num">${escHtml(evalModel.splitLabel)}</span></div>`
 		: '';
+
 	return (
-		`<details class="pill-details" data-pill="build-eval">` +
-		`<summary>` +
-		`<div class="pill-top"><span>Build eval</span><strong class="num">${activeSection} ${activeGrade}</strong></div>` +
-		`<div class="pill-sub">${splitLabel ? `Split ${splitLabel}` : 'Per-section grades'}</div>` +
-		`</summary>` +
-		`<div class="popover" role="menu">${rows}${splitRow}</div>` +
-		`</details>`
+		`<div class="popover pill-pop align-left" id="pill-pop-stops" data-pill-pop="stops" role="dialog" aria-label="Unplanned stops details" data-close-on="escape backdrop" hidden>` +
+		`<div class="pop-h"><span>Unplanned stops</span><span class="num">${stopsVal}</span></div>` +
+		`<div class="pop-kv"><span>Breakdown</span><span>${stopsSub}</span></div>` +
+		`<div class="pop-why">Unplanned stops lose in-flight work and force a cold context reload.</div>` +
+		`<div class="pop-foot"><span>Read-only metric</span><span>Click outside or Esc</span></div>` +
+		`</div>` +
+		`<div class="popover pill-pop" id="pill-pop-checkins" data-pill-pop="checkins" style="left:25%;right:auto;" role="dialog" aria-label="Safety check-ins details" data-close-on="escape backdrop" hidden>` +
+		`<div class="pop-h"><span>Safety check-ins</span><span class="num">${escHtml(checkinVal)}</span></div>` +
+		`<div class="pop-kv"><span>Waiting on you</span><span class="num">${waiting}</span></div>` +
+		`<div class="pop-kv"><span>Approved</span><span class="num">${approved}</span></div>` +
+		`<div class="pop-why">Protected files and outward actions pause for explicit approval before continuing.</div>` +
+		`<div class="pop-foot"><span>Read-only metric</span><span>Click outside or Esc</span></div>` +
+		`</div>` +
+		`<div class="popover pill-pop align-right" id="pill-pop-memory" data-pill-pop="memory" role="dialog" aria-label="Memory details" data-close-on="escape backdrop" hidden>` +
+		`<div class="pop-h"><span>Memory</span><span>${memLabel}</span></div>` +
+		`<div class="pop-kv"><span>Status</span><span>${memSub}</span></div>` +
+		`<div class="pop-why">Memory shares proven project notes so agents do not repeat solved mistakes.</div>` +
+		`<div class="pop-foot"><span>Read-only metric</span><span>Click outside or Esc</span></div>` +
+		`</div>` +
+		`<div class="popover pill-pop align-right" id="pill-pop-build-eval" data-pill-pop="build-eval" role="dialog" aria-label="Build eval details" data-close-on="escape backdrop" hidden>` +
+		`<div class="pop-h"><span>Build eval</span><span class="num">${escHtml(evalModel.headline)}</span></div>` +
+		`${evalRows}${splitRow}` +
+		`<div class="pop-foot"><span>Section grades</span><span>Click outside or Esc</span></div>` +
+		`</div>`
 	);
+}
+
+function statusDotColorForState(stateText) {
+	const norm = String(stateText || '').trim().toLowerCase();
+	if (norm === 'complete' || norm === 'completed' || norm === 'done' || norm === 'passed') {
+		return 'var(--green)';
+	}
+	if (norm === 'blocked' || norm === 'error' || norm === 'failed') {
+		return 'var(--red)';
+	}
+	if (norm === 'paused' || norm === 'watch' || norm === 'waiting') {
+		return 'var(--gold)';
+	}
+	return 'var(--blue)';
 }
 
 export function renderTopHalf(snapshot, opts = {}) {
 	const mode = opts.mode === 'dev' ? 'dev' : 'simple';
 	const branch = escHtml(toAscii(snapshot?.branch || 'main'));
-	const state = escHtml(sanitizeSimpleText(snapshot?.state || 'Waiting', mode));
+	const rawState = sanitizeSimpleText(snapshot?.state || 'Running', mode);
+	const state = escHtml(rawState);
+	const statusDotColor = statusDotColorForState(rawState);
+	const soundOn = opts.soundOn !== false;
 	const updatedAge = escHtml(toAscii(snapshot?.updatedAge || 'just now'));
 	const simpleActive = mode === 'simple' ? ' is-active' : '';
 	const devActive = mode === 'dev' ? ' is-active' : '';
 
 	const kpis = snapshot?.kpis || {};
 	const kpiDefs = [
-		{ key: 'accuracy', label: 'Accuracy', data: kpis.accuracy },
-		{ key: 'time', label: 'Time', data: kpis.time },
-		{ key: 'cost', label: 'Cost', data: kpis.cost },
-		{ key: 'drift', label: 'Drift', data: kpis.drift },
+		{ key: 'accuracy', label: 'Accuracy', data: kpis.accuracy, align: 'align-left' },
+		{ key: 'time', label: 'Time', data: kpis.time, align: 'align-left' },
+		{ key: 'cost', label: 'Cost', data: kpis.cost, align: 'align-right' },
+		{ key: 'drift', label: 'Drift', data: kpis.drift, align: 'align-right' },
 	];
 	const kpiCards = kpiDefs
 		.map(({ key, label, data }) => {
@@ -904,7 +1097,7 @@ export function renderTopHalf(snapshot, opts = {}) {
 			const delta = data?.delta ? escHtml(toAscii(data.delta)) : '';
 			const spark = renderSparklineSvg(data?.points, tone);
 			return (
-				`<button type="button" class="kpi-btn tone-${tone}" data-kpi="${key}">` +
+				`<button type="button" class="kpi-btn tone-${tone}" data-kpi="${key}" aria-expanded="false" aria-controls="kpi-pop-${key}">` +
 				`<div class="kpi-top"><span>${label}</span>` +
 				(delta ? `<span class="delta-${tone} num">${delta}</span>` : '') +
 				`</div>` +
@@ -915,6 +1108,9 @@ export function renderTopHalf(snapshot, opts = {}) {
 				`</button>`
 			);
 		})
+		.join('');
+	const kpiPopovers = kpiDefs
+		.map(({ key, label, data, align }) => renderKpiPopover(key, label, data, mode, align))
 		.join('');
 
 	const health = snapshot?.health || {};
@@ -938,51 +1134,84 @@ export function renderTopHalf(snapshot, opts = {}) {
 		`</div>` +
 		`<div class="b-head-r">` +
 		`<span class="num">${updatedAge}</span>` +
-		`<span>${state}</span>` +
+		`<span class="b-status"><span class="dot" style="background:${statusDotColor};"></span><span class="b-status-txt">${state}</span></span>` +
+		`<button type="button" class="b-sound" data-sound-toggle aria-pressed="${soundOn ? 'true' : 'false'}">${soundOn ? 'Sound on' : 'Sound off'}</button>` +
 		`<div class="mode-toggle" role="group" aria-label="View mode">` +
-		`<button type="button" class="mode-btn${simpleActive}" data-mode="simple">Simple</button>` +
-		`<button type="button" class="mode-btn${devActive}" data-mode="dev">Dev</button>` +
+		`<button type="button" class="mode-btn${simpleActive}" data-mode="simple" aria-pressed="${mode === 'simple' ? 'true' : 'false'}">Simple</button>` +
+		`<button type="button" class="mode-btn${devActive}" data-mode="dev" aria-pressed="${mode === 'dev' ? 'true' : 'false'}">Dev</button>` +
 		`</div>` +
 		`</div>` +
 		`</header>` +
 		`<div class="anchor">${renderNeedsYouBar(snapshot, opts)}</div>` +
-		`<div class="anchor"><div class="b-kpis">${kpiCards}</div></div>` +
+		`<div class="anchor"><div class="b-kpis">${kpiCards}</div>${kpiPopovers}</div>` +
 		`<div class="anchor"><div class="b-pills">` +
-		`<button type="button" class="pill-btn tone-${stopsTone}" data-pill="stops">` +
+		`<button type="button" class="pill-btn tone-${stopsTone}" data-pill="stops" aria-expanded="false" aria-controls="pill-pop-stops">` +
 		`<div class="pill-top"><span>Unplanned stops</span><strong class="num">${stopsVal}</strong></div>` +
 		`<div class="pill-sub">${stopsSub}</div>` +
 		`</button>` +
-		`<button type="button" class="pill-btn ${checkinCls}" data-pill="checkins">` +
+		`<button type="button" class="pill-btn ${checkinCls}" data-pill="checkins" aria-expanded="false" aria-controls="pill-pop-checkins">` +
 		`<div class="pill-top"><span>Safety check-ins</span><strong class="alert-st num">${escHtml(checkinVal)}</strong></div>` +
 		`<div class="pill-sub">${escHtml(checkinSub)}</div>` +
 		`</button>` +
 		`${renderMemoryPill(health.memory, mode)}` +
 		`${renderBuildEvalPill(snapshot)}` +
-		`</div></div>`
+		`</div>${renderPillPopovers(snapshot, health, mode)}</div>`
 	);
 }
 
 export function renderTabBar(snapshot, activeTab = 'build', opts = {}) {
+	const stageOrder = ['build', 'sweep', 'ci', 'release'];
 	const reached = new Set(['build']);
 	if (Array.isArray(snapshot?.reachedStages)) {
 		for (const s of snapshot.reachedStages) {
 			if (typeof s === 'string' && s) reached.add(s.toLowerCase());
 		}
 	}
-	if (typeof snapshot?.activeStage === 'string' && snapshot.activeStage) {
-		reached.add(snapshot.activeStage.toLowerCase());
+	const activeStage = typeof snapshot?.activeStage === 'string' && snapshot.activeStage
+		? snapshot.activeStage.toLowerCase()
+		: '';
+	if (activeStage) {
+		reached.add(activeStage);
 	}
+	const completed = new Set();
+	if (Array.isArray(snapshot?.completedStages)) {
+		for (const s of snapshot.completedStages) {
+			if (typeof s === 'string' && s) completed.add(s.toLowerCase());
+		}
+	}
+	const activeStageIdx = stageOrder.indexOf(activeStage);
+	if (activeStageIdx > 0) {
+		for (let i = 0; i < activeStageIdx; i += 1) {
+			completed.add(stageOrder[i]);
+		}
+	}
+	const isDoneState = /^(complete|completed|done)$/i.test(String(snapshot?.state || '').trim());
+	if (isDoneState) {
+		for (const s of stageOrder) {
+			if (reached.has(s)) completed.add(s);
+		}
+	}
+
 	const tabButtons = V270_TABS.map((tab) => {
 		const isLocked = tab.stageTab && !reached.has(tab.id);
 		const isActive = tab.id === activeTab && !isLocked;
+		const isCompleted = tab.stageTab && !isLocked && completed.has(tab.id) && !isActive;
 		const classes = ['tab-item'];
 		if (isActive) classes.push('is-active');
 		if (isLocked) classes.push('is-locked');
 		const lockedAttrs = isLocked ? ' disabled aria-disabled="true" data-locked="true"' : '';
 		const activeAttr = isActive ? ' aria-current="page"' : '';
+		let indHtml = '';
+		if (isCompleted) {
+			indHtml = '<span class="tab-ind tab-ind-done" aria-hidden="true">&#10003;</span>';
+		} else if (isActive) {
+			indHtml = '<span class="tab-ind tab-ind-active" aria-hidden="true">&#8226;</span>';
+		} else if (tab.id === 'memory') {
+			indHtml = '<span class="tab-ind tab-ind-mem" aria-hidden="true">&#8226;</span>';
+		}
 		return (
 			`<button type="button" class="${classes.join(' ')}" data-tab="${tab.id}"${lockedAttrs}${activeAttr}>` +
-			`${escHtml(tab.label)}` +
+			`${indHtml}${escHtml(tab.label)}` +
 			`</button>`
 		);
 	}).join('');
@@ -1043,6 +1272,12 @@ export function renderAgentsRail(snapshot, activeTab = 'build', opts = {}) {
 				const taskRow = taskText
 					? `<div class="ag-exp-kv"><span>Task</span><span>${escHtml(taskText)}</span></div>`
 					: '';
+				const modelRow = agent.model
+					? `<div class="ag-exp-kv"><span>Model</span><span class="mono">${escHtml(toAscii(agent.model))}</span></div>`
+					: '';
+				const tokensRow = typeof agent.tokens === 'number' && Number.isFinite(agent.tokens) && agent.tokens > 0
+					? `<div class="ag-exp-kv"><span>Tokens</span><span class="num">${Math.round(agent.tokens / 1000)}K</span></div>`
+					: '';
 				return (
 					`<details class="ag-card" data-agent-expand="${id}" data-tab-ctx="${escHtml(activeTab)}">` +
 					`<summary class="ag-summary">` +
@@ -1051,6 +1286,8 @@ export function renderAgentsRail(snapshot, activeTab = 'build', opts = {}) {
 					`</summary>` +
 					`<div class="ag-exp">` +
 					`<div class="ag-exp-kv"><span>Cache</span><span class="num">${escHtml(cacheLine)}</span></div>` +
+					`${modelRow}` +
+					`${tokensRow}` +
 					`${keepaliveRow}` +
 					`${taskRow}` +
 					`</div>` +

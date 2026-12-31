@@ -197,7 +197,7 @@ function renderHeader(snapshot) {
 
 function statusBadgeForRow(row) {
   if (row.kind === 'caught') {
-    return '<span class="drift-kind-lbl" style="color:var(--green);">Caught</span>';
+    return '<span style="color:var(--green);">&#10003; </span><span class="drift-kind-lbl" style="color:var(--green);">Caught</span>';
   }
   if (row.kind === 'plan') {
     return '<span class="drift-kind-lbl" style="color:var(--muted);">Plan</span>';
@@ -231,49 +231,60 @@ function leverColor(kind, status) {
   return 'var(--gold)';
 }
 
-function renderExpandedDetails(row) {
+function renderExpCell(label, value, opts = {}) {
+  const cls = opts.mono ? ' class="mono"' : '';
+  const col = opts.warn ? 'var(--gold)' : 'var(--ink)';
+  return `<div>${label}<strong${cls} style="display:block;color:${col};font-weight:500;margin-top:1px;">${escHtml(value)}</strong></div>`;
+}
+
+function renderExpandedDetails(row, isExp) {
   const cells = [];
 
   if (row.kind === 'slipped') {
     if (row.status) {
-      cells.push(`<div>Closure status<strong>${escHtml(row.status)}</strong></div>`);
+      cells.push(renderExpCell('Closure status', row.status));
     }
     if (row.repeatLabel) {
-      cells.push(`<div>Repeat<strong>${escHtml(row.repeatLabel)}</strong></div>`);
+      cells.push(renderExpCell('Repeat', row.repeatLabel));
     }
     if (row.seenInLabel) {
-      cells.push(`<div>Recurrence<strong>${escHtml(row.seenInLabel)}</strong></div>`);
+      cells.push(renderExpCell('Recurrence', row.seenInLabel));
     }
     if (row.rootId) {
-      cells.push(`<div>Root ID<strong class="mono">${escHtml(row.rootId)}</strong></div>`);
+      cells.push(renderExpCell('Root ID', row.rootId, { mono: true }));
     }
     if (row.guardTarget) {
-      cells.push(`<div>Guard target<strong>${escHtml(row.guardTarget)}</strong></div>`);
+      cells.push(renderExpCell('Guard target', row.guardTarget, { warn: row.guardTarget.startsWith('Needs') }));
     }
     if (cells.length === 0) {
-      cells.push(`<div>Source<strong>${escHtml(row.lever || 'Finding')}</strong></div>`);
+      cells.push(renderExpCell('Source', row.lever || 'Finding'));
     }
   } else if (row.kind === 'caught') {
-    if (row.agent) cells.push(`<div>Agent<strong>${escHtml(row.agent)}</strong></div>`);
-    if (row.guard) cells.push(`<div>Guard<strong>${escHtml(row.guard)}</strong></div>`);
-    if (row.outcome) cells.push(`<div>Outcome<strong>${escHtml(row.outcome)}</strong></div>`);
-    if (row.rootId) cells.push(`<div>Root ID<strong class="mono">${escHtml(row.rootId)}</strong></div>`);
-    if (row.guardTarget) cells.push(`<div>Guard target<strong>${escHtml(row.guardTarget)}</strong></div>`);
+    if (row.agent) cells.push(renderExpCell('Agent', row.agent));
+    if (row.guard) cells.push(renderExpCell('Guard', row.guard));
+    if (row.outcome) cells.push(renderExpCell('Outcome', row.outcome));
+    if (row.rootId) cells.push(renderExpCell('Root ID', row.rootId, { mono: true }));
+    if (row.guardTarget) cells.push(renderExpCell('Guard target', row.guardTarget));
     if (cells.length === 0) {
-      cells.push('<div>Outcome<strong>Stopped automatically</strong></div>');
+      cells.push(renderExpCell('Outcome', 'Stopped automatically'));
     }
   } else {
-    if (row.why) cells.push(`<div>Why expanded<strong>${escHtml(row.why)}</strong></div>`);
-    if (row.scope) cells.push(`<div>Scope<strong>${escHtml(row.scope)}</strong></div>`);
-    if (row.source) cells.push(`<div>Source<strong>${escHtml(row.source)}</strong></div>`);
-    if (row.rootId) cells.push(`<div>Root ID<strong class="mono">${escHtml(row.rootId)}</strong></div>`);
-    if (row.guardTarget) cells.push(`<div>Guard target<strong>${escHtml(row.guardTarget)}</strong></div>`);
+    if (row.why) cells.push(renderExpCell('Why expanded', row.why));
+    if (row.scope) cells.push(renderExpCell('Scope', row.scope));
+    if (row.source) cells.push(renderExpCell('Source', row.source));
+    if (row.rootId) cells.push(renderExpCell('Root ID', row.rootId, { mono: true }));
+    if (row.guardTarget) cells.push(renderExpCell('Guard target', row.guardTarget));
     if (cells.length === 0) {
-      cells.push('<div>Source<strong>fence-expand event</strong></div>');
+      cells.push(renderExpCell('Source', 'fence-expand event'));
     }
   }
 
-  return `<div class="d-exp">${cells.join('')}</div>`;
+  const hiddenAttr = isExp ? '' : ' hidden';
+  return (
+    `<div class="d-exp"${hiddenAttr}>` +
+    `<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;font-size:8px;color:var(--dim);">${cells.join('')}</div>` +
+    '</div>'
+  );
 }
 
 function renderDriftRows(rows, activeFilter, expandedRowId) {
@@ -287,18 +298,19 @@ function renderDriftRows(rows, activeFilter, expandedRowId) {
 
   return visible.map((row) => {
     const isExp = expandedRowId !== null && expandedRowId === row.id;
+    const rowCls = isExp ? 'd-row is-exp' : 'd-row';
     const badge = statusBadgeForRow(row);
     const stageText = row.stage ? escHtml(row.stage) : '';
     const leverCol = leverColor(row.kind, row.status);
-    const expHtml = isExp ? renderExpandedDetails(row) : '';
+    const expHtml = renderExpandedDetails(row, isExp);
 
     return (
-      `<button type="button" class="d-row${isExp ? ' is-exp' : ''}" data-drift-row="${escHtml(row.id)}" aria-expanded="${isExp ? 'true' : 'false'}">` +
-      '<div class="d-main">' +
+      `<button type="button" class="${rowCls}" data-drift-row="${escHtml(row.id)}" data-drift-cat="${escHtml(row.kind)}" aria-expanded="${isExp ? 'true' : 'false'}">` +
+      '<div class="d-main" style="display:grid;grid-template-columns:62px minmax(0,1fr) 44px 72px;align-items:center;gap:7px;font-size:8.8px;">' +
       `<span>${badge}</span>` +
-      `<span class="d-title">${escHtml(row.title)}</span>` +
-      `<span class="d-stage">${stageText}</span>` +
-      `<span class="d-lever" style="color:${leverCol};">${escHtml(row.lever || '')}</span>` +
+      `<span class="d-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(row.title)}</span>` +
+      `<span class="d-stage" style="text-align:right;">${stageText}</span>` +
+      `<span class="d-lever" style="color:${leverCol};text-align:right;font-weight:500;">${escHtml(row.lever || '')}</span>` +
       '</div>' +
       expHtml +
       '</button>'
@@ -368,7 +380,7 @@ export function renderDriftTab(snapshot, opts = {}) {
   const caughtLabel = `${caughtCount} caught`;
   const planLabel = planCount === 1 ? '1 file' : `${planCount} files`;
 
-  const cardClass = (key) => (activeFilter === key ? 'stat-btn is-sel' : 'stat-btn');
+  const cardClass = (key) => (activeFilter === key ? 'stat-btn is-on' : 'stat-btn');
   const cardPressed = (key) => (activeFilter === key ? 'true' : 'false');
 
   return [

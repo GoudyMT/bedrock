@@ -40,7 +40,11 @@ export function isSafeVisualPath(relPath) {
  * @returns {boolean}
  */
 export function isPrVisualsUnlocked(snapshot, activeTab = '') {
-  const stage = String(snapshot?.stage || snapshot?.currentStage || activeTab || '').toLowerCase();
+  const tab = String(activeTab || '').toLowerCase();
+  if (tab === 'ci' || tab === 'release' || tab === 'done' || tab === 'postmerge') {
+    return true;
+  }
+  const stage = String(snapshot?.stage || snapshot?.currentStage || tab || '').toLowerCase();
   if (stage === 'build' || stage === 'sweep') return false;
   if (stage === 'ci' || stage === 'release' || stage === 'done' || stage === 'postmerge') {
     return true;
@@ -84,6 +88,41 @@ function countOpenDecisions(feed) {
   return count;
 }
 
+function resolveNowMs(snapshot, opts = {}) {
+  if (typeof opts.now === 'number' && Number.isFinite(opts.now)) return opts.now;
+  if (opts.now instanceof Date && Number.isFinite(opts.now.getTime())) return opts.now.getTime();
+  if (typeof snapshot?.generatedAt === 'string') {
+    const parsed = Date.parse(snapshot.generatedAt);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return Date.now();
+}
+
+function formatRelativeTimestamp(value, nowMs) {
+  if (value === null || value === undefined || value === '') return '';
+  let tsMs = null;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    tsMs = value > 1e12 ? value : value * 1000;
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    if (/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
+      const parsed = Date.parse(trimmed);
+      if (Number.isFinite(parsed)) tsMs = parsed;
+    } else {
+      return trimmed;
+    }
+  } else {
+    return String(value);
+  }
+  if (tsMs === null) return String(value);
+  const diffSec = Math.max(0, Math.floor((nowMs - tsMs) / 1000));
+  if (diffSec < 60) return `${diffSec}s ago`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  return `${Math.floor(diffSec / 86400)}d ago`;
+}
+
 /**
  * Renders the compact right-edge tab bar buttons that open the overlay drawers.
  * @param {any} snapshot
@@ -97,21 +136,24 @@ export function renderDrawerButtons(snapshot, activeTab = 'build', opts = {}) {
   const rawCount = typeof opts.eventCount === 'number' ? opts.eventCount : events.length;
   const eventCount = Math.max(0, Math.min(MAX_EVENTS, Math.floor(Number(rawCount) || 0)));
   const feed = getAgentFeed(snapshot);
+  const feedCount = Math.max(0, Math.min(MAX_FEED_ITEMS, feed.items.length));
   const openDecisionsCount = countOpenDecisions(feed);
+  const hasUrgent = feed.items.some(isUrgentItem);
 
   const prAttrs = unlocked
     ? 'class="drawer-tab-btn" data-drawer-open="pr-visuals"'
-    : 'class="drawer-tab-btn is-locked" data-drawer-open="pr-visuals" disabled aria-disabled="true"';
+    : 'class="drawer-tab-btn is-locked is-dis" data-drawer-open="pr-visuals" disabled aria-disabled="true"';
 
+  const feedCls = hasUrgent ? 'drawer-tab-btn has-urgent' : 'drawer-tab-btn';
   const badgeHtml = openDecisionsCount > 0
     ? ` <span class="drawer-badge num">${escHtml(openDecisionsCount)}</span>`
     : '';
 
   return [
     '<div class="drawer-tabs" role="group" aria-label="Overlay drawers">',
-    `  <button type="button" ${prAttrs}>PR &amp; visuals</button>`,
-    `  <button type="button" class="drawer-tab-btn" data-drawer-open="event-log">Event log (${escHtml(eventCount)})</button>`,
-    `  <button type="button" class="drawer-tab-btn" data-drawer-open="agent-feed" aria-label="Agent feed and decisions">Agent feed${badgeHtml}</button>`,
+    `  <button type="button" ${prAttrs}>PR &amp; visuals &#8250;</button>`,
+    `  <button type="button" class="${feedCls}" data-drawer-open="agent-feed" aria-label="Agent feed and decisions">&#8226; Agent feed (${escHtml(feedCount)}) &#8250;${badgeHtml}</button>`,
+    `  <button type="button" class="drawer-tab-btn" data-drawer-open="event-log">Event log (${escHtml(eventCount)}) &#8250;</button>`,
     '</div>',
   ].join('\n');
 }
@@ -168,8 +210,8 @@ export function renderPrVisualsDrawer(snapshot, opts = {}) {
   const prLabel = prNum !== null && prNum !== undefined ? `PR #${escHtml(prNum)}` : 'PR pending';
 
   return [
-    '<div class="drawer-scrim" data-drawer-backdrop="pr-visuals" aria-hidden="true"></div>',
-    '<aside class="overlay-drawer pr-visuals-drawer" data-drawer="pr-visuals" role="dialog" aria-modal="false" aria-label="PR and visuals" data-close-on="escape backdrop">',
+    '<div class="drawer-scrim" data-drawer-backdrop="pr-visuals" data-drawer-anchor="workspace" aria-hidden="true"></div>',
+    '<aside class="overlay-drawer pr-visuals-drawer" data-drawer="pr-visuals" data-drawer-anchor="workspace" role="dialog" aria-modal="false" aria-label="PR and visuals" data-close-on="escape backdrop">',
     '  <div class="drawer-head">',
     '    <div>',
     '      <div class="drawer-title">PR &amp; visuals</div>',
@@ -189,6 +231,37 @@ export function renderPrVisualsDrawer(snapshot, opts = {}) {
   ].join('\n');
 }
 
+function classifyEventCategory(kind) {
+  const k = String(kind || '').toLowerCase();
+  if (k.includes('lease') || k.includes('handoff') || k.includes('dispatch') || k.includes('feed')) return 'handoffs';
+  if (k.includes('unit') || k.includes('stage') || k.includes('sweep') || k.includes('build')) return 'units';
+  if (k.includes('ask') || k.includes('approv') || k.includes('passkey') || k.includes('needs') || k.includes('owner')) return 'you';
+  return 'other';
+}
+
+function deriveEventDetail(ev, kindStr) {
+  const explicit = ev?.detail ?? ev?.msg ?? ev?.message ?? ev?.summary ?? '';
+  if (typeof explicit === 'string' && explicit.trim()) return explicit.trim();
+  const parts = [];
+  if (ev?.unit) parts.push(`Unit ${ev.unit}`);
+  if (ev?.stage) parts.push(`Stage ${ev.stage}`);
+  if (ev?.tool) parts.push(String(ev.tool));
+  if (ev?.file) parts.push(String(ev.file));
+  if (ev?.role) parts.push(String(ev.role));
+  if (ev?.head) parts.push(String(ev.head).slice(0, 8));
+  if (ev?.outcome) parts.push(String(ev.outcome));
+  else if (ev?.status) parts.push(String(ev.status));
+  else if (typeof ev?.ok === 'boolean') parts.push(ev.ok ? 'pass' : 'fail');
+  if (ev?.buildKey) parts.push(String(ev.buildKey));
+  if (parts.length > 0) return parts.join(' - ');
+  const k = String(kindStr || 'event').toLowerCase();
+  if (k === 'unit-close') return 'Unit closed and recorded';
+  if (k === 'build-stage') return 'Build stage updated';
+  if (k === 'audit') return 'Audit check recorded';
+  if (k === 'lease') return 'Agent lease updated';
+  return `${String(kindStr || 'Event').replace(/[-_]+/g, ' ')} recorded`;
+}
+
 /**
  * Renders the 0 px shift right-edge bounded Event log overlay drawer.
  * @param {any} snapshot
@@ -199,15 +272,19 @@ export function renderEventLogDrawer(snapshot, opts = {}) {
   const allEvents = getEvents(snapshot, opts);
   const bounded = allEvents.slice(-MAX_EVENTS).reverse();
   const countLabel = `Showing ${bounded.length} of ${allEvents.length}`;
+  const nowMs = resolveNowMs(snapshot, opts);
 
   const bodyHtml = bounded.length === 0
     ? '<div class="drawer-empty">No events recorded yet.</div>'
     : bounded.map((ev) => {
-      const at = escHtml(ev?.at ?? ev?.ts ?? ev?.time ?? '');
-      const kind = escHtml(ev?.kind ?? ev?.type ?? 'event');
-      const detail = escHtml(ev?.detail ?? ev?.message ?? ev?.summary ?? '');
+      const rawAt = ev?.at ?? ev?.ts ?? ev?.time ?? '';
+      const at = escHtml(formatRelativeTimestamp(rawAt, nowMs));
+      const rawKind = ev?.kind ?? ev?.type ?? 'event';
+      const kind = escHtml(rawKind);
+      const cat = classifyEventCategory(rawKind);
+      const detail = escHtml(deriveEventDetail(ev, rawKind));
       return (
-        '<div class="ev-row">' +
+        `<div class="ev-row" data-ev-cat="${cat}">` +
         `<span class="ev-at num">${at}</span>` +
         `<span class="ev-kind">${kind}</span>` +
         `<span class="ev-detail">${detail}</span>` +
@@ -216,14 +293,20 @@ export function renderEventLogDrawer(snapshot, opts = {}) {
     }).join('\n');
 
   return [
-    '<div class="drawer-scrim" data-drawer-backdrop="event-log" aria-hidden="true"></div>',
-    '<aside class="overlay-drawer event-log-drawer" data-drawer="event-log" role="dialog" aria-modal="false" aria-label="Event log" data-close-on="escape backdrop">',
+    '<div class="drawer-scrim" data-drawer-backdrop="event-log" data-drawer-anchor="workspace" aria-hidden="true"></div>',
+    '<aside class="overlay-drawer event-log-drawer" data-drawer="event-log" data-drawer-anchor="workspace" role="dialog" aria-modal="false" aria-label="Event log" data-close-on="escape backdrop">',
     '  <div class="drawer-head">',
     '    <div>',
     '      <div class="drawer-title">Event log</div>',
     `      <div class="drawer-sub num">${escHtml(countLabel)}</div>`,
     '    </div>',
     '    <button type="button" class="drawer-close" data-drawer-close="event-log" aria-label="Close event log drawer">Close</button>',
+    '  </div>',
+    '  <div class="flt-row" role="group" aria-label="Filter event log">',
+    '    <button type="button" class="f-btn is-on" data-ev-flt="all" aria-pressed="true">All</button>',
+    '    <button type="button" class="f-btn" data-ev-flt="handoffs" aria-pressed="false">Handoffs</button>',
+    '    <button type="button" class="f-btn" data-ev-flt="units" aria-pressed="false">Units</button>',
+    '    <button type="button" class="f-btn" data-ev-flt="you" aria-pressed="false">You</button>',
     '  </div>',
     `  <div class="drawer-body scroll-y">${bodyHtml}</div>`,
     '  <div class="drawer-foot">Read-only log (capped at 200 entries, click outside or Esc)</div>',
@@ -259,12 +342,14 @@ export function renderAgentFeedDrawer(snapshot, opts = {}) {
     ? boundedItems
     : boundedItems.filter((item) => isUrgentItem(item) || isDecisionItem(item));
 
+  const nowMs = resolveNowMs(snapshot, opts);
   const rowsHtml = visibleItems.length === 0
     ? '<div class="drawer-empty">No matching agent feed messages yet.</div>'
     : visibleItems.map((item) => {
       const from = escHtml(item?.from ?? 'unknown');
       const to = escHtml(item?.to ?? 'unknown');
-      const ago = escHtml(item?.at ?? item?.ago ?? item?.timestamp ?? '');
+      const rawAgo = item?.at ?? item?.ago ?? item?.timestamp ?? item?.ts ?? '';
+      const ago = escHtml(formatRelativeTimestamp(rawAgo, nowMs));
       const groupKey = escHtml(item?.groupKey ?? item?.key ?? '');
       const summary = escHtml(item?.summary ?? item?.msg ?? item?.message ?? '');
       const badges = [];
@@ -288,8 +373,8 @@ export function renderAgentFeedDrawer(snapshot, opts = {}) {
   const allOn = activeFilter === 'all' ? ' is-on' : '';
 
   return [
-    '<div class="drawer-scrim" data-drawer-backdrop="agent-feed" aria-hidden="true"></div>',
-    '<aside class="overlay-drawer feed-drawer" data-drawer="agent-feed" role="dialog" aria-modal="false" aria-label="Agent feed and decisions" data-close-on="escape backdrop">',
+    '<div class="drawer-scrim" data-drawer-backdrop="agent-feed" data-drawer-anchor="workspace" aria-hidden="true"></div>',
+    '<aside class="overlay-drawer feed-drawer" data-drawer="agent-feed" data-drawer-anchor="workspace" role="dialog" aria-modal="false" aria-label="Agent feed and decisions" data-close-on="escape backdrop">',
     '  <div class="drawer-head">',
     '    <div>',
     '      <div class="drawer-title">Agent feed &amp; decisions</div>',

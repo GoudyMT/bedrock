@@ -1,4 +1,4 @@
-// V270-DASHBOARD (v2.7.0) Unit U9: Tab 7 Memory renderer (Owner-locked v2.6.6 parity + #230 C1).
+// V271-DASHBOARD-POLISH Unit U7: Tab 7 Memory renderer (visual & interactive parity).
 // Pure ASCII, read-only HTML rendering, zero external URLs, zero mutation elements.
 
 import { escHtml } from './board-ui-shell.mjs';
@@ -7,6 +7,7 @@ export const rollbackLatchPath = null;
 
 const SCORE_FLOOR = 4.0;
 const DEFAULT_RING_CAP_KB = 512;
+const DEFAULT_L0_CAP_BYTES = 24 * 1024;
 
 const SKIP_REASONS = Object.freeze({
 	low_score: 'Score below 4.0',
@@ -34,11 +35,55 @@ function formatKb(bytes) {
 	return Math.round(n / 1024);
 }
 
+function formatKbTenths(bytes) {
+	const n = toFiniteNum(bytes);
+	if (n === null || n < 0) return null;
+	const kb = n / 1024;
+	if (kb >= 100) return `${Math.round(kb)} KB`;
+	return `${Number(kb.toFixed(1))} KB`;
+}
+
 function clampPct(value, cap) {
 	const v = toFiniteNum(value);
 	const c = toFiniteNum(cap);
 	if (v === null || c === null || c <= 0) return 0;
 	return Math.max(0, Math.min(100, Math.round((v / c) * 100)));
+}
+
+function formatRelativeAge(value, nowMs) {
+	if (value === null || value === undefined || value === '') return null;
+	const refMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+	let tsMs = null;
+	if (typeof value === 'number' && Number.isFinite(value)) {
+		tsMs = value;
+	} else if (typeof value === 'string') {
+		const trimmed = toAscii(value).trim();
+		if (!trimmed) return null;
+		if (/\bago$/i.test(trimmed) || /^just now$/i.test(trimmed)) return trimmed;
+		if (/^\d+\s*[smhd]$/i.test(trimmed)) return `${trimmed.replace(/\s+/g, '')} ago`;
+		const parsed = Date.parse(trimmed);
+		if (Number.isFinite(parsed)) {
+			tsMs = parsed;
+		} else {
+			return trimmed;
+		}
+	}
+	if (tsMs === null) return null;
+	const diffSec = Math.max(0, Math.floor((refMs - tsMs) / 1000));
+	if (diffSec < 60) return `${diffSec}s ago`;
+	const mins = Math.floor(diffSec / 60);
+	if (mins < 60) return `${mins}m ago`;
+	const hrs = Math.floor(mins / 60);
+	if (hrs < 24) return `${hrs}h ago`;
+	const days = Math.floor(hrs / 24);
+	return `${days}d ago`;
+}
+
+function normalizePanelKey(raw) {
+	if (raw === 'health') return 'health';
+	if (raw === 'cleanup' || raw === 'dream') return 'cleanup';
+	if (raw === 'usefulness' || raw === 'use') return 'usefulness';
+	return null;
 }
 
 function plainSkipReason(reason) {
@@ -68,7 +113,8 @@ function renderCritAlert(mem) {
 	const reasons = [];
 	if (mem.killState === 'killed') reasons.push('Kill switch active (memory paused)');
 	if (mem.hmacOk === false) reasons.push('HMAC tamper check failed');
-	if (mem.streamFault) reasons.push('Event stream fault detected');
+	const isRealStreamFault = Boolean(mem.streamFault) && !(mem.streamFault === 'NULL_KEY' && mem.coldStartUnkeyed === true);
+	if (isRealStreamFault) reasons.push('Event stream fault detected');
 	const drops = toFiniteNum(mem.drops);
 	if (drops !== null && drops > 0) reasons.push(`${Math.floor(drops)} dropped event(s)`);
 	if (reasons.length === 0) return '';
@@ -99,7 +145,7 @@ function renderTopHeader(snapshot) {
 function renderEventBadge(ev) {
 	const kind = String(ev?.kind || '');
 	if (kind === 'mem:use') {
-		return `<span class="mem-kind mem-kind-use">OK Used</span>`;
+		return `<span class="mem-kind mem-kind-use">&#10003; Used</span>`;
 	}
 	if (kind === 'mem:update' || kind === 'mem:promote') {
 		return `<span class="mem-kind mem-kind-upd">Promoted</span>`;
@@ -116,7 +162,7 @@ function renderEventBadge(ev) {
 	return `<span class="mem-kind">${safeText(kind || 'Event')}</span>`;
 }
 
-function renderLiveStream(events, expRow) {
+function renderLiveStream(events, expRow, nowMs) {
 	if (!Array.isArray(events) || events.length === 0) {
 		return `<div class="mem-empty">No memory events recorded yet</div>`;
 	}
@@ -146,13 +192,14 @@ function renderLiveStream(events, expRow) {
 				: score !== null
 					? `${score.toFixed(1)} / ${SCORE_FLOOR.toFixed(1)}`
 					: '';
+			const ageLabel = formatRelativeAge(ev?.ago ?? ev?.at, nowMs);
 			return (
 				`<button type="button" class="m-row${exp ? ' is-exp' : ''}" data-row="${escHtml(toAscii(rowId))}">` +
 				`<div class="m-main">` +
 				`<span>${renderEventBadge(ev)}</span>` +
 				`<span class="m-title">${escHtml(titleText)}${rowMeta ? ` <span class="m-meta num">${escHtml(rowMeta)}</span>` : ''}</span>` +
 				`<span class="m-who">${safeText(whoParts, '--')}</span>` +
-				`<span class="num m-ago">${safeText(ev?.ago, '--')}</span>` +
+				`<span class="num m-ago">${safeText(ageLabel, '--')}</span>` +
 				`</div>` +
 				(exp
 					? `<div class="m-exp">` +
@@ -219,15 +266,7 @@ function renderHitRates(contributions, dream, dreamingActive, savedCount) {
 						);
 					})
 					.join('')
-			: `<div class="mat-row">` +
-				`<span class="mat-role">--</span>` +
-				`<span class="mat-acc">Read-only</span>` +
-				`<span class="num">--</span>` +
-				`<span class="num">--</span>` +
-				`<span class="num mat-contrib">--</span>` +
-				`<span class="num mat-reused">--</span>` +
-				`<span class="num" style="color:var(--dim);">--</span>` +
-				`</div>`;
+			: '';
 
 	const merged = toFiniteNum(dream?.merged);
 	const curatorEff = dreamingActive
@@ -251,9 +290,11 @@ function renderHitRates(contributions, dream, dreamingActive, savedCount) {
 
 export function renderMemoryTab(snapshot, opts = {}) {
 	const mem = snapshot?.memory ?? {};
-	const openPanel = opts.openPanel ?? null;
+	const openPanel = normalizePanelKey(opts.openPanel ?? null);
 	const view = opts.view === 'stream' ? 'stream' : 'rates';
 	const expRow = opts.expRow !== undefined && opts.expRow !== null ? String(opts.expRow) : null;
+	const parsedSnapAt = snapshot?.at ? Date.parse(String(snapshot.at)) : NaN;
+	const nowMs = Number.isFinite(parsedSnapAt) ? parsedSnapAt : Date.now();
 
 	const dreamingActive = Boolean(mem.dreamingActive);
 	const killState = mem.killState ? toAscii(mem.killState) : 'armed';
@@ -267,8 +308,9 @@ export function renderMemoryTab(snapshot, opts = {}) {
 	const ringCapKb = formatKb(mem.ringCapBytes) ?? DEFAULT_RING_CAP_KB;
 	const ringLabel = ringKb !== null ? `${ringKb} of ${ringCapKb} KB` : 'Not measured';
 
+	const isRealStreamFault = Boolean(streamFault) && !(mem.streamFault === 'NULL_KEY' && mem.coldStartUnkeyed === true);
 	const isCrit =
-		killState === 'killed' || hmacOk === false || streamFault || (dropsVal !== null && dropsVal > 0);
+		killState === 'killed' || hmacOk === false || isRealStreamFault || (dropsVal !== null && dropsVal > 0);
 	const healthLabel = isCrit ? 'Needs attention' : 'Active, verified';
 	const healthColor = isCrit ? 'var(--red)' : 'var(--green)';
 
@@ -277,7 +319,8 @@ export function renderMemoryTab(snapshot, opts = {}) {
 	const prunedVal = toFiniteNum(dream.pruned) ?? 0;
 	const freedKb = formatKb(dream.freedBytes);
 	const freedLabel = freedKb !== null ? `${freedKb} KB freed` : '0 KB freed';
-	const lastDreamLabel = mem.lastDreamAt ? ` (${toAscii(mem.lastDreamAt)})` : '';
+	const lastDreamAge = formatRelativeAge(mem.lastDreamAt ?? dream.lastAt ?? null, nowMs);
+	const lastDreamLabel = lastDreamAge ? ` (${lastDreamAge})` : '';
 	const cleanupTopText = dreamingActive ? 'Dreaming now...' : `Idle${lastDreamLabel}`;
 
 	const byKind = mem.counts?.byKind ?? {};
@@ -291,6 +334,9 @@ export function renderMemoryTab(snapshot, opts = {}) {
 	const usefulnessTopText = helpedPct !== null ? `${helpedPct}% helped` : 'Not measured';
 
 	const shelf = mem.shelf ?? {};
+	const l0Bytes = toFiniteNum(shelf.l0Bytes);
+	const l0CapBytes = toFiniteNum(shelf.l0CapBytes) ?? DEFAULT_L0_CAP_BYTES;
+	const l0Count = toFiniteNum(shelf.l0);
 	const l1 = toFiniteNum(shelf.l1);
 	const l1Cap = toFiniteNum(shelf.l1Cap);
 	const l1BytesCapKb = formatKb(shelf.l1BytesCap);
@@ -301,6 +347,18 @@ export function renderMemoryTab(snapshot, opts = {}) {
 	const l3SessionsCap = toFiniteNum(shelf.l3SessionsCap);
 	const l3Notes = toFiniteNum(shelf.l3Notes);
 
+	const l0Text =
+		l0Bytes !== null
+			? formatKbTenths(l0Bytes)
+			: l0Count !== null && l0Count > 0
+				? `${Math.floor(l0Count)} pinned`
+				: '--';
+	const l0Pct =
+		l0Bytes !== null
+			? clampPct(l0Bytes, l0CapBytes)
+			: l0Count !== null && l0Count > 0
+				? 100
+				: 0;
 	const l1Text = l1 !== null && l1Cap !== null ? `${Math.floor(l1)} / ${Math.floor(l1Cap)}` : '--';
 	const l1Pct = clampPct(l1, l1Cap);
 	const l2Text = l2Kb !== null && l2CapKb !== null ? `${l2Kb} / ${l2CapKb} KB` : '--';
@@ -323,44 +381,60 @@ export function renderMemoryTab(snapshot, opts = {}) {
 		`<style>` +
 		`@media (prefers-reduced-motion: reduce) { .mem-tab *, .mem-tab *::before, .mem-tab *::after { animation: none !important; transition: none !important; } }` +
 		`.tip-dotted { border-bottom: 1px dotted var(--dim); cursor: help; }` +
+		`.mem-tab .zone-labels, .mem-tab .shelves-split, .mem-tab .end-strip { display: grid; grid-template-columns: 2fr 1px 1fr; gap: 8px; }` +
+		`.mem-tab .zone-labels { align-items: center; text-transform: none; }` +
+		`.mem-tab .shelves-split { align-items: stretch; }` +
+		`.mem-tab .end-strip { align-items: center; }` +
+		`.mem-tab .ro-trio { display: grid; grid-template-columns: 0.78fr 1fr 1.15fr; gap: 5px; }` +
+		`.mem-tab .inline-panel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }` +
+		`.mem-tab .mem-scroll { flex: 1; min-height: 0; }` +
+		`.mem-tab .mem-pane { display: flex; flex-direction: column; gap: 4px; }` +
+		`.mem-tab .rates-table { display: flex; flex-direction: column; width: 100%; }` +
+		`.mem-tab .m-row { background: var(--elev); border: 1px solid var(--bdr); border-radius: var(--r-inner); padding: 5px 7px; text-align: left; color: var(--ink); font-family: inherit; display: flex; flex-direction: column; gap: 3px; cursor: pointer; }` +
+		`.mem-tab .m-row:hover, .mem-tab .m-row.is-exp { background: var(--hover); border-color: var(--bdr-hi); }` +
 		`</style>`;
 
 	const critBanner = renderCritAlert(mem);
 
 	const topCards =
 		`<div class="top-strip">` +
-		`<button type="button" class="stat-btn${openPanel === 'health' ? ' is-exp' : ''}" data-mem-panel="health">` +
+		`<button type="button" class="stat-btn${openPanel === 'health' ? ' is-exp' : ''}" data-mem-panel="health" aria-expanded="${openPanel === 'health' ? 'true' : 'false'}">` +
 		`<div class="st-k"><span>Memory health</span></div>` +
 		`<div class="st-v" style="color:${healthColor};">${escHtml(healthLabel)}</div>` +
 		`</button>` +
-		`<button type="button" class="stat-btn${openPanel === 'dream' ? ' is-exp' : ''}${dreamingActive ? ' is-dream' : ''}" data-mem-panel="dream">` +
+		`<button type="button" class="stat-btn${openPanel === 'cleanup' ? ' is-exp' : ''}${dreamingActive ? ' is-dream' : ''}" data-mem-panel="cleanup" aria-expanded="${openPanel === 'cleanup' ? 'true' : 'false'}">` +
 		`<div class="st-k"><span>Background cleanup</span></div>` +
 		`<div class="st-v num" style="color:var(--purple);">${escHtml(cleanupTopText)}</div>` +
 		`</button>` +
-		`<button type="button" class="stat-btn${openPanel === 'use' ? ' is-exp' : ''}" data-mem-panel="use">` +
+		`<button type="button" class="stat-btn${openPanel === 'usefulness' ? ' is-exp' : ''}" data-mem-panel="usefulness" aria-expanded="${openPanel === 'usefulness' ? 'true' : 'false'}">` +
 		`<div class="st-k"><span>Recall usefulness</span></div>` +
 		`<div class="st-v num">${escHtml(usefulnessTopText)}</div>` +
 		`</button>` +
 		`</div>`;
 
+	const isUnverifiedBridge = mem?.bridgeSource === 'baseline-metrics';
+	const signedFeedLabel = isUnverifiedBridge
+		? 'Unverified bridge (baseline-metrics.jsonl)'
+		: (hmacOk ? 'Verified' : 'Failed') + (verifiedVal !== null ? ` (${Math.floor(verifiedVal)} verified, ${Math.floor(rejectedVal ?? 0)} rejected)` : '');
+
 	const healthPanel =
-		`<div class="inline-panel${openPanel === 'health' ? '' : ' hidden'}" data-mem-detail="health">` +
+		`<div class="inline-panel${openPanel === 'health' ? '' : ' hidden'}" data-mem-detail="health" data-mem-panel-body="health">` +
 		`<div class="chk-item">Kill switch: ${escHtml(killState)}</div>` +
-		`<div class="chk-item">HMAC tamper check: ${hmacOk ? 'OK' : 'Failed'}${verifiedVal !== null ? ` (${Math.floor(verifiedVal)} verified, ${Math.floor(rejectedVal ?? 0)} rejected)` : ''}</div>` +
+		`<div class="chk-item">Signed feed: ${escHtml(signedFeedLabel)}</div>` +
 		`<div class="chk-item">Event ring: ${escHtml(ringLabel)}</div>` +
 		`<div class="chk-item">Drops: ${escHtml(dropsLabel)}</div>` +
 		`</div>`;
 
-	const dreamPanel =
-		`<div class="inline-panel${openPanel === 'dream' ? '' : ' hidden'}" data-mem-detail="dream">` +
+	const cleanupPanel =
+		`<div class="inline-panel${openPanel === 'cleanup' ? '' : ' hidden'}" data-mem-detail="cleanup" data-mem-panel-body="cleanup">` +
 		`<div class="chk-item">${Math.floor(mergedVal)} merged, ${Math.floor(prunedVal)} pruned</div>` +
 		`<div class="chk-item">${escHtml(freedLabel)}</div>` +
 		`<div class="chk-item">Haiku 5.5 $0 when idle</div>` +
 		`<div class="chk-item">${dreamingActive ? 'Dreaming now...' : 'Click Local L3 shelf to preview cleanup'}</div>` +
 		`</div>`;
 
-	const usePanel =
-		`<div class="inline-panel${openPanel === 'use' ? '' : ' hidden'}" data-mem-detail="use">` +
+	const usefulnessPanel =
+		`<div class="inline-panel${openPanel === 'usefulness' ? '' : ' hidden'}" data-mem-detail="usefulness" data-mem-panel-body="usefulness">` +
 		`<div class="chk-item">${Math.floor(checks)} total memory checks</div>` +
 		`<div class="chk-item">${Math.floor(pulled)} notes pulled</div>` +
 		`<div class="chk-item">${Math.floor(used)} actually helped (${escHtml(usefulnessTopText)})</div>` +
@@ -370,12 +444,17 @@ export function renderMemoryTab(snapshot, opts = {}) {
 	const flowCard =
 		`<div class="flow-card${dreamingActive ? ' is-dream' : ''}">` +
 		`<div class="zone-labels">` +
-		`<span>Read-only, git-pinned</span>` +
-		`<span></span>` +
-		`<span style="color:var(--green);">Writable &amp; cleanup</span>` +
+		`<span>Read-only, git-pinned (L0, L1, L2)</span>` +
+		`<span aria-hidden="true"></span>` +
+		`<span style="color:var(--green);">Writable &amp; cleanup (L3)</span>` +
 		`</div>` +
 		`<div class="shelves-split">` +
 		`<div class="ro-trio">` +
+		`<div class="shelf">` +
+		`<div class="sh-top"><span>Base (L0)</span><span class="num" style="color:var(--muted);">${escHtml(l0Text)}</span></div>` +
+		`<div class="sh-bar"><i style="width:${l0Pct}%;background:var(--muted);"></i></div>` +
+		`<div class="sh-meta"><span>Compiled</span><span>Start</span></div>` +
+		`</div>` +
 		`<div class="shelf">` +
 		`<div class="sh-top"><span>Core L1</span><span class="num" style="color:var(--green);">${escHtml(l1Text)}</span></div>` +
 		`<div class="sh-bar"><i style="width:${l1Pct}%;background:var(--green);"></i></div>` +
@@ -396,8 +475,10 @@ export function renderMemoryTab(snapshot, opts = {}) {
 		`</button>` +
 		`</div>` +
 		`<svg class="conduit-svg" viewBox="0 0 460 22" data-conduit-speed="180" data-burst-pool="4" data-reduced-motion="respect" aria-hidden="true">` +
-		`<path d="M 76 0 L 76 11 L 152 11 L 152 22" fill="none" stroke="#222a38" stroke-width="1.3"/>` +
-		`<path d="M 232 0 L 232 11 L 152 11" fill="none" stroke="#222a38" stroke-width="1.3"/>` +
+		`<path d="M 42 0 L 42 11 L 252 11" fill="none" stroke="#222a38" stroke-width="1.3"/>` +
+		`<path d="M 138 0 L 138 11" fill="none" stroke="#222a38" stroke-width="1.3"/>` +
+		`<path d="M 252 0 L 252 11" fill="none" stroke="#222a38" stroke-width="1.3"/>` +
+		`<path d="M 152 11 L 152 22" fill="none" stroke="#222a38" stroke-width="1.3"/>` +
 		`<path d="M 390 0 L 390 22" fill="none" stroke="#222a38" stroke-width="1.3"/>` +
 		`<circle cx="152" cy="11" r="2.6" fill="#5b9bf8"/>` +
 		`<circle cx="390" cy="11" r="2.6" fill="#5aa882"/>` +
@@ -406,28 +487,34 @@ export function renderMemoryTab(snapshot, opts = {}) {
 		`</svg>` +
 		`<div class="end-strip">` +
 		`<div class="end-chip"><span>Active agents (read-only)</span><strong class="num" style="color:var(--blue);">${Math.floor(used)} used / ${Math.floor(pulled)} pulled</strong></div>` +
-		`<span></span>` +
+		`<span aria-hidden="true"></span>` +
 		`<div class="end-chip is-cur"><span>Curator</span><strong class="num" style="color:var(--green);">Writes L3 only (${savedCount} saved)</strong></div>` +
 		`</div>` +
 		`</div>`;
 
 	const bottomTitle =
-		view === 'stream' ? 'Live turn-by-turn activity' : 'Agent access, hit rate and reuse (#230 C1)';
-	const bottomBody =
-		view === 'stream'
-			? renderLiveStream(events, expRow)
-			: renderHitRates(mem.contributions, dream, dreamingActive, savedCount);
+		view === 'stream' ? 'Live turn-by-turn activity' : 'Agent access, hit rate and reuse';
+	const streamPane =
+		`<div class="mem-pane${view === 'stream' ? '' : ' hidden'}" data-mem-pane="stream" data-mem-view-panel="stream">` +
+		renderLiveStream(events, expRow, nowMs) +
+		`</div>`;
+	const ratesPane =
+		`<div class="mem-pane${view === 'rates' ? '' : ' hidden'}" data-mem-pane="rates" data-mem-view-panel="rates">` +
+		`<div class="rates-table">` +
+		renderHitRates(mem.contributions, dream, dreamingActive, savedCount) +
+		`</div>` +
+		`</div>`;
 
 	const bottomBox =
 		`<div class="feed-box">` +
 		`<div class="feed-head">` +
 		`<span>${escHtml(bottomTitle)}</span>` +
 		`<div class="view-tabs">` +
-		`<button type="button" class="f-btn${view === 'stream' ? ' is-on' : ''}" data-mem-view="stream">Live stream</button>` +
-		`<button type="button" class="f-btn${view === 'rates' ? ' is-on' : ''}" data-mem-view="rates">Agent hit rates</button>` +
+		`<button type="button" class="f-btn${view === 'stream' ? ' is-on' : ''}" data-mem-view="stream" aria-pressed="${view === 'stream' ? 'true' : 'false'}">Live stream</button>` +
+		`<button type="button" class="f-btn${view === 'rates' ? ' is-on' : ''}" data-mem-view="rates" aria-pressed="${view === 'rates' ? 'true' : 'false'}">Agent hit rates</button>` +
 		`</div>` +
 		`</div>` +
-		`<div class="scroll-wrap"><div class="scroll-y">${bottomBody}</div></div>` +
+		`<div class="scroll-wrap"><div class="scroll-y mem-scroll">${streamPane}${ratesPane}</div></div>` +
 		`</div>`;
 
 	return (
@@ -437,8 +524,8 @@ export function renderMemoryTab(snapshot, opts = {}) {
 		critBanner +
 		topCards +
 		healthPanel +
-		dreamPanel +
-		usePanel +
+		cleanupPanel +
+		usefulnessPanel +
 		flowCard +
 		bottomBox +
 		`</section>`

@@ -106,13 +106,6 @@ function renderMergeGateCard(ci) {
 			: firstMissing
 				? `Waiting: ${firstMissing.label}`
 				: 'Waiting for checks';
-	const listHtml = checks
-		.map((c, idx) => {
-			const cls = c.ok ? 'mg-item' : 'mg-item is-miss';
-			const mark = c.ok ? '[ok]' : '[x]';
-			return `<div class="${cls}"><span class="num">${mark}</span><span>${idx + 1}. ${esc(c.label)}</span></div>`;
-		})
-		.join('');
 	return (
 		'<details class="stat-btn mg-details" data-card="merge-gate">' +
 		'<summary class="stat-summary">' +
@@ -120,9 +113,121 @@ function renderMergeGateCard(ci) {
 		`<div class="st-v num">${passed} of 9 met</div>` +
 		`<div class="st-s">${esc(subText)}</div>` +
 		'</summary>' +
-		`<div class="mg-panel" data-panel="merge-gate">${listHtml}</div>` +
 		'</details>'
 	);
+}
+
+function renderMergeGatePanel(ci) {
+	const checks = resolveMergeGateChecks(ci);
+	const listHtml = checks
+		.map((c, idx) => {
+			const cls = c.ok ? 'mg-item' : 'mg-item is-miss';
+			const mark = c.ok ? '&#10003;' : 'x';
+			const markColor = c.ok ? 'var(--green)' : 'var(--red)';
+			const spanFull = idx === checks.length - 1 ? 'grid-column:1/-1;' : '';
+			const missStyle = c.ok ? '' : 'color:var(--ink);font-weight:600;';
+			return (
+				`<div class="${cls}" style="justify-content:flex-start;align-items:center;gap:5px;${missStyle}${spanFull}">` +
+				`<span class="num" style="color:${markColor};flex-shrink:0;">${mark}</span>` +
+				`<span>${idx + 1}. ${esc(c.label)}</span>` +
+				'</div>'
+			);
+		})
+		.join('');
+	return `<div class="mg-panel" data-panel="merge-gate" hidden>${listHtml}</div>`;
+}
+
+const ACTIVE_ROUND_STATUSES = new Set([
+	'active',
+	'running',
+	'in_progress',
+	'in-progress',
+	'pending',
+	'diagnosing',
+	'fixing',
+]);
+
+const DONE_ROUND_STATUSES = new Set([
+	'done',
+	'complete',
+	'completed',
+	'passed',
+	'fixed',
+	'closed',
+	'green',
+]);
+
+function normalizeRound(raw, fallbackNumber) {
+	const rawNum = raw.number ?? raw.round;
+	const number =
+		typeof rawNum === 'number' && Number.isFinite(rawNum) && rawNum > 0
+			? Math.floor(rawNum)
+			: fallbackNumber;
+	return {
+		number,
+		elapsedLabel: raw.elapsedLabel ?? raw.elapsed ?? null,
+		costUsd: raw.costUsd,
+		checks: Array.isArray(raw.checks) ? raw.checks : [],
+		failedCount: raw.failedCount,
+		summary: raw.summary,
+		status: String(raw.status ?? raw.state ?? '').trim().toLowerCase(),
+		active: raw.active === true,
+		completed: raw.completed === true,
+	};
+}
+
+function resolveCiRounds(ci) {
+	const rawRounds = Array.isArray(ci?.rounds)
+		? ci.rounds.filter((r) => r && typeof r === 'object')
+		: [];
+	const explicitActive =
+		ci?.activeRound && typeof ci.activeRound === 'object'
+			? normalizeRound(ci.activeRound, 1)
+			: null;
+	const explicitPrior = Array.isArray(ci?.priorRounds)
+		? ci.priorRounds.filter((r) => r && typeof r === 'object').map((r, i) => normalizeRound(r, i + 1))
+		: [];
+	const explicitCompleted = Array.isArray(ci?.completedRounds)
+		? ci.completedRounds
+				.filter((r) => r && typeof r === 'object')
+				.map((r, i) => normalizeRound(r, i + 1))
+		: [];
+
+	let activeRound = explicitActive;
+	let priorRounds = explicitPrior.length > 0 ? explicitPrior : explicitCompleted;
+
+	if (rawRounds.length > 0) {
+		const normalized = rawRounds.map((r, i) => normalizeRound(r, i + 1));
+		if (!activeRound) {
+			const markedActive = normalized.filter(
+				(r) => r.active || ACTIVE_ROUND_STATUSES.has(r.status),
+			);
+			if (markedActive.length > 0) {
+				activeRound = markedActive.reduce((a, b) => (b.number >= a.number ? b : a));
+			} else {
+				const allExplicitDone = normalized.every(
+					(r) => r.completed || DONE_ROUND_STATUSES.has(r.status),
+				);
+				if (!allExplicitDone) {
+					activeRound = normalized.reduce((a, b) => (b.number >= a.number ? b : a));
+				}
+			}
+		}
+		if (priorRounds.length === 0) {
+			priorRounds = normalized.filter((r) => r !== activeRound && (!activeRound || r.number !== activeRound.number));
+		}
+	}
+
+	const roundsCount =
+		typeof ci?.roundsCount === 'number' && Number.isFinite(ci.roundsCount) && ci.roundsCount >= 0
+			? Math.floor(ci.roundsCount)
+			: rawRounds.length > 0
+				? rawRounds.length
+				: activeRound || priorRounds.length > 0
+					? (activeRound ? 1 : 0) + priorRounds.length
+					: null;
+
+	return { activeRound, priorRounds, roundsCount };
 }
 
 function renderActiveRound(round) {
@@ -155,24 +260,44 @@ function renderActiveRound(round) {
 			? '<div class="c-empty">No checks reported yet</div>'
 			: checks
 					.map((c, idx) => {
-						const status = String(c.status || 'check').toLowerCase();
+						const status = String(c.status || c.state || 'check').toLowerCase();
 						let badgeHtml = '<span class="c-kind">Check</span>';
+						let stateColor = 'var(--muted)';
+						let statePrefix = '';
+						let stateWeight = '500';
 						if (status === 'failed' || status === 'error') {
 							badgeHtml = '<span class="ex-badge red">Failed</span>';
+							stateColor = 'var(--blue)';
+							stateWeight = '600';
 						} else if (status === 'flake' || status === 'retried') {
 							badgeHtml = '<span class="ex-badge gold">Flake</span>';
+							stateColor = 'var(--green)';
+							statePrefix = '&#10003; ';
+						} else if (status === 'passed' || status === 'green' || status === 'ok') {
+							stateColor = 'var(--green)';
+							statePrefix = '&#10003; ';
 						}
-						const title = esc(c.title || `Check ${idx + 1}`);
-						const time = c.time ? esc(c.time) : '-';
-						const stateLabel = esc(c.stateLabel || (status === 'passed' ? 'Passed' : 'Running'));
+						const title = esc(c.title || c.name || `Check ${idx + 1}`);
+						const time = c.time || c.duration || c.elapsedLabel ? esc(c.time || c.duration || c.elapsedLabel) : '-';
+						const rawState =
+							c.stateLabel ||
+							c.conclusion ||
+							(status === 'passed' || status === 'green' || status === 'ok'
+								? 'Passed'
+								: status === 'flake' || status === 'retried'
+									? 'Retried'
+									: status === 'failed' || status === 'error'
+										? 'Failed'
+										: 'Running');
+						const stateLabel = esc(rawState);
 						const detail = c.detail ? `<div class="c-detail">${esc(c.detail)}</div>` : '';
 						return (
-							`<div class="c-row" data-check-status="${esc(status)}">` +
-							'<div class="c-main">' +
+							`<div class="c-row" data-check-status="${esc(status)}" style="flex-direction:column;gap:4px;">` +
+							'<div class="c-main" style="display:grid;grid-template-columns:48px minmax(0,1fr) 48px 64px;align-items:center;gap:7px;width:100%;">' +
 							`<span>${badgeHtml}</span>` +
-							`<span class="c-title">${title}</span>` +
-							`<span class="num">${time}</span>` +
-							`<span>${stateLabel}</span>` +
+							`<span class="c-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${title}</span>` +
+							`<span class="num" style="font-size:8px;color:var(--dim);text-align:right;">${time}</span>` +
+							`<span style="font-size:8.5px;text-align:right;color:${stateColor};font-weight:${stateWeight};">${statePrefix}${stateLabel}</span>` +
 							'</div>' +
 							`${detail}` +
 							'</div>'
@@ -183,8 +308,8 @@ function renderActiveRound(round) {
 	return (
 		`<div class="${roundClass}" data-round="${num}">` +
 		'<div class="round-head">' +
-		`<span>Round ${num} - Active</span>` +
-		`<div class="round-meta num"><span>${elapsed}</span>${costHtml}</div>` +
+		`<span style="display:inline-flex;align-items:center;gap:6px;"><span class="dot" style="background:var(--blue);"></span>Round ${num} &#8226; Active</span>` +
+		`<div class="round-meta num" style="display:flex;gap:10px;"><span>${elapsed}</span>${costHtml}</div>` +
 		'</div>' +
 		`${rowsHtml}` +
 		'</div>'
@@ -217,8 +342,8 @@ function renderPriorRounds(priorRounds) {
 			return (
 				`<details class="round-done" data-prior-round="${num}">` +
 				'<summary class="round-done-top">' +
-				`<span>${esc(headText)}</span>` +
-				`<span class="num">${metaText}</span>` +
+				`<span style="color:var(--green);font-weight:600;">&#10003; ${esc(headText)}</span>` +
+				`<span class="num" style="color:var(--dim);">${metaText}</span>` +
 				'</summary>' +
 				`<div class="round-done-body">${summary}</div>` +
 				'</details>'
@@ -230,11 +355,8 @@ function renderPriorRounds(priorRounds) {
 export function renderCiTab(snapshot, opts = {}) {
 	void opts;
 	const ci = getCiData(snapshot);
+	const { activeRound, priorRounds, roundsCount } = resolveCiRounds(ci);
 	const timeVal = ci.elapsedLabel ? esc(ci.elapsedLabel) : 'Not measured';
-	const roundsCount =
-		typeof ci.roundsCount === 'number' && Number.isFinite(ci.roundsCount) && ci.roundsCount >= 0
-			? Math.floor(ci.roundsCount)
-			: null;
 	const timeSub =
 		roundsCount === null
 			? 'No rounds yet'
@@ -260,8 +382,9 @@ export function renderCiTab(snapshot, opts = {}) {
 		'</div>' +
 		'</div>' +
 		'<div class="scroll-wrap"><div class="scroll-y">' +
-		`${renderActiveRound(ci.activeRound)}` +
-		`${renderPriorRounds(ci.priorRounds)}` +
+		`${renderMergeGatePanel(ci)}` +
+		`${renderActiveRound(activeRound)}` +
+		`${renderPriorRounds(priorRounds)}` +
 		'</div></div>' +
 		'</section>'
 	);
@@ -281,13 +404,24 @@ function renderReleaseChecksCard(rel, isKitRepo) {
 	const steps = Array.isArray(rel.checkSteps) ? rel.checkSteps.filter(Boolean) : [];
 	const stepsHtml =
 		steps.length === 0
-			? '<div class="chk-item">Not measured</div>'
+			? '<div class="chk-item" style="justify-content:flex-start;gap:5px;">Not measured</div>'
 			: steps
 					.map((s) => {
 						const st = String(s.status || '').toLowerCase();
 						const cls = st === 'active' ? 'chk-item is-active' : 'chk-item';
-						const mark = st === 'passed' ? '[ok]' : st === 'active' ? '[>]' : '[ ]';
-						return `<div class="${cls}"><span class="num">${mark}</span><span>${esc(s.label || '')}</span></div>`;
+						const mark = st === 'passed' ? '&#10003;' : st === 'active' ? '&#8226;' : 'o';
+						const markColor =
+							st === 'passed' ? 'var(--green)' : st === 'active' ? 'var(--blue)' : 'var(--dim)';
+						const itemStyle =
+							st === 'active'
+								? 'justify-content:flex-start;gap:5px;color:var(--ink);font-weight:600;'
+								: 'justify-content:flex-start;gap:5px;';
+						return (
+							`<div class="${cls}" style="${itemStyle}">` +
+							`<span class="num" style="color:${markColor};flex-shrink:0;">${mark}</span>` +
+							`<span>${esc(s.label || '')}</span>` +
+							'</div>'
+						);
 					})
 					.join('');
 	return (
@@ -297,9 +431,30 @@ function renderReleaseChecksCard(rel, isKitRepo) {
 		`<div class="st-v num">${esc(valText)}</div>` +
 		`<div class="st-s">${subText}</div>` +
 		'</summary>' +
-		`<div class="inline-panel" data-panel="release-checks">${stepsHtml}</div>` +
 		'</details>'
 	);
+}
+
+function renderReleaseChecksPanel(rel) {
+	const steps = Array.isArray(rel.checkSteps) ? rel.checkSteps : [];
+	const stepsHtml =
+		steps.length === 0
+			? '<div class="chk-item" style="justify-content:flex-start;gap:5px;">Not measured</div>'
+			: steps
+					.map((s) => {
+						const label = typeof s === 'string' ? s : s && s.label ? s.label : 'Check';
+						const ok = typeof s === 'object' && s !== null ? Boolean(s.ok) : true;
+						const mark = ok ? '&#10003;' : 'x';
+						const markColor = ok ? 'var(--green)' : 'var(--red)';
+						return (
+							`<div class="chk-item" style="justify-content:flex-start;gap:5px;">` +
+							`<span class="num" style="color:${markColor};flex-shrink:0;">${mark}</span>` +
+							`<span>${esc(label)}</span>` +
+							'</div>'
+						);
+					})
+					.join('');
+	return `<div class="inline-panel" data-panel="release-checks" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px;padding:7px 9px;" hidden>${stepsHtml}</div>`;
 }
 
 function renderRecallCard(rel, isKitRepo) {
@@ -320,25 +475,54 @@ function renderRecallCard(rel, isKitRepo) {
 		typeof recall.total === 'number' &&
 		Number.isFinite(recall.total) &&
 		recall.total > 0;
+	const allPassed = hasCounts && Math.floor(recall.passed) >= Math.floor(recall.total);
 	const valText = hasCounts
 		? `${Math.max(0, Math.floor(recall.passed))} of ${Math.floor(recall.total)} passed`
 		: 'Not measured';
+	const valStyle = allPassed ? ' style="color:var(--green);"' : '';
 	const subText = recall.preflight ? esc(recall.preflight) : 'Facts only';
 	const facts = Array.isArray(recall.facts) ? recall.facts.filter(Boolean) : [];
 	const factsHtml =
 		facts.length === 0
-			? '<div class="chk-item">Not measured</div>'
-			: facts.map((f) => `<div class="chk-item"><span>${esc(f)}</span></div>`).join('');
+			? '<div class="chk-item" style="justify-content:flex-start;gap:5px;">Not measured</div>'
+			: facts
+					.map(
+						(f) =>
+							'<div class="chk-item" style="justify-content:flex-start;gap:5px;">' +
+							'<span class="num" style="color:var(--green);flex-shrink:0;">&#10003;</span>' +
+							`<span>${esc(f)}</span>` +
+							'</div>',
+					)
+					.join('');
 	return (
 		'<details class="stat-btn recall-details" data-card="recall-k198">' +
 		'<summary class="stat-summary">' +
 		'<div class="st-k"><span>Recall (K198)</span></div>' +
-		`<div class="st-v num">${esc(valText)}</div>` +
+		`<div class="st-v num"${valStyle}>${esc(valText)}</div>` +
 		`<div class="st-s">${subText}</div>` +
 		'</summary>' +
-		`<div class="inline-panel" data-panel="recall-k198">${factsHtml}</div>` +
 		'</details>'
 	);
+}
+
+function renderRecallPanel(rel, isKitRepo) {
+	const recall = rel.recall && typeof rel.recall === 'object' ? rel.recall : null;
+	const applicable = Boolean(isKitRepo && recall && recall.applicable !== false);
+	if (!applicable) return '';
+	const facts = Array.isArray(recall.facts) ? recall.facts.filter(Boolean) : [];
+	const factsHtml =
+		facts.length === 0
+			? '<div class="chk-item" style="justify-content:flex-start;gap:5px;">Not measured</div>'
+			: facts
+					.map(
+						(f) =>
+							'<div class="chk-item" style="justify-content:flex-start;gap:5px;">' +
+							'<span class="num" style="color:var(--green);flex-shrink:0;">&#10003;</span>' +
+							`<span>${esc(f)}</span>` +
+							'</div>',
+					)
+					.join('');
+	return `<div class="inline-panel" data-panel="recall-k198" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px;padding:7px 9px;" hidden>${factsHtml}</div>`;
 }
 
 function renderPostmergeSection(rel, isKitRepo) {
@@ -348,7 +532,7 @@ function renderPostmergeSection(rel, isKitRepo) {
 			'<div class="stage-box" data-stage="postmerge" data-gap="true">' +
 			'<div class="stage-head">' +
 			'<span>Post-merge verification</span>' +
-			'<div class="stage-meta num"><span>[GAP]</span><span>Not measured</span></div>' +
+			'<div class="stage-meta num"><span>Not measured</span></div>' +
 			'</div>' +
 			'<div class="r-empty">Not measured</div>' +
 			'</div>'
@@ -374,12 +558,17 @@ function renderPostmergeSection(rel, isKitRepo) {
 						const count = r.count ? esc(r.count) : '-';
 						const stateLabel = esc(r.stateLabel || 'Pending');
 						const status = esc(String(r.status || 'pending').toLowerCase());
+						const isPassed = status === 'passed' || status === 'done' || status === 'ok';
+						const isActive = status === 'active' || status === 'verifying' || status === 'running';
+						const stateColor = isPassed ? 'var(--green)' : isActive ? 'var(--blue)' : 'var(--dim)';
+						const stateWeight = isActive ? '600' : '500';
+						const statePrefix = isPassed ? '&#10003; ' : '';
 						return (
 							`<div class="r-row" data-verify-status="${status}">` +
-							'<div class="r-main">' +
-							`<span class="r-title">${title}</span>` +
-							`<span class="num">${count}</span>` +
-							`<span>${stateLabel}</span>` +
+							'<div class="r-main" style="display:grid;grid-template-columns:minmax(0,1fr) 68px 66px;align-items:center;gap:7px;width:100%;">' +
+							`<span class="r-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${title}</span>` +
+							`<span class="num" style="font-size:8px;color:var(--dim);text-align:right;">${count}</span>` +
+							`<span style="font-size:8.5px;text-align:right;color:${stateColor};font-weight:${stateWeight};">${statePrefix}${stateLabel}</span>` +
 							'</div>' +
 							'</div>'
 						);
@@ -388,8 +577,8 @@ function renderPostmergeSection(rel, isKitRepo) {
 	return (
 		'<div class="stage-box" data-stage="postmerge">' +
 		'<div class="stage-head">' +
-		'<span>Post-merge verification</span>' +
-		`<div class="stage-meta num"><span>${esc(countText)}</span><span>${elapsed}</span></div>` +
+		'<span style="display:inline-flex;align-items:center;gap:6px;"><span class="dot" style="background:var(--blue);"></span>Post-merge verification</span>' +
+		`<div class="stage-meta num" style="display:flex;gap:10px;"><span>${esc(countText)}</span><span>${elapsed}</span></div>` +
 		'</div>' +
 		`${rowsHtml}` +
 		'</div>'
@@ -402,12 +591,12 @@ function renderOwnerTagSection(rel) {
 	const elapsed = tag?.elapsedLabel ? ` / ${esc(tag.elapsedLabel)}` : '';
 	const summary = esc(tag?.summary || 'Waiting for tag and release notes.');
 	return (
-		'<details class="stage-done" data-stage="owner-tag">' +
+		'<details class="stage-done" data-stage="owner-tag" style="background:rgba(76,195,138,0.06);border:1px solid rgba(76,195,138,0.22);">' +
 		'<summary class="stage-done-top">' +
-		'<span>Owner tag &amp; release</span>' +
+		'<span style="color:var(--green);font-weight:600;">&#10003; Owner tag &amp; release</span>' +
 		`<span class="stage-done-r num">${rightText}${elapsed}</span>` +
 		'</summary>' +
-		`<div class="stage-done-body">${summary}</div>` +
+		`<div class="stage-done-body" style="color:var(--muted);border-top-color:rgba(76,195,138,0.18);">${summary}</div>` +
 		'</details>'
 	);
 }
@@ -426,12 +615,12 @@ function renderPreMergeStep6Section(rel, isKitRepo) {
 	const elapsed = pre?.elapsedLabel ? ` / ${esc(pre.elapsedLabel)}` : '';
 	const summary = esc(pre?.summary || 'Kit-only pre-merge Step 6 and closeout checks.');
 	return (
-		'<details class="stage-done" data-stage="pre-merge-step6">' +
+		'<details class="stage-done" data-stage="pre-merge-step6" style="background:rgba(76,195,138,0.06);border:1px solid rgba(76,195,138,0.22);">' +
 		'<summary class="stage-done-top">' +
-		'<span>Pre-merge Step 6 &amp; closeout</span>' +
+		'<span style="color:var(--green);font-weight:600;">&#10003; Pre-merge Step 6 &amp; closeout</span>' +
 		`<span class="stage-done-r num">${esc(countText)}${elapsed}</span>` +
 		'</summary>' +
-		`<div class="stage-done-body">${summary}</div>` +
+		`<div class="stage-done-body" style="color:var(--muted);border-top-color:rgba(76,195,138,0.18);">${summary}</div>` +
 		'</details>'
 	);
 }
@@ -470,12 +659,12 @@ function renderRolloverFooter(rel) {
 					})
 					.join('');
 	return (
-		'<details class="roll-bar" data-stage="rollover">' +
+		'<details class="roll-bar" data-stage="rollover" style="font-size:8px;">' +
 		'<summary class="stage-done-top">' +
-		'<span>Cleanup &amp; rolled over items</span>' +
+		'<span style="color:var(--ink);font-weight:600;">Cleanup &amp; rolled over items</span>' +
 		`<span class="stage-done-r num">${esc(metaText)}</span>` +
 		'</summary>' +
-		`<div class="roll-body">${rowsHtml}</div>` +
+		`<div class="roll-body" style="font-size:8px;padding-top:4px;border-top:1px solid var(--hair);">${rowsHtml}</div>` +
 		'</details>'
 	);
 }
@@ -500,6 +689,8 @@ export function renderReleaseTab(snapshot, opts = {}) {
 		`${renderRecallCard(rel, isKitRepo)}` +
 		'</div>' +
 		'<div class="scroll-wrap"><div class="scroll-y">' +
+		`${renderReleaseChecksPanel(rel)}` +
+		`${renderRecallPanel(rel, isKitRepo)}` +
 		`${renderPostmergeSection(rel, isKitRepo)}` +
 		`${renderOwnerTagSection(rel)}` +
 		`${renderPreMergeStep6Section(rel, isKitRepo)}` +

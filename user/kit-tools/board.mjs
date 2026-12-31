@@ -74,6 +74,25 @@ export const BOARD_V266_STREAM_NAMES = Object.freeze([
 	'gapTelemetry',
 	'driftDetail',
 ]);
+export const BOARD_SSE_EVENT_NAMES = Object.freeze([
+	...BOARD_V266_STREAM_NAMES.map((s) => `stream:${s}`),
+	'stream:agentFeed',
+	'build-stage',
+	'unit-close',
+	'kit-events',
+	'mem:check',
+	'mem:pull',
+	'mem:use',
+	'mem:miss',
+	'mem:abstain',
+	'mem:hit',
+	'mem:update',
+	'mem:promote',
+	'mem:dream_start',
+	'mem:dream_done',
+	'memory:fault',
+	'memory:reset',
+]);
 const KNOWN_BOARD_STREAMS = new Set([
 	...BOARD_V266_STREAM_NAMES,
 	'agentFeed',
@@ -250,6 +269,17 @@ export function streamCount(file, { root, kind }) {
 function commonDirOf(root) {
 	const r = safeSpawn.gitRead(root, ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
 	return r.status === 0 ? path.resolve(root, r.stdout.trim()) : null;
+}
+
+function branchOf(root) {
+	try {
+		const r = safeSpawn.gitRead(root, ['rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' });
+		if (r && r.status === 0 && typeof r.stdout === 'string') {
+			const b = r.stdout.trim();
+			if (b && b !== 'HEAD') return b;
+		}
+	} catch { /* ignore */ }
+	return 'main';
 }
 
 function readEventRows(common) {
@@ -429,6 +459,7 @@ export function buildSummary(root, opts = {}) {
 	const simple = config.viewMode === 'simple' || (config.viewMode !== 'developer' && !kit);
 	return {
 		title: DASHBOARD_TITLE,
+		branch: branchOf(root),
 		view: simple ? 'simple' : 'developer',
 		streakTarget: config.cleanRunStreakTarget ?? DEFAULT_STREAK_TARGET,
 		runs,
@@ -494,7 +525,7 @@ export function renderHtml(summary, opts = {}) {
 body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, sans-serif; }
 header, .cards, .pills { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .card, .box { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; margin: 6px 0; }
-.card { flex: 1 1 180px; }
+.card, .card-realtime { flex: 1 1 180px; }
 .big { font-size: 24px; margin: 4px 0; }
 .note, .quiet { color: var(--muted); margin: 0; }
 .needs { max-height: 160px; overflow: auto; }
@@ -1432,6 +1463,9 @@ export function createMemoryFeedReader(opts = {}) {
 	const recentCap = Number.isInteger(opts.recentCap) && opts.recentCap > 0 ? Math.min(opts.recentCap, 1000) : MEM_FEED_RECENT_CAP;
 	const shelfCap = Number.isInteger(opts.shelfCap) && opts.shelfCap > 0 ? Math.min(opts.shelfCap, 1000) : 250;
 	const includeArchive = opts.includeArchive !== false;
+	const defaultBaselineMetricsPath = typeof opts.baselineMetricsPath === 'string' && opts.baselineMetricsPath.trim() !== ''
+		? opts.baselineMetricsPath.trim()
+		: null;
 
 	const state = {
 		lastDev: null,
@@ -1447,7 +1481,139 @@ export function createMemoryFeedReader(opts = {}) {
 		counts: emptyMemoryCounts(),
 		lastResetAt: null,
 		heldTornTail: false,
+		ringBytes: 0,
+		dream: { merged: 0, pruned: 0, freedBytes: 0 },
+		dreamingActive: false,
+		lastDreamAt: null,
 	};
+
+	const ALLOWED_BRIDGE_KINDS = new Set([
+		'mem:check', 'mem:pull', 'mem:use', 'mem:miss', 'mem:abstain', 'mem:dream_start', 'mem:dream_done', 'mem:hit', 'mem:update', 'mem:promote',
+	]);
+
+	function resolveBaselineMetricsPath(pollOpts) {
+		const raw = (pollOpts && typeof pollOpts.baselineMetricsPath === 'string' && pollOpts.baselineMetricsPath.trim())
+			|| defaultBaselineMetricsPath
+			|| (repoRoot && typeof boardConfig(repoRoot).baselineMetricsPath === 'string' && boardConfig(repoRoot).baselineMetricsPath.trim())
+			|| (typeof process.env.KIT_BASELINE_METRICS_PATH === 'string' && process.env.KIT_BASELINE_METRICS_PATH.trim())
+			|| null;
+		return raw || null;
+	}
+
+	function tryReadBaselineMetricsFallback(metricsPath, killState) {
+		if (!metricsPath || !safeReadMod || typeof safeReadMod.readBoundedText !== 'function') return null;
+		let text;
+		try {
+			text = safeReadMod.readBoundedText(metricsPath, { maxBytes: maxReadBytes });
+		} catch {
+			return null;
+		}
+		const counts = emptyMemoryCounts();
+		const rows = [];
+		let dreamMerged = 0;
+		let dreamPruned = 0;
+		let dreamFreedBytes = 0;
+		let dreamingActive = false;
+		let lastDreamAt = null;
+		const lines = text.split(/\r?\n/);
+		for (const line of lines) {
+			if (!line.trim()) continue;
+			let parsed;
+			try { parsed = JSON.parse(line); } catch { continue; }
+			if (!isObject(parsed)) continue;
+			const rawKind = typeof parsed.kind === 'string' ? parsed.kind : (typeof parsed.event === 'string' ? parsed.event : '');
+			if (!ALLOWED_BRIDGE_KINDS.has(rawKind)) continue;
+			const cleanRow = {
+				at: scrubBoardString(parsed.at || parsed.ts || new Date().toISOString(), [], 40),
+				kind: rawKind,
+				sk: typeof parsed.sk === 'string' ? parsed.sk : null,
+				sessionId: typeof parsed.sessionId === 'string' ? scrubBoardString(parsed.sessionId, [], 64) : null,
+				adapter: typeof parsed.adapter === 'string' && ALLOWED_MEMORY_ADAPTERS.includes(parsed.adapter) ? parsed.adapter : 'generic',
+				mode: typeof parsed.mode === 'string' ? scrubBoardString(parsed.mode, [], 24) : 'bridge',
+				kid: null,
+				verified: false,
+				cardId: typeof parsed.cardId === 'string' ? scrubBoardString(parsed.cardId, [], 64) : null,
+				layer: typeof parsed.layer === 'string' && !PROHIBITED_PROTO_KEYS.has(parsed.layer) ? scrubBoardString(parsed.layer, [], 32) : null,
+				score: Number.isFinite(parsed.score) ? parsed.score : null,
+				bytes: Number.isFinite(parsed.bytes) ? parsed.bytes : null,
+				stage: typeof parsed.stage === 'string' ? scrubBoardString(parsed.stage, [], 32) : null,
+				reason: typeof parsed.reason === 'string' ? scrubBoardString(parsed.reason, [], 64) : null,
+				turnId: typeof parsed.turnId === 'string' ? scrubBoardString(parsed.turnId, [], 64) : null,
+				role: typeof parsed.role === 'string' ? scrubBoardString(parsed.role, [], 32) : null,
+				onShelf: false,
+				cardKind: null,
+				cardClass: null,
+				cardCue: typeof parsed.cardCue === 'string' ? scrubBoardString(parsed.cardCue, [], 160) : (typeof parsed.title === 'string' ? scrubBoardString(parsed.title, [], 160) : null),
+			};
+			bumpNullMap(counts.byKind, cleanRow.kind);
+			if (cleanRow.adapter) bumpNullMap(counts.byAdapter, cleanRow.adapter);
+			if (cleanRow.layer) bumpNullMap(counts.byLayer, cleanRow.layer);
+			if (cleanRow.cardId) bumpNullMap(counts.byCardId, cleanRow.cardId);
+			if (cleanRow.kind === 'mem:dream_start') dreamingActive = true;
+			else if (cleanRow.kind === 'mem:dream_done') {
+				dreamingActive = false;
+				lastDreamAt = cleanRow.at;
+				if (Number.isFinite(parsed.merged)) dreamMerged += Math.floor(parsed.merged);
+				if (Number.isFinite(parsed.pruned)) dreamPruned += Math.floor(parsed.pruned);
+				if (Number.isFinite(parsed.freedBytes)) dreamFreedBytes += Math.floor(parsed.freedBytes);
+			}
+			rows.push(cleanRow);
+		}
+		const bounded = rows.slice(-recentCap);
+		const ringBytes = Buffer.byteLength(text, 'utf8');
+		const shelfSummary = {
+			totalCards: 0,
+			byLayer: Object.create(null),
+			tombstonedCount: 0,
+			supersededCount: 0,
+			rejectedCount: 0,
+			quarantined: false,
+			cards: [],
+			l0: 0,
+			l1: 0,
+			l1Cap: 32,
+			l1BytesCap: 64 * 1024,
+			l2Bytes: 0,
+			l2CapBytes: 256 * 1024,
+			l2Notes: 0,
+			l3Sessions: 0,
+			l3SessionsCap: 20,
+			l3Notes: 0,
+		};
+		return {
+			ok: true,
+			enabled: true,
+			bridgeSource: 'baseline-metrics',
+			schemaVersion: BOARD_SCHEMA_VERSION,
+			killed: false,
+			killState: killState.mode && killState.mode !== 'off' ? killState.mode : 'armed',
+			killMode: killState.mode,
+			killEpoch: killState.epoch,
+			hmacOk: false,
+			drops: 0,
+			ringBytes,
+			ringCapBytes: maxReadBytes,
+			dream: { merged: dreamMerged, pruned: dreamPruned, freedBytes: dreamFreedBytes },
+			dreamingActive,
+			lastDreamAt,
+			streamFault: null,
+			rotatedDrained: false,
+			rows: bounded,
+			newRows: [],
+			totalVerified: 0,
+			totalRejected: 0,
+			counts: {
+				byKind: cloneNullMap(counts.byKind),
+				byAdapter: cloneNullMap(counts.byAdapter),
+				byLayer: cloneNullMap(counts.byLayer),
+				byCardId: cloneNullMap(counts.byCardId),
+			},
+			shelf: shelfSummary,
+			contributions: null,
+			cursor: snapshotCursor(),
+			lastResetAt: state.lastResetAt,
+		};
+	}
 
 	const snapshotCursor = () => ({
 		dev: state.lastDev !== null ? String(state.lastDev) : null,
@@ -1469,9 +1635,18 @@ export function createMemoryFeedReader(opts = {}) {
 		enabled: true,
 		schemaVersion: BOARD_SCHEMA_VERSION,
 		killed: Boolean(extra.killed),
+		killState: extra.killed ? 'killed' : (extra.killMode && extra.killMode !== 'off' ? extra.killMode : 'armed'),
 		killMode: extra.killMode || 'off',
 		killEpoch: extra.killEpoch ?? 0,
+		hmacOk: state.totalRejected === 0,
+		drops: state.totalRejected,
+		ringBytes: state.ringBytes,
+		ringCapBytes: maxReadBytes,
+		dream: { ...state.dream },
+		dreamingActive: state.dreamingActive,
+		lastDreamAt: state.lastDreamAt,
 		streamFault: fault,
+		coldStartUnkeyed: Boolean(extra.coldStartUnkeyed),
 		rows: [],
 		newRows: [],
 		totalVerified: state.totalVerified,
@@ -1497,6 +1672,10 @@ export function createMemoryFeedReader(opts = {}) {
 		state.totalRejected = 0;
 		state.counts = emptyMemoryCounts();
 		state.heldTornTail = false;
+		state.ringBytes = 0;
+		state.dream = { merged: 0, pruned: 0, freedBytes: 0 };
+		state.dreamingActive = false;
+		state.lastDreamAt = null;
 		state.lastResetAt = new Date().toISOString();
 		if (resetOpts && resetOpts.seekToEnd === true && commonDir && safeReadMod) {
 			const absCommon = path.resolve(commonDir);
@@ -1588,12 +1767,36 @@ export function createMemoryFeedReader(opts = {}) {
 		}
 
 		// 2. Load signing key (NULL_KEY fail-closed, 0 rows, never invent a fallback).
+		//    If mem-events.jsonl is absent AND baselineMetricsPath is explicitly configured, allow RO Method-Kit bridge.
 		const hasPollKey = Object.prototype.hasOwnProperty.call(pollOpts, 'key');
 		const resolvedKey = hasPollKey
 			? pollOpts.key
 			: (hasExplicitKey ? explicitKey : loadSigningKey(repoRoot, commonDir, claudeHome));
+		const baselineMetricsPath = resolveBaselineMetricsPath(pollOpts);
 		if (!resolvedKey) {
-			return failResult('NULL_KEY', { killMode: killState.mode, killEpoch: killState.epoch });
+			const absC = commonDir ? path.resolve(commonDir) : null;
+			const activePath = absC ? path.join(absC, 'kit-memory', MEM_EVENTS_FILE) : null;
+			const rotPath = absC ? path.join(absC, 'kit-memory', MEM_EVENTS_ROT_FILE) : null;
+			const isAbsentOrEmpty = (p) => {
+				if (!p) return true;
+				try {
+					const st = fs.lstatSync(p);
+					return st.isFile() && st.size === 0;
+				} catch {
+					return true;
+				}
+			};
+			const activeAbsent = isAbsentOrEmpty(activePath);
+			const rotAbsent = isAbsentOrEmpty(rotPath);
+			if (baselineMetricsPath && activeAbsent) {
+				const bridged = tryReadBaselineMetricsFallback(baselineMetricsPath, killState);
+				if (bridged) return bridged;
+			}
+			return failResult('NULL_KEY', {
+				killMode: killState.mode,
+				killEpoch: killState.epoch,
+				coldStartUnkeyed: Boolean(activeAbsent && rotAbsent),
+			});
 		}
 
 		// 3. Respect sticky READ_CAP_EXCEEDED / LOG_OVERSIZE fault until memory:reset clears it
@@ -1655,11 +1858,18 @@ export function createMemoryFeedReader(opts = {}) {
 		const cardsById = Object.create(null);
 		const shelfByLayer = Object.create(null);
 		const shelfCards = [];
+		let l2Bytes = 0;
+		const l3SessionSet = new Set();
 		for (const c of Array.isArray(shelf.cards) ? shelf.cards : []) {
 			if (!isObject(c) || typeof c.id !== 'string' || c.id === '' || PROHIBITED_PROTO_KEYS.has(c.id)) continue;
 			cardsById[c.id] = c;
 			const layer = typeof c._layer === 'string' ? c._layer : 'unknown';
 			bumpNullMap(shelfByLayer, layer);
+			if (layer === 'L2') {
+				try { l2Bytes += Buffer.byteLength(JSON.stringify(c), 'utf8'); } catch { /* ignore */ }
+			} else if (layer === 'L3') {
+				if (typeof c.sessionId === 'string' && c.sessionId) l3SessionSet.add(c.sessionId);
+			}
 			if (shelfCards.length < shelfCap) {
 				shelfCards.push({
 					id: scrubBoardString(c.id, localPatterns, 64),
@@ -1670,6 +1880,20 @@ export function createMemoryFeedReader(opts = {}) {
 				});
 			}
 		}
+		const l0Count = Number(shelfByLayer.L0 || 0);
+		const l1Count = Number(shelfByLayer.L1 || 0);
+		const l2Count = Number(shelfByLayer.L2 || 0);
+		const l3Count = Number(shelfByLayer.L3 || 0);
+		let l0Bytes = null;
+		if (repoRoot) {
+			try {
+				const agentsMd = path.join(path.resolve(repoRoot), 'AGENTS.md');
+				const st = fs.lstatSync(agentsMd);
+				if (st.isFile() && !st.isSymbolicLink() && Number.isFinite(st.size) && st.size > 0) {
+					l0Bytes = st.size;
+				}
+			} catch { /* optional AGENTS.md */ }
+		}
 		const shelfSummary = {
 			totalCards: Array.isArray(shelf.cards) ? shelf.cards.length : 0,
 			byLayer: shelfByLayer,
@@ -1678,6 +1902,18 @@ export function createMemoryFeedReader(opts = {}) {
 			rejectedCount: Array.isArray(shelf.rejected) ? shelf.rejected.length : 0,
 			quarantined: Boolean(shelf.quarantined),
 			cards: shelfCards,
+			l0: l0Count,
+			l0Bytes,
+			l0CapBytes: 24 * 1024,
+			l1: l1Count,
+			l1Cap: 32,
+			l1BytesCap: 64 * 1024,
+			l2Bytes,
+			l2CapBytes: 256 * 1024,
+			l2Notes: l2Count,
+			l3Sessions: l3SessionSet.size > 0 ? l3SessionSet.size : (l3Count > 0 ? 1 : 0),
+			l3SessionsCap: 20,
+			l3Notes: l3Count,
 		};
 
 		// 6. Read mem-events.jsonl and .1.jsonl archive RO with rotation drain & read cap.
@@ -1693,6 +1929,14 @@ export function createMemoryFeedReader(opts = {}) {
 			const archStat = statSafeMemFile(archPath, absCommon);
 			if (!archStat.ok) {
 				return failResult(archStat.fault, { killMode: killState.mode, killEpoch: killState.epoch });
+			}
+			state.ringBytes = (activeStat.missing ? 0 : Number(activeStat.st.size))
+				+ (archStat.missing ? 0 : Number(archStat.st.size));
+			if (activeStat.missing && archStat.missing && baselineMetricsPath) {
+				const bridged = tryReadBaselineMetricsFallback(baselineMetricsPath, killState);
+				if (bridged) {
+					return { ...bridged, shelf: shelfSummary };
+				}
 			}
 
 			// Enforce optional per-file oversize check before reading.
@@ -1834,6 +2078,15 @@ export function createMemoryFeedReader(opts = {}) {
 			if (cleanRow.adapter) bumpNullMap(state.counts.byAdapter, cleanRow.adapter);
 			if (cleanRow.layer) bumpNullMap(state.counts.byLayer, cleanRow.layer);
 			if (cleanRow.cardId) bumpNullMap(state.counts.byCardId, cleanRow.cardId);
+			if (cleanRow.kind === 'mem:dream_start') {
+				state.dreamingActive = true;
+			} else if (cleanRow.kind === 'mem:dream_done') {
+				state.dreamingActive = false;
+				state.lastDreamAt = cleanRow.at;
+				if (Number.isFinite(parsed.merged)) state.dream.merged += Math.floor(parsed.merged);
+				if (Number.isFinite(parsed.pruned)) state.dream.pruned += Math.floor(parsed.pruned);
+				if (Number.isFinite(parsed.freedBytes)) state.dream.freedBytes += Math.floor(parsed.freedBytes);
+			}
 
 			state.totalVerified += 1;
 			state.verifiedRows.push(cleanRow);
@@ -1869,13 +2122,56 @@ export function createMemoryFeedReader(opts = {}) {
 			}
 		}
 
+		// Enrich contributions.byRole with pulled/used/access from verified memory stream (0-CRIT, no memory-contrib.mjs edit).
+		const roleStats = Object.create(null);
+		for (const vr of state.verifiedRows) {
+			const rName = (vr && typeof vr.role === 'string' && vr.role.trim())
+				? vr.role.trim()
+				: ((vr && typeof vr.adapter === 'string' && vr.adapter.trim()) ? vr.adapter.trim() : null);
+			if (!rName || PROHIBITED_PROTO_KEYS.has(rName)) continue;
+			if (!roleStats[rName]) roleStats[rName] = { role: rName, access: 'Read-only', pulled: 0, used: 0 };
+			if (vr.kind === 'mem:hit' || vr.kind === 'mem:pull') roleStats[rName].pulled += 1;
+			else if (vr.kind === 'mem:use') roleStats[rName].used += 1;
+		}
+		const roleStatKeys = Object.keys(roleStats);
+		if (contributions && contributions.byRole && typeof contributions.byRole === 'object' && !Array.isArray(contributions.byRole)) {
+			const enriched = { ...contributions.byRole };
+			for (const rk of roleStatKeys) {
+				const prev = (enriched[rk] && typeof enriched[rk] === 'object') ? enriched[rk] : {};
+				enriched[rk] = {
+					...prev,
+					role: prev.role || rk,
+					access: prev.access || 'Read-only',
+					pulled: Number.isFinite(prev.pulled) ? prev.pulled : roleStats[rk].pulled,
+					used: Number.isFinite(prev.used) ? prev.used : roleStats[rk].used,
+				};
+			}
+			contributions = { ...contributions, byRole: enriched };
+		} else if (!contributions && roleStatKeys.length > 0) {
+			contributions = {
+				ok: true,
+				byRole: roleStats,
+				byCard: {},
+				totals: { contributed: 0, reused: 0 },
+				rollbackLatchPath: null,
+			};
+		}
+
 		return {
 			ok: true,
 			enabled: true,
 			schemaVersion: BOARD_SCHEMA_VERSION,
 			killed: false,
+			killState: killState.mode && killState.mode !== 'off' ? killState.mode : 'armed',
 			killMode: killState.mode,
 			killEpoch: killState.epoch,
+			hmacOk: state.totalRejected === 0,
+			drops: state.totalRejected,
+			ringBytes: state.ringBytes,
+			ringCapBytes: maxReadBytes,
+			dream: { ...state.dream },
+			dreamingActive: state.dreamingActive,
+			lastDreamAt: state.lastDreamAt,
 			streamFault: null,
 			rotatedDrained,
 			rows: [...state.verifiedRows],
@@ -2177,6 +2473,77 @@ function mapVisualRejectCode(status, reason) {
 	return 'VISUAL_REJECTED';
 }
 
+function readShadowRowsSafe(common, opts = {}) {
+	if (!common || !liveSnapshotMod || typeof liveSnapshotMod.readSafeJsonl !== 'function') return [];
+	const absCommon = path.resolve(common);
+	const shadowDir = path.join(absCommon, 'shadow');
+	let entries = [];
+	try {
+		const st = fs.lstatSync(shadowDir);
+		if (st.isSymbolicLink() || !st.isDirectory()) return [];
+		entries = fs.readdirSync(shadowDir).filter((n) => n.endsWith('.jsonl') && !FORBIDDEN_TELEMETRY_FILES.includes(n)).sort();
+	} catch {
+		return [];
+	}
+	const rows = [];
+	for (const name of entries) {
+		const res = liveSnapshotMod.readSafeJsonl(path.join(shadowDir, name), {
+			stopAt: absCommon,
+			maxBytes: 128 * 1024,
+			tailOnOversize: true,
+			...(opts.platform ? { platform: opts.platform } : {}),
+			...(opts.fs ? { fs: opts.fs } : {}),
+		});
+		if (res && Array.isArray(res.rows)) {
+			for (const r of res.rows) rows.push(r);
+		}
+		if (rows.length >= 200) break;
+	}
+	return rows.slice(-200);
+}
+
+function readSweepRulesSafe(common, opts = {}) {
+	if (!common || !liveSnapshotMod || typeof liveSnapshotMod.readSafeJson !== 'function') return null;
+	const absCommon = path.resolve(common);
+	const res = liveSnapshotMod.readSafeJson(path.join(absCommon, 'kit-sweep-rules.json'), {
+		stopAt: absCommon,
+		maxBytes: 16 * 1024,
+		...(opts.platform ? { platform: opts.platform } : {}),
+		...(opts.fs ? { fs: opts.fs } : {}),
+	});
+	if (!res || !res.present || res.readError || res.symlinkBlocked || !isObject(res.data)) return null;
+	const d = res.data;
+	return {
+		roles: Number.isInteger(d.roles) ? d.roles : (Array.isArray(d.roles) ? d.roles.length : null),
+		reviewers: Number.isInteger(d.reviewers) ? d.reviewers : null,
+		splitLines: Number.isInteger(d.splitLines) ? d.splitLines : null,
+		callCap: Number.isInteger(d.callCap) ? d.callCap : null,
+	};
+}
+
+function readGuardLatencySafe(common, opts = {}) {
+	if (!common || !liveSnapshotMod || typeof liveSnapshotMod.readSafeJsonl !== 'function') return null;
+	const absCommon = path.resolve(common);
+	const res = liveSnapshotMod.readSafeJsonl(path.join(absCommon, 'kit-guard-latency.log'), {
+		stopAt: absCommon,
+		maxBytes: 128 * 1024,
+		tailOnOversize: true,
+		...(opts.platform ? { platform: opts.platform } : {}),
+		...(opts.fs ? { fs: opts.fs } : {}),
+	});
+	if (!res || !Array.isArray(res.rows) || res.rows.length === 0) return null;
+	const samples = [];
+	for (const r of res.rows) {
+		const v = Number.isFinite(r.ms) ? r.ms : (Number.isFinite(r.elapsedMs) ? r.elapsedMs : (Number.isFinite(r.durationMs) ? r.durationMs : null));
+		if (v !== null && v >= 0) samples.push(v);
+	}
+	if (samples.length === 0) return null;
+	samples.sort((a, b) => a - b);
+	const p50 = samples[Math.floor((samples.length - 1) * 0.5)];
+	const p95 = samples[Math.floor((samples.length - 1) * 0.95)];
+	return { hookP50: Math.round(p50), hookP95: Math.round(p95), sampleCount: samples.length };
+}
+
 function buildV266Streams(root, common, opts = {}) {
 	const cfg = isObject(opts) ? opts : {};
 	const currentPrDir = Object.prototype.hasOwnProperty.call(cfg, '_resolvedVisualsDir')
@@ -2246,12 +2613,18 @@ function buildV266Streams(root, common, opts = {}) {
 		});
 	}
 
+	const shadowRows = Array.isArray(cfg.shadowRows)
+		? cfg.shadowRows
+		: readShadowRowsSafe(common, cfg);
+	const isKitRepo = isKitRepoRoot(root, cfg);
 	let streamReaders = null;
 	if (streamReadersMod && typeof streamReadersMod.buildStreamReadersSnapshot === 'function') {
 		streamReaders = streamReadersMod.buildStreamReadersSnapshot({
 			root,
 			common,
+			isKitRepo,
 			...(liveSnapshot ? { snapshot: liveSnapshot } : {}),
+			...(shadowRows.length > 0 ? { shadowRows } : {}),
 			guardLog,
 			findingsRes,
 			asksRes,
@@ -2324,11 +2697,16 @@ function buildV266Streams(root, common, opts = {}) {
 	let agentFeed = null;
 	if (agentFeedMod && typeof agentFeedMod.readAgentFeed === 'function') {
 		try {
+			const configuredBusDir = cfg.busDir
+				|| (typeof bCfg.busDir === 'string' && bCfg.busDir.trim() ? bCfg.busDir.trim() : null);
+			const localBusExists = Boolean(common && fs.existsSync(path.join(common, 'kit-bus', 'events.jsonl')));
 			agentFeed = agentFeedMod.readAgentFeed(common, {
 				...(cfg.platform ? { platform: cfg.platform } : {}),
 				...(cfg.fs ? { fs: cfg.fs } : {}),
+				...(cfg.env ? { env: cfg.env } : {}),
 				...(isObject(cfg.agentFeedOpts) ? cfg.agentFeedOpts : {}),
-				...(cfg.busDir ? { busDir: cfg.busDir } : {}),
+				...(cfg.busDir ? { busDir: cfg.busDir } : (!localBusExists && configuredBusDir ? { busDir: configuredBusDir } : {})),
+				allowEnvFallback: true,
 			});
 		} catch {
 			agentFeed = null;
@@ -2343,7 +2721,21 @@ function buildV266Streams(root, common, opts = {}) {
 	}
 	if (gapTelemetry) streams.gapTelemetry = gapTelemetry;
 	if (driftDetail) streams.driftDetail = driftDetail;
-	if (agentFeed) streams.agentFeed = agentFeed;
+	if (agentFeed) {
+		let maxSeq = 0;
+		if (Array.isArray(agentFeed.items)) {
+			for (const item of agentFeed.items) {
+				if (item && Number.isInteger(item.seq) && item.seq > maxSeq) maxSeq = item.seq;
+			}
+		}
+		streams.agentFeed = { ...agentFeed, seq: maxSeq };
+	}
+
+	const sweepRules = readSweepRulesSafe(common, cfg);
+	const guardLatency = readGuardLatencySafe(common, cfg);
+	const recentEvents = liveSnapshot && liveSnapshot.logs && liveSnapshot.logs.events && Array.isArray(liveSnapshot.logs.events.rows)
+		? liveSnapshot.logs.events.rows.slice(-200).map((r) => scrubBoardValue(r, { maxLen: 200 }))
+		: [];
 
 	return {
 		streams,
@@ -2352,6 +2744,9 @@ function buildV266Streams(root, common, opts = {}) {
 		driftDetail,
 		ownerAct,
 		visualsScope: currentPrDir,
+		sweepRules,
+		guardLatency,
+		recentEvents,
 	};
 }
 
@@ -2416,6 +2811,7 @@ export function buildBoardSnapshot(root, opts = {}) {
 		ok: true,
 		schemaVersion: BOARD_SCHEMA_VERSION,
 		at: new Date().toISOString(),
+		branch: summary.branch || 'main',
 		summary,
 		idle: idleRes.ok ? idleRes.idle : null,
 		idleFault: idleRes.ok ? null : idleRes.fault,
@@ -2428,6 +2824,9 @@ export function buildBoardSnapshot(root, opts = {}) {
 		driftDetail: v266.driftDetail,
 		ownerAct: v266.ownerAct,
 		visualsScope: v266.visualsScope,
+		sweepRules: v266.sweepRules || null,
+		guardLatency: v266.guardLatency || null,
+		recentEvents: Array.isArray(v266.recentEvents) ? v266.recentEvents : [],
 		v266Fault,
 	};
 }
@@ -2621,8 +3020,13 @@ export function createBoardServer(root, opts = {}) {
 					const slug = typeof row.stream === 'string' && STREAM_SLUG_RE.test(row.stream)
 						? row.stream
 						: (typeof row.kind === 'string' && STREAM_SLUG_RE.test(row.kind) ? row.kind : 'events');
-					const res = registry.broadcast(clean, { stream: slug, eventName: row.kind || 'event' });
+					const evName = row.kind || 'kit-events';
+					const res = registry.broadcast(clean, { stream: slug, eventName: evName });
 					out.eventsSent += res.sent;
+					if (evName !== 'kit-events' && evName !== 'build-stage' && evName !== 'unit-close') {
+						const evRes = registry.broadcast(clean, { stream: slug, eventName: 'kit-events' });
+						out.eventsSent += evRes.sent;
+					}
 				}
 			} catch { /* fail-closed: skip broadcasting tampered log */ }
 		}
@@ -2636,7 +3040,12 @@ export function createBoardServer(root, opts = {}) {
 					const res = registry.broadcast({ ...row, stream: 'memory' }, { stream: 'memory', eventName: row.kind || 'mem:event' });
 					out.memorySent += res.sent;
 				}
-			} else if (!mem.ok && mem.streamFault && mem.streamFault !== lastMemoryFault) {
+			} else if (
+				!mem.ok &&
+				mem.streamFault &&
+				!(mem.streamFault === 'NULL_KEY' && mem.coldStartUnkeyed === true) &&
+				mem.streamFault !== lastMemoryFault
+			) {
 				lastMemoryFault = mem.streamFault;
 				registry.broadcast({
 					kind: 'memory:fault',
