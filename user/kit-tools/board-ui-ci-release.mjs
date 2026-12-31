@@ -10,7 +10,7 @@ export const MERGE_GATE_CHECKS = Object.freeze([
 	'PR ready & clean checkout',
 	'Repo auto-merge settings on',
 	'CI & branch protection green',
-	'No protected paths & hooks wired',
+	'No protected file edits & hooks wired',
 	'Pre-PR review sweep cleared',
 	'PR description passes audit',
 	'Clean history & test integrity',
