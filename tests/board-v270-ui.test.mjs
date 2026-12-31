@@ -1,10 +1,10 @@
 import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
+import kitTemp from '../project/.claude/kit-temp.cjs';
 import {
 	BOARD_CSP_HEADER,
 	buildSummary,
@@ -15,7 +15,7 @@ import {
 const TEST_KEY = Buffer.alloc(32, 0x4b);
 
 function makeTempWorkspace(prefix) {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	const dir = fs.realpathSync.native(kitTemp.makeTemp(prefix));
 	const root = path.join(dir, 'repo');
 	const common = path.join(root, '.git');
 	fs.mkdirSync(common, { recursive: true });

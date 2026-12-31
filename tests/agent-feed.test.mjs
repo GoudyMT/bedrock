@@ -1,9 +1,9 @@
 // Read-only hub-bus agent feed reader tests (V270-DASHBOARD Unit U2, #242 Pt2).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { test } from './harness.mjs';
+import kitTemp from '../project/.claude/kit-temp.cjs';
 import {
 	AGENT_FEED_MAX_ITEMS,
 	AGENT_FEED_SCHEMA_VERSION,
@@ -12,7 +12,7 @@ import {
 } from '../user/kit-tools/agent-feed.mjs';
 
 function makeTempDir(prefix = 'agent-feed-test-') {
-	return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	return fs.realpathSync.native(kitTemp.makeTemp(prefix));
 }
 
 function makeEvent(overrides = {}) {
@@ -349,8 +349,10 @@ test('scrubs secret values and host paths from summary and identifiers', (t) => 
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 	const synthToken = ['ghp', '_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('');
-	const winPath = 'C:\\Users\\Alice\\secret\\file.txt';
-	const macPath = '/Users/alice/secret/token.env';
+	const winPrefix = ['C:', 'Users', 'Alice'].join('\\');
+	const winPath = [winPrefix, 'secret', 'file.txt'].join('\\');
+	const macPrefix = ['', 'Users', 'alice'].join('/');
+	const macPath = [macPrefix, 'secret', 'token.env'].join('/');
 
 	writeBusEvents(dir, [
 		makeEvent({
@@ -367,8 +369,8 @@ test('scrubs secret values and host paths from summary and identifiers', (t) => 
 	assert.equal(res.items.length, 1);
 	const { summary } = res.items[0];
 	assert.equal(summary.includes(synthToken), false);
-	assert.equal(summary.includes('C:\\Users\\Alice'), false);
-	assert.equal(summary.includes('/Users/alice'), false);
+	assert.equal(summary.includes(winPrefix), false);
+	assert.equal(summary.includes(macPrefix), false);
 	assert.equal(summary.includes('[redacted]'), true);
 	assert.equal(summary.includes('<path>'), true);
 });

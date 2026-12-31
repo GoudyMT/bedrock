@@ -1,14 +1,14 @@
 // Unit U1 (#228 Pt2): read-only stageGrades reader/payload injection tests for stream-readers.mjs.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { test } from './harness.mjs';
+import kitTemp from '../project/.claude/kit-temp.cjs';
 import { readStageScorecard } from '../user/kit-tools/stage-scorecard.mjs';
 import { buildStreamReadersSnapshot, readScorecardStream } from '../user/kit-tools/stream-readers.mjs';
 
 function makeTempFixture(t) {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mk-stage-grades-'));
+	const dir = fs.realpathSync.native(kitTemp.makeTemp('mk-stage-grades-'));
 	t.after(() => {
 		fs.rmSync(dir, { recursive: true, force: true });
 	});
@@ -19,7 +19,7 @@ function makeTempFixture(t) {
 
 // why: guards the owner's locked v2.7.0 contract: catches throws or reader invocation when common dir is omitted or missing
 test('missing common returns stageGrades null and gaps.stageGrades true without throwing', (t) => {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mk-stage-grades-nocommon-'));
+	const dir = fs.realpathSync.native(kitTemp.makeTemp('mk-stage-grades-nocommon-'));
 	t.after(() => {
 		fs.rmSync(dir, { recursive: true, force: true });
 	});

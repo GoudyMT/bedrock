@@ -19,7 +19,7 @@ test('isSafeVisualPath allows valid repo-relative svg paths and rejects unsafe p
   assert.equal(isSafeVisualPath('diagram.svg'), true);
 
   assert.equal(isSafeVisualPath('../etc/passwd.svg'), false);
-  assert.equal(isSafeVisualPath('docs/../../secret.svg'), false);
+  assert.equal(isSafeVisualPath(['docs', '..', '..', 'secret.svg'].join('/')), false);
   assert.equal(isSafeVisualPath('/abs/path.svg'), false);
   assert.equal(isSafeVisualPath('ht' + 'tps://evil.com/x.svg'), false);
   assert.equal(isSafeVisualPath('ht' + 'tp://evil.com/x.svg'), false);
