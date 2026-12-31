@@ -496,16 +496,31 @@ function renderBuildEvalPill(snapshot) {
 			'</details>'
 		);
 	}
-	const activeSection = escHtml(toAscii(pill.activeSection || 'Build'));
+	const stageNames = { build: 'Build', sweep: 'Sweep', ci: 'CI', release: 'Release' };
+	const rawSection = pill.activeSection || pill.activeStage || 'Build';
+	const normSectionKey = String(rawSection).trim().toLowerCase();
+	const activeSection = escHtml(toAscii(stageNames[normSectionKey] || rawSection));
 	const activeGrade = escHtml(toAscii(pill.activeGrade || 'Not measured'));
-	const splitLabel = pill.splitLabel ? escHtml(toAscii(pill.splitLabel)) : '';
+	const rawSplit = pill.splitLabel || pill.splitBadge || '';
+	const splitLabel = rawSplit ? escHtml(toAscii(rawSplit)) : '';
 	const defaultSections = [
 		{ name: 'Build', grade: 'Not measured' },
 		{ name: 'Sweep', grade: 'Not measured' },
 		{ name: 'CI', grade: 'Not measured' },
 		{ name: 'Release', grade: 'Not measured' },
 	];
-	const sections = Array.isArray(pill.sections) && pill.sections.length > 0 ? pill.sections : defaultSections;
+	let sections = defaultSections;
+	if (Array.isArray(pill.sections) && pill.sections.length > 0) {
+		sections = pill.sections;
+	} else if (Array.isArray(pill.dropdown?.stages) && pill.dropdown.stages.length > 0) {
+		sections = pill.dropdown.stages.map((s) => {
+			const k = String(s?.stage || '').trim().toLowerCase();
+			return {
+				name: stageNames[k] || String(s?.stage || 'Stage'),
+				grade: s?.grade && s.grade !== '--' ? String(s.grade) : 'Not measured',
+			};
+		});
+	}
 	const rows = sections
 		.map(
 			(s) =>

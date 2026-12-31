@@ -328,10 +328,37 @@ export const V270_CLIENT_SCRIPT = `(function () {
     }
   }
 
+  var STAGE_TAB_MAP = {
+    s0: 'build',
+    s1: 'build',
+    s2: 'build',
+    s3: 'build',
+    build: 'build',
+    'unit-lock': 'build',
+    'unit-close': 'build',
+    s4: 'sweep',
+    sweep: 'sweep',
+    'pre-pr-sweep': 'sweep',
+    s5: 'ci',
+    ci: 'ci',
+    'pre-push': 'ci',
+    'ci-push': 'ci',
+    s6: 'release',
+    release: 'release',
+    postmerge: 'release',
+  };
+
+  function resolveStageTabId(raw) {
+    if (typeof raw !== 'string') return '';
+    var key = raw.trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(STAGE_TAB_MAP, key) ? STAGE_TAB_MAP[key] : '';
+  }
+
   function updateStageFromPayload(data) {
     if (!data || typeof data !== 'object') return;
-    if (typeof data.stage === 'string') {
-      var stageBtn = document.querySelector('button[data-tab="' + data.stage.toLowerCase() + '"]');
+    var tabId = resolveStageTabId(data.stage || data.activeStage || '');
+    if (tabId) {
+      var stageBtn = document.querySelector('button[data-tab="' + tabId + '"]');
       if (stageBtn) {
         stageBtn.disabled = false;
         stageBtn.removeAttribute('disabled');
@@ -351,6 +378,13 @@ export const V270_CLIENT_SCRIPT = `(function () {
     }
   }
 
+  function unwrapStreamFrame(payload) {
+    if (payload && typeof payload === 'object' && payload.data && typeof payload.data === 'object') {
+      return payload.data;
+    }
+    return payload;
+  }
+
   if (typeof window.EventSource === 'function') {
     var es = new window.EventSource('/api/stream');
     es.addEventListener('snapshot', function (ev) {
@@ -359,15 +393,40 @@ export const V270_CLIENT_SCRIPT = `(function () {
     });
     es.addEventListener('memory', function (ev) {
       var payload = safeParse(ev.data);
-      updateMemoryFromPayload(payload);
+      updateMemoryFromPayload(unwrapStreamFrame(payload));
+    });
+    es.addEventListener('memory:reset', function (ev) {
+      var payload = safeParse(ev.data);
+      updateMemoryFromPayload(unwrapStreamFrame(payload));
+    });
+    es.addEventListener('memory:fault', function () {
+      updateMemoryFromPayload({ streamFault: true, status: 'Watch' });
     });
     es.addEventListener('agentFeed', function (ev) {
       var payload = safeParse(ev.data);
-      updateAgentFeedFromPayload(payload);
+      updateAgentFeedFromPayload(unwrapStreamFrame(payload));
+    });
+    es.addEventListener('stream:agentFeed', function (ev) {
+      var payload = safeParse(ev.data);
+      updateAgentFeedFromPayload(unwrapStreamFrame(payload));
+    });
+    es.addEventListener('stream:scorecard', function (ev) {
+      var payload = unwrapStreamFrame(safeParse(ev.data));
+      if (payload && payload.stageGrades && payload.stageGrades.topBarPill) {
+        updateStageFromPayload({ stage: payload.stageGrades.topBarPill.activeStage });
+      }
+    });
+    es.addEventListener('build-stage', function (ev) {
+      var payload = safeParse(ev.data);
+      updateStageFromPayload(unwrapStreamFrame(payload));
+    });
+    es.addEventListener('unit-close', function (ev) {
+      var payload = safeParse(ev.data);
+      updateStageFromPayload(unwrapStreamFrame(payload));
     });
     es.addEventListener('stage', function (ev) {
       var payload = safeParse(ev.data);
-      updateStageFromPayload(payload);
+      updateStageFromPayload(unwrapStreamFrame(payload));
     });
   }
 })();`;

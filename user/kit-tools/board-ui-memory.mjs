@@ -168,7 +168,15 @@ function renderLiveStream(events, expRow) {
 }
 
 function renderHitRates(contributions, dream, dreamingActive, savedCount) {
-	const rawRows = Array.isArray(contributions?.byRole) ? contributions.byRole : [];
+	const byRoleRaw = contributions?.byRole;
+	const rawRows = Array.isArray(byRoleRaw)
+		? byRoleRaw
+		: byRoleRaw && typeof byRoleRaw === 'object'
+			? Object.entries(byRoleRaw).map(([k, v]) => ({
+					role: (v && typeof v === 'object' && v.role) || k,
+					...(v && typeof v === 'object' ? v : {}),
+				}))
+			: [];
 	const header =
 		`<div class="mat-row mat-head">` +
 		`<span>Role</span>` +
