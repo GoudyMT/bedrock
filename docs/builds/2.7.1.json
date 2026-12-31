@@ -1,0 +1,278 @@
+{
+  "version": "2.7.1",
+  "date": "2026-12-31",
+  "level": "patch",
+  "buildTitle": "Dashboard Parity",
+  "brand": "Bedrock",
+  "area": "Canonical 712x662 dashboard shell tokens, workspace-anchored drawers, 0px-shift popovers, 7-tab visual parity, 49/49 live telemetry piping with real SSE hydration, and mechanical contract parity plus zero-mock E2E tests",
+  "title": "fix: v2.7.1 dashboard visual parity and 49/49 live piping",
+  "headline": "Locks the seven-tab dashboard to canonical 712x662 wireframe geometry, wires all 49 live telemetry pipes and real SSE streams, and adds mechanical contract parity and zero-mock 7-tab E2E verification.",
+  "alignment": "Delivers all 10 V271-DASHBOARD-POLISH units across the exact 22 brief files from 07238d7a with zero recall cost, zero new dependencies, zero critical-file edits, and 100% pure-ASCII read-only dashboard safety.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "canonical-shell-tokens-and-drawers",
+    "live-telemetry-piping-and-contract-parity",
+    "seven-tab-parity-and-zero-mock-e2e"
+  ],
+  "noMetricItems": [],
+  "card": {
+    "brief": "Bedrock v2.7.1 locks the local dashboard to exact 712x662 wireframe geometry and wires all 49 live telemetry pipes. Mechanical contract and zero-mock tests keep all seven tabs and three drawers synced.",
+    "areas": [
+      {
+        "title": "Canonical Shell Frame, Workspace Drawers, and Popovers",
+        "what": "Extracts canonical design tokens and 712x662 geometry into board-ui-tokens.mjs, anchors all three slide-over drawers inside .workspace, and wires 0px-shift KPI and health pill popovers.",
+        "why": "The v2.7.0 dashboard rendered at 760x640 with drawers covering the entire board and non-responsive KPI and pill clicks.",
+        "before": "The board rendered at 760x640 with full-board drawer takeovers, dead KPI and health pill clicks, and missing shared layout CSS.",
+        "after": "All 20 scenes lock to 712x662 with 0 undefined CSS classes, 0 craft violations, workspace-anchored drawers, and 20/20 interactive click parity.",
+        "impact": "Eliminates frame drift and dead controls across every dashboard tab and overlay drawer.",
+        "itemIds": [
+          "canonical-shell-tokens-and-drawers"
+        ]
+      },
+      {
+        "title": "49/49 Live Telemetry Piping and Real SSE Hydration",
+        "what": "Replaces phantom SSE listeners with all 22 real board.mjs SSE events, completes adaptLiveSnapshot across all 7 tabs and 3 drawers, adds dual-schema read-only bus and memory bridges, and adds tests/board-contract-parity.test.mjs.",
+        "why": "Only 2 of 49 live telemetry pipes were wired end-to-end in v2.7.0 due to phantom SSE names and producer-consumer schema drift.",
+        "before": "Client scripts listened to unemitted SSE events while Tabs 2 through 7 and all 3 drawers dropped live backend fields.",
+        "after": "All 49 telemetry pipes flow end-to-end from disk and SSE streams into live zero-innerHTML DOM updates enforced by mechanical contract parity tests.",
+        "impact": "Ensures every dashboard tab and drawer reflects real local build state and blocks future silent schema drift in CI.",
+        "itemIds": [
+          "live-telemetry-piping-and-contract-parity"
+        ]
+      },
+      {
+        "title": "Seven-Tab Visual Parity and Zero-Mock 7-Tab E2E Suite",
+        "what": "Aligns all 7 tab renderers (Build, Sweep, CI, Release, Drift, Scorecard, Memory) with the locked wireframes and upgrades tests/board-v270-ui.test.mjs to test all 7 tabs, 3 drawers, and live SSE over a real local server.",
+        "why": "Per-tab mock-only unit tests missed layout regressions, leaked [GAP] copy, and unwired tabs on real workspaces.",
+        "before": "Tabs had layout shifts on dropdown expand, leaked [GAP] text, static filters, and E2E coverage limited to Tab 1.",
+        "after": "All 7 tabs render clean pure-ASCII markup with 0px dropdown shifts, live interactive filters, and full zero-mock E2E proof.",
+        "impact": "Verifies every tab, drawer, and live SSE update against real disk fixtures with zero mocks.",
+        "itemIds": [
+          "seven-tab-parity-and-zero-mock-e2e"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Live dashboard telemetry pipes wired end-to-end",
+        "before": 2,
+        "after": 49,
+        "unit": "pipes",
+        "basis": "measured",
+        "source": "tests/board-contract-parity.test.mjs",
+        "itemIds": [
+          "live-telemetry-piping-and-contract-parity"
+        ]
+      },
+      {
+        "name": "Dashboard scenes passing 712x662 geometry lock",
+        "before": 0,
+        "after": 20,
+        "unit": "scenes",
+        "basis": "measured",
+        "source": "tests/board-v270-ui.test.mjs",
+        "itemIds": [
+          "canonical-shell-tokens-and-drawers"
+        ]
+      },
+      {
+        "name": "Zero-mock tabs and drawers verified over live HTTP",
+        "before": 1,
+        "after": 10,
+        "unit": "surfaces",
+        "basis": "measured",
+        "source": "tests/board-v270-ui.test.mjs",
+        "itemIds": [
+          "seven-tab-parity-and-zero-mock-e2e"
+        ]
+      }
+    ],
+    "supportingMetrics": [
+      {
+        "name": "Phantom SSE event listeners remaining in client script",
+        "before": 4,
+        "after": 0,
+        "unit": "listeners",
+        "basis": "measured",
+        "source": "tests/board-contract-parity.test.mjs",
+        "itemIds": [
+          "live-telemetry-piping-and-contract-parity"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Screenshot: canonical-shell-tokens-and-drawers: live v2.7.1 Build tab locked to 712x662 wireframe geometry with workspace drawers and KPI sparklines",
+        "src": "https://github.com/GoudyMT/bedrock/raw/0624bf17be13ca05727cb4ccb2f5f0e47d1548ba/docs/visuals/v2.7.1-dashboard-build.png",
+        "look": "Live v2.7.1 Build tab captured from the local server showing exact 712x662 geometry, borderless lane columns, and workspace-anchored drawers."
+      },
+      {
+        "alt": "Screenshot: seven-tab-parity-and-zero-mock-e2e: live v2.7.1 Tab 7 Memory showing Base L0 through Local L3 shelves and dual-pane hit rates",
+        "src": "https://github.com/GoudyMT/bedrock/raw/0624bf17be13ca05727cb4ccb2f5f0e47d1548ba/docs/visuals/v2.7.1-dashboard-memory.png",
+        "look": "Live v2.7.1 Tab 7 Memory view showing aligned read-only vs writable shelves, Base L0 card, and live dual-pane hit rates."
+      }
+    ]
+  },
+  "decisions": [
+    {
+      "decision": "Name the extracted token module user/kit-tools/board-ui-tokens.mjs instead of .gen.mjs",
+      "why": "Keeps the module on the MEDIUM KIT_TOOL_MJS surface under state-gate.mjs with zero CRITICAL triggers."
+    },
+    {
+      "decision": "Read kit-sweep-rules.json in board.mjs outside readSweepStream and keep bus feed empty state byte-identical",
+      "why": "Preserves untouched stream-readers and status-feed regression contracts while closing all 49 live pipes."
+    },
+    {
+      "decision": "Enforce SSE and snapshot parity mechanically in tests/board-contract-parity.test.mjs",
+      "why": "Fails CI immediately if any future UI consumer subscribes to an unemitted SSE event or reads an unmapped snapshot path."
+    }
+  ],
+  "verification": [
+    "All 10 units pass across 22 unique files (2 created, 20 edited, 0 CRITICAL, $0 recall cost); 0 undefined CSS classes; 0 craft violations; 20/20 locked 712x662 geometry."
+  ],
+  "items": [
+    {
+      "id": "canonical-shell-tokens-and-drawers",
+      "kind": "fixed",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds board-ui-tokens.mjs canonical 712x662 geometry and 27 design tokens, anchors all 3 drawers inside .workspace, and wires 0px-shift KPI and health pill popovers.",
+      "evidence": "user/kit-tools/board-ui-tokens.mjs, user/kit-tools/board-ui-shell.mjs, user/kit-tools/board-ui-drawers.mjs, tests/board-ui-shell.test.mjs, tests/board-ui-drawers.test.mjs",
+      "where": "Dashboard shell CSS, header controls, popovers, and overlay drawers",
+      "before": "Board rendered at 760x640 with full-board drawer overlays and dead KPI/pill clicks",
+      "after": "Board locks to 712x662 with workspace-anchored drawers, 0px-shift popovers, 0 undefined CSS classes, and 0 craft violations",
+      "tests": [
+        "tests/board-ui-shell.test.mjs::SLATE_TONAL_CSS consumes LOCKED_GEOMETRY (712x662) and all 27 DESIGN_TOKENS from board-ui-tokens.mjs",
+        "tests/board-ui-shell.test.mjs::renderTopHalf restores blue status dot, Sound on toggle, Simple|Dev control, and Needs you count pill",
+        "tests/board-ui-shell.test.mjs::renderTabBar renders pure-ASCII state indicators for completed, active, and memory tabs",
+        "tests/board-ui-shell.test.mjs::renderTopHalf renders 0px-shift floating popovers for all 4 KPIs and all 4 Health Pills",
+        "tests/board-ui-shell.test.mjs::SLATE_TONAL_CSS includes all required shared U0a layout and component rules",
+        "tests/board-ui-drawers.test.mjs::U0a drawer order, pure-ASCII labels, workspace anchor, relative timestamps, and event msg"
+      ]
+    },
+    {
+      "id": "live-telemetry-piping-and-contract-parity",
+      "kind": "fixed",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Eliminates phantom SSE listeners, wires all 49 live telemetry pipes across board.mjs, board-ui.mjs, stream-readers.mjs, and the status feed reader, and adds tests/board-contract-parity.test.mjs.",
+      "evidence": "user/kit-tools/board.mjs, user/kit-tools/board-ui.mjs, user/kit-tools/stream-readers.mjs, user/kit-tools/agent-feed.mjs, tests/board-contract-parity.test.mjs, tests/board-ui.test.mjs",
+      "where": "Board server snapshot/SSE projections, stream readers, dual-schema bus feed, and client hydrator",
+      "before": "Only 2/49 pipes were wired live and V270_CLIENT_SCRIPT listened to 4 phantom SSE events",
+      "after": "All 49 pipes and 22 real SSE events hydrate the DOM safely with zero innerHTML and mechanical CI parity enforcement",
+      "tests": [
+        "tests/board-contract-parity.test.mjs::SSE parity: V270_CLIENT_SCRIPT subscribes only to real board.mjs SSE events with zero phantoms",
+        "tests/board-contract-parity.test.mjs::CSP dual-hash order keeps legacy hash first, V270_SCRIPT_HASH second, and preserves T3 iframe rules",
+        "tests/board-contract-parity.test.mjs::full producer-to-consumer parity: real buildBoardSnapshot -> adaptLiveSnapshot -> renderV270Html populates all surfaces",
+        "tests/board-contract-parity.test.mjs::dual-bus RO adapter reads Method-Kit bus.mjs schema with scrubbing and keeps empty state byte-identical",
+        "tests/board-contract-parity.test.mjs::dual-memory RO fallback bridge reads configured baseline-metrics.jsonl while keeping unconfigured sandboxes clean",
+        "tests/board-contract-parity.test.mjs::V270_CLIENT_SCRIPT wires all interactive DOM controls, 5s updatedAge tick, and preserves agentFeed metadata"
+      ]
+    },
+    {
+      "id": "seven-tab-parity-and-zero-mock-e2e",
+      "kind": "fixed",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Aligns all 7 tab renderers with locked wireframes and upgrades tests/board-v270-ui.test.mjs to a zero-mock 7-tab, 3-drawer, and live-SSE E2E suite.",
+      "evidence": "user/kit-tools/board-ui-build-sweep.mjs, user/kit-tools/board-ui-ci-release.mjs, user/kit-tools/board-ui-drift.mjs, user/kit-tools/board-ui-scorecard.mjs, user/kit-tools/board-ui-memory.mjs, tests/board-ui-build-sweep.test.mjs, tests/board-ui-ci-release.test.mjs, tests/board-ui-drift.test.mjs, tests/board-ui-scorecard.test.mjs, tests/board-ui-memory.test.mjs, tests/board-v270-ui.test.mjs",
+      "where": "All 7 dashboard tab renderers and zero-mock HTTP/SSE integration suite",
+      "before": "Tabs had layout shifts on dropdown expand, leaked [GAP] text, static controls, and E2E coverage on Tab 1 only",
+      "after": "All 7 tabs render clean pure-ASCII markup with 0px dropdown shifts, live filters, and zero-mock E2E verification across 7 tabs and 3 drawers",
+      "tests": [
+        "tests/board-ui-build-sweep.test.mjs::renderBuildTab T1-1 removes duplicate ASCII -> next to SVG down-arrow",
+        "tests/board-ui-build-sweep.test.mjs::renderBuildTab T1-2 renders borderless lane-col columns with X of Y done headers and Standby lane",
+        "tests/board-ui-build-sweep.test.mjs::renderBuildTab T1-3 renders is-held red badge, collapsed u-done-btn pill, and step-dots",
+        "tests/board-ui-build-sweep.test.mjs::renderBuildTab filters raw hook verdict strings from build-stage-note while keeping human details",
+        "tests/board-ui-build-sweep.test.mjs::renderSweepTab T2-1 hides inactive data-sweep-panel bodies with hidden attribute and renders step counts",
+        "tests/board-ui-build-sweep.test.mjs::renderSweepTab T2-2 renders flex space-between rules and non-glued labels",
+        "tests/board-ui-build-sweep.test.mjs::renderSweepTab T2-3 renders circular ? help icon with details.sw-info hook and zero 999px radius",
+        "tests/board-ui-build-sweep.test.mjs::renderSweepTab T2-4 renders 3 full-height vertical fix lanes and tier subtitle",
+        "tests/board-ui-ci-release.test.mjs::renderCiTab renders floating 0px-shift mg-panel dropdown and left-aligned pure-ASCII check rows (T3-1, T3-2)",
+        "tests/board-ui-ci-release.test.mjs::renderCiTab accepts ci.rounds[] and ci.completedRounds[] shapes seamlessly (T3-3)",
+        "tests/board-ui-ci-release.test.mjs::renderReleaseTab enforces T4-1..T4-4 visual and interactive parity",
+        "tests/board-ui-drift.test.mjs::T5-1: emits clean d-row classes, v270-tab5-drift grid parity, and zero undefined CSS classes",
+        "tests/board-ui-drift.test.mjs::T5-2: every .d-row carries data-drift-row, data-drift-cat, and inline .d-exp hidden by default",
+        "tests/board-ui-drift.test.mjs::T5-3: renders amber/gold slipped and green caught filter card values with active is-on state",
+        "tests/board-ui-memory.test.mjs::T7-1: 3-child zone-labels/end-strip use 2fr 1px 1fr alignment and sentence case",
+        "tests/board-ui-memory.test.mjs::T7-2: renders BOTH stream and rates panes with wireframe-lock hooks and .rates-table",
+        "tests/board-ui-memory.test.mjs::T7-3: interactive top 3 cards use health/cleanup/usefulness with dual detail/panel-body attrs and relative age",
+        "tests/board-ui-memory.test.mjs::T7-4: renders Base (L0) shelf card alongside L1, L2, and L3",
+        "tests/board-ui-memory.test.mjs::T7-5: strips (#230 C1) ticket ID and enforces no 999px border-radius",
+        "tests/board-ui-scorecard.test.mjs::T6-1: renders flex space-between layout on all 4 .pillar-h headers",
+        "tests/board-ui-scorecard.test.mjs::T6-2: recent builds trend and sibling cards prevent flex shrinkage and avoid nested scroll clipping",
+        "tests/board-ui-scorecard.test.mjs::T6-3: stage cards read elapsedMin, durationMin, and durMin fields",
+        "tests/board-ui-scorecard.test.mjs::T6-3: Clean Run popover uses <details><summary> with absolute-positioned .mg-panel (0px layout shift)",
+        "tests/board-ui-scorecard.test.mjs::V271 invariants: source is pure ASCII, zero undefined CSS classes, zero 999px radius, zero innerHTML",
+        "tests/board-v270-ui.test.mjs::Zero-Mock 7-Tab + 3-Drawer + Live-SSE E2E over real temp git repo and createBoardServer",
+        "tests/board-v270-ui.test.mjs::GET / renders v2.7.0 7-tab dashboard with Build eval pill, Agent Feed drawer, Memory C1, 0 innerHTML, and 0 external URLs",
+        "tests/board-v270-ui.test.mjs::Content-Security-Policy matches BOARD_CSP_HEADER with dual script-src hashes, img-src self, connect-src self, and no frame-ancestors none"
+      ]
+    }
+  ],
+  "upgrading": "Run install user from the v2.7.1 tag first, then install project in each repo to pick up the 712x662 dashboard visual parity fixes and 49/49 live telemetry piping.",
+  "limits": "All 10 units ship strictly read-only across 22 unique files with zero critical-file edits, zero new packages, and zero recall cost.",
+  "tests": {
+    "before": 5073,
+    "after": 5110,
+    "flips": "Added 37 new parity, contract, and zero-mock E2E tests across 10 dashboard suites"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.7.1 locks dashboard visual parity and wires all 49 live telemetry pipes.",
+    "items": [
+      "Locks all 7 dashboard tabs and 3 workspace drawers to 712x662 wireframe geometry with 0px-shift popovers.",
+      "Eliminates phantom SSE listeners and wires all 49 live telemetry pipes with mechanical contract and zero-mock E2E tests."
+    ],
+    "supportingItems": [
+      "Preserves dual-hash CSP, pure ASCII output, and legacy fallback with zero critical-file edits.",
+      "Ships strictly read-only with zero disk writes and zero recall cost."
+    ],
+    "safety": "Dual-hash script lock, zero innerHTML, 512 KB O_NOFOLLOW caps, and local read-only access.",
+    "visualCaption": "Live Chromium dashboard captures verified against locked wireframes."
+  },
+  "sweep": {
+    "tier": "Fix (standard)",
+    "commit": "0624bf17be13ca05727cb4ccb2f5f0e47d1548ba",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Pure ASCII across all 22 unique files; secret and host-path scrubbing preserved across dual-schema bus feed and stream readers."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new packages; Node built-ins only; zero external URLs; rollbackLatchPath null."
+      },
+      {
+        "name": "Legal",
+        "result": "Apache-2.0 preserved; pure ASCII across all modified files; clean human authorship."
+      },
+      {
+        "name": "Code security",
+        "result": "Zero innerHTML/eval; dual-hash CSP with legacy hash first; 512 KiB O_NOFOLLOW cap; GET-only loopback (POST 405)."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Zero-mock 7-tab + 3-drawer + live-SSE E2E and mechanical contract parity tests pass; 0 undefined CSS classes; 0 craft violations; 20/20 geometry lock."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0
+    },
+    "deferred": [],
+    "accepted": [],
+    "fixes": []
+  }
+}
