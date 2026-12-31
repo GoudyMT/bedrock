@@ -418,7 +418,15 @@ test('renderSweepTab T2-2 renders flex space-between rules and non-glued labels'
 	assert.equal(html.includes('.sw-sort-meta'), true, 'CSS must style .sw-sort-meta');
 	assert.equal(html.includes('.fl-h'), true, 'CSS must style .fl-h');
 	assert.equal(html.includes('justify-content: space-between'), true, 'CSS must use justify-content: space-between');
-	const plainText = html.replace(/<style>[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, '');
+	const bodyHtml = html.includes('</style>') ? html.slice(html.indexOf('</style>') + 8) : html;
+	let plainText = '';
+	let inTag = false;
+	for (let i = 0; i < bodyHtml.length; i += 1) {
+		const ch = bodyHtml[i];
+		if (ch === '<') inTag = true;
+		else if (ch === '>') inTag = false;
+		else if (!inTag) plainText += ch;
+	}
 	assert.equal(plainText.includes('Roles5'), false, 'must not glue Roles5');
 	assert.equal(plainText.includes('Reviewers14'), false, 'must not glue Reviewers14');
 	assert.equal(plainText.includes('Lane 10 OK'), false, 'must not glue Lane 10 OK');
