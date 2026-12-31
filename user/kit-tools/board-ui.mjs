@@ -450,8 +450,205 @@ function renderPanelHost(id, activeTab, innerHtml) {
 	return `<section class="tab-panel" data-tab-panel="${id}"${hiddenAttr}>${innerHtml}</section>`;
 }
 
+function adaptLiveSnapshot(raw) {
+	const snap = raw && typeof raw === 'object' ? raw : {};
+	const streams = snap.streams && typeof snap.streams === 'object' ? snap.streams : {};
+	const out = { ...snap };
+
+	// 1. Branch & stage progression
+	if (!out.branch) {
+		out.branch = snap.summary?.branch || streams.build?.branch || 'main';
+	}
+	const stageGrades = streams.scorecard?.stageGrades || null;
+	const pill = stageGrades?.topBarPill || null;
+	if (!out.activeStage && pill?.activeStage) {
+		out.activeStage = String(pill.activeStage).toLowerCase();
+	}
+	if (!Array.isArray(out.reachedStages)) {
+		const reached = ['build'];
+		const stages = Array.isArray(pill?.dropdown?.stages) ? pill.dropdown.stages : [];
+		for (const st of stages) {
+			const name = String(st?.stage || '').trim().toLowerCase();
+			if (name && st?.status && st.status !== 'pending' && !reached.includes(name)) {
+				reached.push(name);
+			}
+		}
+		if (out.activeStage && !reached.includes(out.activeStage)) {
+			reached.push(out.activeStage);
+		}
+		out.reachedStages = reached;
+	}
+	if (!out.state) {
+		if (pill?.activeStage) out.state = `${pill.activeStage} active`;
+		else if (snap.summary?.realTime?.phase) out.state = String(snap.summary.realTime.phase);
+	}
+
+	// 2. Agents rail (from streams.agents.activeLeases + streams.agents.agents)
+	if (!Array.isArray(out.agents) && streams.agents && typeof streams.agents === 'object') {
+		const merged = [];
+		const seenIds = new Set();
+		const leases = Array.isArray(streams.agents.activeLeases) ? streams.agents.activeLeases : [];
+		for (const lease of leases) {
+			if (!lease || typeof lease !== 'object') continue;
+			const id = String(lease.id || `${lease.role || 'agent'}:${lease.unit || merged.length + 1}`);
+			if (seenIds.has(id)) continue;
+			seenIds.add(id);
+			const expMs = lease.expiresAt ? Date.parse(lease.expiresAt) : NaN;
+			const ttlSec = Number.isFinite(expMs) ? Math.max(0, Math.round((expMs - Date.now()) / 1000)) : null;
+			merged.push({
+				id,
+				name: lease.role ? `${lease.role} (${lease.unit || 'active'})` : id,
+				role: lease.role || 'agent',
+				status: 'active',
+				cacheHitPct: null,
+				contextPct: null,
+				cacheTtlSec: ttlSec,
+				task: lease.unit ? `Unit ${lease.unit}` : '',
+			});
+		}
+		const streamAgents = Array.isArray(streams.agents.agents) ? streams.agents.agents : [];
+		for (const ag of streamAgents) {
+			if (!ag || typeof ag !== 'object') continue;
+			const id = String(ag.id || `${ag.role || 'agent'}:${ag.unit || merged.length + 1}`);
+			if (seenIds.has(id)) continue;
+			seenIds.add(id);
+			merged.push({
+				id,
+				name: ag.name || (ag.role ? `${ag.role} (${ag.unit || 'task'})` : id),
+				role: ag.role || 'agent',
+				status: ag.status || 'active',
+				cacheHitPct: typeof ag.cacheHitPct === 'number' ? ag.cacheHitPct : null,
+				contextPct: typeof ag.contextPct === 'number' ? ag.contextPct : null,
+				cacheTtlSec: typeof ag.cacheExpiresMs === 'number' ? Math.max(0, Math.round(ag.cacheExpiresMs / 1000)) : null,
+				tier: ag.tier || null,
+				task: ag.task || (ag.unit ? `Unit ${ag.unit}` : ''),
+			});
+		}
+		if (merged.length > 0) out.agents = merged;
+	}
+
+	// 3. Build lanes (convert live streams.build.lanes { lane, units: number, files, status } + recentEvents into unit cards)
+	if (!Array.isArray(out.lanes) && streams.build && typeof streams.build === 'object') {
+		const rawLanes = Array.isArray(streams.build.lanes) ? streams.build.lanes : [];
+		const recentEvs = Array.isArray(streams.build.recentEvents) ? streams.build.recentEvents : [];
+		const unitEvents = [];
+		const seenUnit = new Set();
+		for (const ev of recentEvs) {
+			if (ev && typeof ev.unit === 'string' && ev.unit && !seenUnit.has(ev.unit)) {
+				seenUnit.add(ev.unit);
+				unitEvents.push({
+					id: ev.unit,
+					title: ev.msg || ev.detail || `Unit ${ev.unit}`,
+					status: ev.kind === 'unit-close' ? 'done' : 'active',
+				});
+			}
+		}
+		const adaptedLanes = [];
+		for (let i = 0; i < 4; i += 1) {
+			const rl = rawLanes[i];
+			if (rl && typeof rl === 'object') {
+				if (Array.isArray(rl.units)) {
+					adaptedLanes.push(rl);
+				} else {
+					const files = Array.isArray(rl.files) ? rl.files : [];
+					const count = Number.isFinite(Number(rl.units)) ? Math.max(0, Math.floor(Number(rl.units))) : files.length;
+					const cards = [];
+					for (let k = 0; k < Math.max(count, files.length ? 1 : 0); k += 1) {
+						const f = files[k] || '';
+						const base = f ? f.split('/').pop() : `${rl.lane || `L${i + 1}`} unit ${k + 1}`;
+						cards.push({
+							id: `${rl.lane || `L${i + 1}`}.${k + 1}`,
+							title: base,
+							wave: `W${Math.min(4, i + 1)}`,
+							status: rl.status === 'done' ? 'done' : 'active',
+						});
+					}
+					adaptedLanes.push({ id: i + 1, label: `Lane ${i + 1}`, units: cards });
+				}
+			} else if (i === 0 && unitEvents.length > 0 && rawLanes.length === 0) {
+				adaptedLanes.push({ id: 1, label: 'Lane 1', units: unitEvents });
+			} else {
+				adaptedLanes.push({ id: i + 1, label: `Lane ${i + 1}`, units: [] });
+			}
+		}
+		if (adaptedLanes.some((l) => l.units.length > 0)) {
+			out.lanes = adaptedLanes;
+		}
+	}
+
+	// 4. Top-half KPIs from live scorecard, spend, and drift streams
+	if (!out.kpis || typeof out.kpis !== 'object') {
+		const kpis = {};
+		const sc = streams.scorecard || null;
+		const runs = Array.isArray(sc?.recentBuilds) ? sc.recentBuilds : (Array.isArray(snap.summary?.runs) ? snap.summary.runs : []);
+		if (runs.length > 0) {
+			const cleanCount = runs.filter((r) => r && r.cleanRun).length;
+			const accPct = Math.round((cleanCount / runs.length) * 100);
+			kpis.accuracy = {
+				value: `${accPct}%`,
+				sub: `${sc?.streak ?? cleanCount} clean streak`,
+				delta: sc?.cleanRun ? 'Clean' : '',
+				tone: accPct >= 90 ? 'good' : (accPct >= 75 ? 'watch' : 'critical'),
+				points: runs.map((r) => (r && r.cleanRun ? 100 : 50)),
+			};
+		}
+		const split = stageGrades?.scorecardTab?.split || null;
+		if (split && Number.isFinite(split.totalMin) && split.totalMin > 0) {
+			kpis.time = {
+				value: `${Math.round(split.totalMin)}m`,
+				sub: `Build ${Math.round(split.buildPct || 0)}% / Wrap ${Math.round(split.wrapUpPct || 0)}%`,
+				delta: pill?.splitBadge || '',
+				tone: (split.buildPct || 0) >= 80 ? 'good' : 'watch',
+				points: [Math.round(split.totalMin)],
+			};
+		}
+		const spend = streams.agents?.spend || null;
+		if (spend && typeof spend.usdRun === 'number' && Number.isFinite(spend.usdRun)) {
+			const costPts = runs.map((r) => Number(((r?.apiUsd || 0) + (r?.subEqUsd || 0)).toFixed(2))).filter((n) => n > 0);
+			kpis.cost = {
+				value: `$${spend.usdRun.toFixed(2)}`,
+				sub: `${spend.runSpawns || 0} spawns`,
+				delta: '$0 K198',
+				tone: 'neutral',
+				points: costPts.length > 0 ? costPts : [spend.usdRun],
+			};
+		}
+		const dr = streams.drift || null;
+		if (dr && typeof dr === 'object') {
+			const slipped = Number.isFinite(dr.slippedThrough) ? dr.slippedThrough : 0;
+			const exp = Number.isFinite(dr.planExpansions?.count) ? dr.planExpansions.count : 0;
+			const totalDrift = slipped + exp;
+			kpis.drift = {
+				value: String(totalDrift),
+				sub: `${slipped} slipped, ${exp} expanded`,
+				delta: totalDrift === 0 ? '0 drift' : `+${totalDrift}`,
+				tone: totalDrift === 0 ? 'good' : (slipped > 0 ? 'critical' : 'watch'),
+				points: runs.length > 0 ? runs.map((r) => (Number.isFinite(r?.exp) ? r.exp : 0)) : [totalDrift],
+			};
+		}
+		if (Object.keys(kpis).length > 0) out.kpis = kpis;
+	}
+
+	// 5. Health pills & asks
+	if (!out.health || typeof out.health !== 'object') {
+		const mem = snap.memory && typeof snap.memory === 'object' ? snap.memory : null;
+		const memState = mem?.killed ? 'killed' : (mem?.streamFault ? 'watch' : 'active');
+		const memSub = mem?.shelf?.totalCards
+			? `${mem.shelf.totalCards} cards, ${mem.totalVerified || 0} events`
+			: (mem?.totalVerified ? `${mem.totalVerified} verified events` : 'Ready');
+		out.health = {
+			memory: { state: memState, sub: memSub },
+		};
+	}
+	if (!Array.isArray(out.asks) && Array.isArray(snap.gapTelemetry?.needsYou?.items)) {
+		out.asks = snap.gapTelemetry.needsYou.items;
+	}
+
+	return out;
+}
+
 export function renderV270Html(snapshot, opts = {}) {
-	const snap = snapshot && typeof snapshot === 'object' ? snapshot : {};
+	const snap = adaptLiveSnapshot(snapshot);
 	const options = opts && typeof opts === 'object' ? opts : {};
 	const activeTab = resolveActiveTab(options);
 	const mode = options.mode === 'dev' ? 'dev' : 'simple';
