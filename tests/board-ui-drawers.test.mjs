@@ -108,7 +108,7 @@ test('renderPrVisualsDrawer only renders safe /api/visuals/ images and shows ske
   assert.doesNotMatch(html, /etc\/passwd/);
   assert.doesNotMatch(html, /evil\.com/);
   assert.doesNotMatch(html, /foo\.png/);
-  assert.doesNotMatch(html, /<script>/);
+  assert.equal(html.toLowerCase().includes('<script>'), false);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
 
   const skelHtml = renderPrVisualsDrawer({ pr: { number: 42 }, visualsGenerating: true, visuals: [] });

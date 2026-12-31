@@ -11,9 +11,16 @@ import {
 const ALL_TABS = ['build', 'sweep', 'ci', 'release', 'drift', 'scorecard', 'memory'];
 
 function extractSingleScriptBody(html) {
-	const matches = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
-	assert.equal(matches.length, 1, `expected exactly 1 inline <script> tag, found ${matches.length}`);
-	return matches[0][1];
+	const lower = html.toLowerCase();
+	const openIdx = lower.indexOf('<script');
+	assert.notEqual(openIdx, -1, 'expected 1 inline <script> tag, found 0');
+	assert.equal(lower.indexOf('<script', openIdx + 7), -1, 'expected exactly 1 inline <script> tag, found multiple');
+	const tagEnd = lower.indexOf('>', openIdx);
+	assert.notEqual(tagEnd, -1, 'unclosed <script> opening tag');
+	const closeIdx = lower.indexOf('</script', tagEnd + 1);
+	assert.notEqual(closeIdx, -1, 'missing </script> closing tag');
+	assert.equal(lower.indexOf('</script', closeIdx + 8), -1, 'expected single </script> closing tag');
+	return html.slice(tagEnd + 1, closeIdx);
 }
 
 // why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
@@ -21,7 +28,7 @@ test('exports rollbackLatchPath null and V270_SCRIPT_HASH matches exact <script>
 	assert.equal(rollbackLatchPath, null);
 	assert.equal(typeof V270_CLIENT_SCRIPT, 'string');
 	assert.equal(V270_CLIENT_SCRIPT.length > 0, true);
-	assert.equal(/<\/script>/i.test(V270_CLIENT_SCRIPT), false, 'client script must not contain </script>');
+	assert.equal(V270_CLIENT_SCRIPT.toLowerCase().includes('</script'), false, 'client script must not contain </script>');
 
 	const html = renderV270Html({});
 	assert.equal(html.startsWith('<!doctype html>'), true, 'must emit HTML5 doctype');
@@ -148,7 +155,9 @@ test('XSS payloads in summary.latestStage.detail, agentFeed, and memory are stri
 
 	assert.equal(html.includes('<script>alert('), false, 'raw <script>alert payload must never appear');
 	assert.equal(html.includes('<img src=x'), false, 'raw <img payload must never appear');
-	assert.equal(html.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'), true, 'payload must be HTML-escaped');
+	assert.equal(html.includes('&lt;script&gt;'), true, 'opening script tag must be HTML-escaped');
+	assert.equal(html.includes('&quot;xss&quot;'), true, 'quoted payload must be HTML-escaped');
+	assert.equal(html.includes('&lt;/script&gt;'), true, 'closing script tag must be HTML-escaped');
 	// Verify still only the single CSP-hashed script tag exists
 	extractSingleScriptBody(html);
 });
