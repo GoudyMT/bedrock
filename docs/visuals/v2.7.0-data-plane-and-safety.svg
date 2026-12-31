@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="Bedrock v2.7.0 Read-Only Feeds, Memory Split, and Browser Safety Pipeline">
+  <rect width="960" height="540" fill="#f3f5f8"/>
+  <rect x="20" y="18" width="920" height="504" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+
+  <!-- TOP BANNER -->
+  <rect x="20" y="18" width="920" height="66" rx="14" fill="#14324a"/>
+  <rect x="20" y="64" width="920" height="20" fill="#14324a"/>
+  <text x="44" y="48" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="20" font-weight="700">Read-Only Feeds, Memory Split, and Browser Safety Pipeline</text>
+  <text x="44" y="70" fill="#c9d9e8" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">Three bounded read-only pipelines feed the local dashboard while strict browser locks block scripts and writes.</text>
+
+  <!-- LANE 1: STAGE REPORT CARD -->
+  <rect x="40" y="102" width="880" height="92" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+  <circle cx="72" cy="148" r="18" fill="#14324a"/>
+  <text x="72" y="153" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">1</text>
+
+  <rect x="106" y="116" width="218" height="64" rx="8" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="120" y="138" fill="#14324a" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Local Stage Records</text>
+  <text x="120" y="156" fill="#475569" font-family="Segoe UI, Arial, sans-serif" font-size="11">Build, Sweep, Checks, Release</text>
+  <text x="120" y="171" fill="#475569" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">80/20 to 90/10 split target</text>
+
+  <line x1="330" y1="148" x2="366" y2="148" stroke="#14324a" stroke-width="2"/>
+  <polygon points="366,142 378,148 366,154" fill="#14324a"/>
+
+  <rect x="384" y="116" width="248" height="64" rx="8" fill="#eef6f2" stroke="#86efac"/>
+  <text x="398" y="138" fill="#166534" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Null-Safe Stage Reader</text>
+  <text x="398" y="156" fill="#334155" font-family="Segoe UI, Arial, sans-serif" font-size="11">Skips absent folders cleanly;</text>
+  <text x="398" y="171" fill="#334155" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">shows Not measured when empty</text>
+
+  <line x1="638" y1="148" x2="674" y2="148" stroke="#14324a" stroke-width="2"/>
+  <polygon points="674,142 686,148 674,154" fill="#14324a"/>
+
+  <rect x="692" y="116" width="212" height="64" rx="8" fill="#e0f2fe" stroke="#7dd3fc"/>
+  <text x="706" y="138" fill="#0369a1" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Scorecard + Top Pill</text>
+  <text x="706" y="156" fill="#334155" font-family="Segoe UI, Arial, sans-serif" font-size="11">Section Report Card tab and</text>
+  <text x="706" y="171" fill="#334155" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">top Build eval dropdown pill</text>
+
+  <!-- LANE 2: BOUNDED MESSAGE FEED -->
+  <rect x="40" y="208" width="880" height="92" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+  <circle cx="72" cy="254" r="18" fill="#14324a"/>
+  <text x="72" y="259" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">2</text>
+
+  <rect x="106" y="222" width="218" height="64" rx="8" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="120" y="244" fill="#14324a" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Local Message Bus Log</text>
+  <text x="120" y="262" fill="#475569" font-family="Segoe UI, Arial, sans-serif" font-size="11">Urgent alerts, open decisions,</text>
+  <text x="120" y="277" fill="#475569" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">and recent team status notes</text>
+
+  <line x1="330" y1="254" x2="366" y2="254" stroke="#14324a" stroke-width="2"/>
+  <polygon points="366,248 378,254 366,260" fill="#14324a"/>
+
+  <rect x="384" y="222" width="248" height="64" rx="8" fill="#fff7ed" stroke="#fdba74"/>
+  <text x="398" y="244" fill="#9a3412" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">512 KB Cap + Link Guard</text>
+  <text x="398" y="262" fill="#334155" font-family="Segoe UI, Arial, sans-serif" font-size="11">Blocks symlinks and hardlinks;</text>
+  <text x="398" y="277" fill="#334155" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">scrubs secrets and home paths</text>
+
+  <line x1="638" y1="254" x2="674" y2="254" stroke="#14324a" stroke-width="2"/>
+  <polygon points="674,248 686,254 674,260" fill="#14324a"/>
+
+  <rect x="692" y="222" width="212" height="64" rx="8" fill="#e0f2fe" stroke="#7dd3fc"/>
+  <text x="706" y="244" fill="#0369a1" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Decision Feed Drawer</text>
+  <text x="706" y="262" fill="#334155" font-family="Segoe UI, Arial, sans-serif" font-size="11">Newest 200 items, two filters,</text>
+  <text x="706" y="277" fill="#334155" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">and zero write buttons</text>
+
+  <!-- LANE 3: MEMORY CONTRIBUTION SPLIT -->
+  <rect x="40" y="314" width="880" height="92" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+  <circle cx="72" cy="360" r="18" fill="#14324a"/>
+  <text x="72" y="365" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">3</text>
+
+  <rect x="106" y="328" width="218" height="64" rx="8" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="120" y="350" fill="#14324a" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Memory Contribution Log</text>
+  <text x="120" y="368" fill="#475569" font-family="Segoe UI, Arial, sans-serif" font-size="11">Tracks per-role saved notes</text>
+  <text x="120" y="383" fill="#475569" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">and later reuse across builds</text>
+
+  <line x1="330" y1="360" x2="366" y2="360" stroke="#14324a" stroke-width="2"/>
+  <polygon points="366,354 378,360 366,366" fill="#14324a"/>
+
+  <rect x="384" y="328" width="248" height="64" rx="8" fill="#eef6f2" stroke="#86efac"/>
+  <text x="398" y="350" fill="#166534" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Shelf Boundary &amp; Curator</text>
+  <text x="398" y="368" fill="#334155" font-family="Segoe UI, Arial, sans-serif" font-size="11">Separates read-only core from</text>
+  <text x="398" y="383" fill="#334155" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">local Curator writes with alerts</text>
+
+  <line x1="638" y1="360" x2="674" y2="360" stroke="#14324a" stroke-width="2"/>
+  <polygon points="674,354 686,360 674,366" fill="#14324a"/>
+
+  <rect x="692" y="328" width="212" height="64" rx="8" fill="#e0f2fe" stroke="#7dd3fc"/>
+  <text x="706" y="350" fill="#0369a1" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Tab 7 Split Hit Rates</text>
+  <text x="706" y="368" fill="#334155" font-family="Segoe UI, Arial, sans-serif" font-size="11">Separate Contributed and Reused</text>
+  <text x="706" y="383" fill="#334155" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">columns with dotted hover notes</text>
+
+  <!-- BOTTOM BROWSER SECURITY SHIELD BAR -->
+  <rect x="40" y="422" width="880" height="84" rx="12" fill="#1e293b"/>
+  <text x="64" y="448" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="700">Browser Safety Rails Enforced on Every Request</text>
+
+  <rect x="64" y="460" width="196" height="32" rx="6" fill="#334155"/>
+  <text x="162" y="480" text-anchor="middle" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">Dual-Hash Script Lock</text>
+
+  <rect x="272" y="460" width="204" height="32" rx="6" fill="#334155"/>
+  <text x="374" y="480" text-anchor="middle" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">Zero Raw Markup Writes</text>
+
+  <rect x="488" y="460" width="196" height="32" rx="6" fill="#334155"/>
+  <text x="586" y="480" text-anchor="middle" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">Local Loopback Only</text>
+
+  <rect x="696" y="460" width="200" height="32" rx="6" fill="#334155"/>
+  <text x="796" y="480" text-anchor="middle" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">Write Requests Rejected</text>
+</svg>
