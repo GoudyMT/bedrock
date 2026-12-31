@@ -27,6 +27,10 @@ let liveSnapshotMod = null;
 let driftDetailMod = null;
 let streamReadersMod = null;
 let gapTelemetryMod = null;
+let boardUiMod = null;
+let agentFeedMod = null;
+let memoryContribMod = null;
+let stageScorecardMod = null;
 try { streamRegistryMod = await import('./stream-registry.mjs'); } catch { /* optional sibling */ }
 try { eventLogMod = await import('./event-log.mjs'); } catch { /* optional sibling */ }
 try { safeReadMod = await import('./safe-read.mjs'); } catch { /* optional sibling */ }
@@ -37,6 +41,10 @@ try { liveSnapshotMod = await import('./live-snapshot.mjs'); } catch { /* option
 try { driftDetailMod = await import('./drift-detail.mjs'); } catch { /* optional sibling */ }
 try { streamReadersMod = await import('./stream-readers.mjs'); } catch { /* optional sibling */ }
 try { gapTelemetryMod = await import('./gap-telemetry.mjs'); } catch { /* optional sibling */ }
+try { boardUiMod = await import('./board-ui.mjs'); } catch { /* optional sibling */ }
+try { agentFeedMod = await import('./agent-feed.mjs'); } catch { /* optional sibling */ }
+try { memoryContribMod = await import('./memory-contrib.mjs'); } catch { /* optional sibling */ }
+try { stageScorecardMod = await import('./stage-scorecard.mjs'); } catch { /* optional sibling */ }
 
 export const DASHBOARD_TITLE = 'Build Dashboard';
 export const FORBIDDEN_TELEMETRY_FILES = Object.freeze(['triage-spans.jsonl', 'b5b-shadow.jsonl']);
@@ -68,6 +76,7 @@ export const BOARD_V266_STREAM_NAMES = Object.freeze([
 ]);
 const KNOWN_BOARD_STREAMS = new Set([
 	...BOARD_V266_STREAM_NAMES,
+	'agentFeed',
 	'events',
 	'memory',
 	'idle',
@@ -443,8 +452,9 @@ const esc = (value) => String(value).replace(/[&<>"']/g, (c) => ENTITIES[c]);
 const shown = (value, unit = '') => (value === null || value === undefined ? 'not measured' : `${value}${unit}`);
 const INLINE_VIEW_SCRIPT = "\nfor (const b of document.querySelectorAll('button[data-set]')) b.addEventListener('click', () => { document.body.dataset.view = b.dataset.set; });\n";
 const INLINE_SCRIPT_HASH = crypto.createHash('sha256').update(INLINE_VIEW_SCRIPT, 'utf8').digest('base64');
-// Matches the HTML meta CSP (appends img-src 'self' for current-PR local SVGs; omits connect-src until v2.7.0 UI).
-export const BOARD_CSP_HEADER = `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${INLINE_SCRIPT_HASH}'; img-src 'self'`;
+const V270_SCRIPT_HASH = boardUiMod && typeof boardUiMod.V270_SCRIPT_HASH === 'string' ? boardUiMod.V270_SCRIPT_HASH : '';
+// Dual-hash CSP: legacy INLINE_SCRIPT_HASH first, V270_SCRIPT_HASH second, img-src 'self', connect-src 'self' (no frame-ancestors 'none').
+export const BOARD_CSP_HEADER = "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-" + INLINE_SCRIPT_HASH + "'" + (V270_SCRIPT_HASH ? " 'sha256-" + V270_SCRIPT_HASH + "'" : '') + "; img-src 'self'; connect-src 'self'";
 
 /**
  * The page: Needs you, the four cards, the four health pills, planned against expanded files and the Simple | Dev switch.
@@ -1431,6 +1441,7 @@ export function createMemoryFeedReader(opts = {}) {
 		drainedArchOffset: 0,
 		streamFault: null,
 		verifiedRows: [],
+		rawVerifiedUseEvents: [],
 		totalVerified: 0,
 		totalRejected: 0,
 		counts: emptyMemoryCounts(),
@@ -1467,6 +1478,7 @@ export function createMemoryFeedReader(opts = {}) {
 		totalRejected: state.totalRejected,
 		counts: cloneCounts(),
 		shelf: null,
+		contributions: null,
 		cursor: snapshotCursor(),
 		lastResetAt: state.lastResetAt,
 	});
@@ -1480,6 +1492,7 @@ export function createMemoryFeedReader(opts = {}) {
 		state.drainedArchOffset = 0;
 		state.streamFault = null;
 		state.verifiedRows = [];
+		state.rawVerifiedUseEvents = [];
 		state.totalVerified = 0;
 		state.totalRejected = 0;
 		state.counts = emptyMemoryCounts();
@@ -1529,6 +1542,7 @@ export function createMemoryFeedReader(opts = {}) {
 				totalRejected: 0,
 				counts: emptyMemoryCounts(),
 				shelf: null,
+				contributions: null,
 				cursor: snapshotCursor(),
 				lastResetAt: state.lastResetAt,
 			};
@@ -1567,6 +1581,7 @@ export function createMemoryFeedReader(opts = {}) {
 				totalRejected: 0,
 				counts: emptyMemoryCounts(),
 				shelf: null,
+				contributions: null,
 				cursor: snapshotCursor(),
 				lastResetAt: state.lastResetAt,
 			};
@@ -1823,7 +1838,35 @@ export function createMemoryFeedReader(opts = {}) {
 			state.totalVerified += 1;
 			state.verifiedRows.push(cleanRow);
 			if (state.verifiedRows.length > recentCap) state.verifiedRows.shift();
+			if (parsed.kind === 'mem:use') {
+				state.rawVerifiedUseEvents.push(parsed);
+				if (state.rawVerifiedUseEvents.length > recentCap) state.rawVerifiedUseEvents.shift();
+			}
 			newRows.push(cleanRow);
+		}
+
+		let contributions = null;
+		if (memoryContribMod && typeof memoryContribMod.summarizeContributions === 'function') {
+			try {
+				const contribRes = memoryContribMod.summarizeContributions({
+					cards: Array.isArray(shelf.cards) ? shelf.cards : [],
+					events: state.rawVerifiedUseEvents,
+					tombstonedIds: Array.isArray(shelf.tombstonedIds) ? shelf.tombstonedIds : [],
+					key: resolvedKey,
+					requireSigned: true,
+				});
+				if (contribRes && contribRes.ok) {
+					contributions = {
+						ok: true,
+						byRole: contribRes.byRole,
+						byCard: contribRes.byCard,
+						totals: contribRes.totals,
+						rollbackLatchPath: null,
+					};
+				}
+			} catch {
+				contributions = null;
+			}
 		}
 
 		return {
@@ -1841,6 +1884,7 @@ export function createMemoryFeedReader(opts = {}) {
 			totalRejected: state.totalRejected,
 			counts: cloneCounts(),
 			shelf: shelfSummary,
+			contributions,
 			cursor: snapshotCursor(),
 			lastResetAt: state.lastResetAt,
 		};
@@ -2212,6 +2256,9 @@ function buildV266Streams(root, common, opts = {}) {
 			findingsRes,
 			asksRes,
 			...(driftDetail ? { driftDetail } : {}),
+			...(stageScorecardMod && typeof stageScorecardMod.readStageScorecard === 'function'
+				? { readStageScorecard: stageScorecardMod.readStageScorecard }
+				: {}),
 			...(cfg.nowMs !== undefined ? { nowMs: cfg.nowMs } : {}),
 			...(cfg.env ? { env: cfg.env } : {}),
 			...(cfg.platform ? { platform: cfg.platform } : {}),
@@ -2274,6 +2321,20 @@ function buildV266Streams(root, common, opts = {}) {
 		});
 	}
 
+	let agentFeed = null;
+	if (agentFeedMod && typeof agentFeedMod.readAgentFeed === 'function') {
+		try {
+			agentFeed = agentFeedMod.readAgentFeed(common, {
+				...(cfg.platform ? { platform: cfg.platform } : {}),
+				...(cfg.fs ? { fs: cfg.fs } : {}),
+				...(isObject(cfg.agentFeedOpts) ? cfg.agentFeedOpts : {}),
+				...(cfg.busDir ? { busDir: cfg.busDir } : {}),
+			});
+		} catch {
+			agentFeed = null;
+		}
+	}
+
 	const streams = {};
 	if (streamReaders && isObject(streamReaders.streams)) {
 		for (const [k, v] of Object.entries(streamReaders.streams)) {
@@ -2282,6 +2343,7 @@ function buildV266Streams(root, common, opts = {}) {
 	}
 	if (gapTelemetry) streams.gapTelemetry = gapTelemetry;
 	if (driftDetail) streams.driftDetail = driftDetail;
+	if (agentFeed) streams.agentFeed = agentFeed;
 
 	return {
 		streams,
@@ -2297,9 +2359,12 @@ function buildV266Streams(root, common, opts = {}) {
 export function buildBoardSnapshot(root, opts = {}) {
 	const common = opts.common !== undefined ? opts.common : commonDirOf(root);
 	const summary = buildSummary(root, opts);
+	if (summary && isObject(summary) && summary.live && typeof summary.live.detail === 'string' && summary.live.detail && !summary.stageDetail) {
+		summary.stageDetail = summary.live.detail;
+	}
 	const idleRes = readIdleSnapshot(common, opts.idleOpts || {});
 	const memoryReader = opts.memoryReader || null;
-	const memory = opts.memorySnapshot !== undefined
+	const rawMemory = opts.memorySnapshot !== undefined
 		? opts.memorySnapshot
 		: (memoryReader
 			? memoryReader.poll(opts.memoryOpts || {})
@@ -2310,6 +2375,9 @@ export function buildBoardSnapshot(root, opts = {}) {
 				...(opts.claudeHome ? { claudeHome: opts.claudeHome } : {}),
 				...(opts.memoryOpts || {}),
 			}));
+	const memory = rawMemory && isObject(rawMemory) && !Object.prototype.hasOwnProperty.call(rawMemory, 'contributions')
+		? { ...rawMemory, contributions: null }
+		: rawMemory;
 	const streamStats = opts.registry && typeof opts.registry.getStats === 'function'
 		? opts.registry.getStats()
 		: {
@@ -2592,7 +2660,8 @@ export function createBoardServer(root, opts = {}) {
 				const forceBroadcast = Boolean(pollOpts && pollOpts.forceStreams === true);
 				const newClients = [...pendingInitialClients.values()];
 				pendingInitialClients.clear();
-				for (const slug of BOARD_V266_STREAM_NAMES) {
+				const streamSlugs = [...BOARD_V266_STREAM_NAMES, 'agentFeed'];
+				for (const slug of streamSlugs) {
 					if (!Object.prototype.hasOwnProperty.call(v266.streams, slug)) continue;
 					const payload = v266.streams[slug];
 					if (!payload) continue;
@@ -2720,6 +2789,28 @@ export function createBoardServer(root, opts = {}) {
 				return sendJson(200, { ok: true, root: realRoot, commonDir: realCommon, pid: process.pid });
 			}
 			if (pathname === '/') {
+				if (boardUiMod && typeof boardUiMod.renderV270Html === 'function') {
+					const snap = buildBoardSnapshot(root, {
+						...streamOpts,
+						_resolvedVisualsDir: getCachedVisualsDir(),
+						common: realCommon,
+						registry,
+						memorySnapshot: lastMemorySnapshot ?? memoryReader.poll(),
+						...(lastV266Snapshot ? { v266Streams: lastV266Snapshot } : {}),
+						url: `http://127.0.0.1:${bound || DEFAULT_PORT}/`,
+					});
+					const tab = parsedUrl.searchParams.get('tab') || '';
+					const filter = parsedUrl.searchParams.get('filter') || '';
+					const mode = parsedUrl.searchParams.get('mode') || '';
+					const view = parsedUrl.searchParams.get('view') || '';
+					return send(200, 'text/html', boardUiMod.renderV270Html(snap, {
+						cspHeader: BOARD_CSP_HEADER,
+						...(tab ? { tab } : {}),
+						...(filter ? { filter } : {}),
+						...(mode ? { mode } : {}),
+						...(view ? { view } : {}),
+					}));
+				}
 				return send(200, 'text/html', renderHtml(buildSummary(root)));
 			}
 			if (pathname === '/report.csv') {

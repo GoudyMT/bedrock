@@ -940,6 +940,7 @@ export function readDriftStream(opts = {}) {
 export function readScorecardStream(opts = {}) {
 	const cfg = isObject(opts) ? opts : {};
 	const root = repoRootOf(cfg);
+	const common = commonDirOf(cfg);
 	const cap = clampCap(cfg.maxBytes);
 	const platform = cfg.platform || process.platform;
 	const fsImpl = cfg.fs || fs;
@@ -987,6 +988,18 @@ export function readScorecardStream(opts = {}) {
 
 	const runsUnreadable = Boolean(rRes.readError || rRes.symlinkBlocked);
 
+	let stageGrades = null;
+	if (isObject(cfg.stageGrades) && typeof cfg.stageGrades.buildKey === 'string' && cfg.stageGrades.buildKey !== '') {
+		stageGrades = cfg.stageGrades;
+	} else if (common && typeof cfg.readStageScorecard === 'function') {
+		try {
+			const sc = cfg.readStageScorecard(common, { ...cfg, repoRoot: root });
+			stageGrades = sc && typeof sc.buildKey === 'string' && sc.buildKey !== '' ? sc : null;
+		} catch {
+			stageGrades = null;
+		}
+	}
+
 	return {
 		schemaVersion: STREAM_READERS_SCHEMA_VERSION,
 		tab: 'scorecard',
@@ -998,9 +1011,8 @@ export function readScorecardStream(opts = {}) {
 		streakTarget,
 		recentBuilds,
 		shadowTrial,
-		// Honest [GAP]: stageGrades stay null until stage-grade aggregation is wired.
-		stageGrades: null,
-		gaps: { shadowTrial: shadowTrial === null, stageGrades: true, runsLedger: runsUnreadable },
+		stageGrades,
+		gaps: { shadowTrial: shadowTrial === null, stageGrades: stageGrades === null, runsLedger: runsUnreadable },
 		skippedLines: rRes.skippedLines,
 		truncated: rRes.truncated || cfgRes.truncated,
 		symlinkBlocked: rRes.symlinkBlocked || cfgRes.symlinkBlocked,

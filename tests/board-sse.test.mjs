@@ -249,10 +249,10 @@ function createLinkOrJunction(targetFile, linkPath, fallbackDirParent, fallbackL
 	}
 }
 
-// why: catches missing CSP/nosniff headers, non-loopback binds, bad Host/Forwarded acceptance, or mutating HTTP methods
+// why: guards the owner's locked v2.7.0 contract: catches missing CSP/nosniff headers, non-loopback binds, bad Host/Forwarded acceptance, or mutating HTTP methods
 test('1. HTTP security headers, loopback bind, Host, Forwarded/X-Forwarded-*, and read-only method guards', async () => {
 	assert.ok(BOARD_CSP_HEADER.startsWith("default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-"));
-	assert.equal(BOARD_CSP_HEADER.includes('connect-src'), false, 'v2.6.4 CSP must omit connect-src');
+	assert.equal(BOARD_CSP_HEADER.includes("connect-src 'self'"), true, 'v2.7.0 CSP must include connect-src self');
 	assert.equal(hasForwardedHeader({ Forwarded: 'for=127.0.0.1' }), true);
 	assert.equal(hasForwardedHeader({ 'x-forwarded-for': '10.0.0.1' }), true);
 	assert.equal(hasForwardedHeader({ 'X-Forwarded-Host': 'evil.local' }), true);

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.7.0 - Visual Build Dashboard (2026-12-30)
+
+Adds the seven-tab visual build dashboard, live stage scorecard grades, read-only message and decision feed, split memory contribution view, and dual-hash browser sandbox.
+
+### Added
+- Adds board-ui-shell.mjs, board-ui-drawers.mjs, board-ui-build-sweep.mjs, board-ui-ci-release.mjs, board-ui-drift.mjs, board-ui-scorecard.mjs, and board-ui.mjs seven-tab dashboard renderers and composer.
+- Wires readStageScorecard into stream-readers.mjs with null-safe fallbacks and adds a bounded read-only hub-bus message feed reader and drawer.
+
+### Security
+- Adds board-ui-memory.mjs Tab 7 split Contributed/Reused columns with Curator L3 counts and dual-hash zero-innerHTML CSP wiring in board.mjs.
+
 ## 2.6.6 - Board Streams and Drift (2026-12-30)
 
 Adds single-pass board stream readers, gap telemetry with safe local visuals, drift recurrence grouping, weak-areas audit, and a 1..6 slot hardware governor.

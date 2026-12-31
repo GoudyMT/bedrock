@@ -1,0 +1,10 @@
+{
+  "version": "2.7.0",
+  "defaultFlips": [],
+  "deprecatedFlags": [],
+  "rollbackLatchPath": null,
+  "requiredCmdUpdates": [
+    "Run install user from the v2.7.0 tag first, then install project in each repo to pick up the seven-tab build dashboard, live stage scorecard grades, read-only status feed, and split memory contribution view"
+  ],
+  "noDefaultFlipReason": "All eleven v2.7.0 units ship strictly read-only with zero writes, zero network calls, zero deprecated flags, legacy renderHtml fallback preserved, and rollbackLatchPath: null."
+}

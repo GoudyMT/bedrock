@@ -1,0 +1,343 @@
+{
+  "version": "2.7.0",
+  "date": "2026-12-30",
+  "level": "minor",
+  "buildTitle": "Visual Build Dashboard",
+  "brand": "Bedrock",
+  "area": "Seven-tab Slate Tonal build dashboard, live stage scorecard grades and top health pill, bounded read-only hub-bus message and decision feed, split memory contribution view, and dual-hash zero-innerHTML browser sandbox",
+  "title": "feat: v2.7.0 visual dashboard, scorecard, live feed, memory",
+  "headline": "Adds the seven-tab visual build dashboard, live stage scorecard grades, read-only message and decision feed, split memory contribution view, and dual-hash browser sandbox.",
+  "alignment": "Delivers all 11 V270-DASHBOARD units across the exact 25 brief files from 198297d7 with zero recall cost, zero new dependencies, zero critical-file edits, and 86 new automated tests.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "seven-tab-slate-dashboard",
+    "stage-scorecard-and-live-feed",
+    "memory-contrib-and-browser-sandbox"
+  ],
+  "noMetricItems": [],
+  "card": {
+    "brief": "Bedrock v2.7.0 brings all seven build views into one steady local page with live stage grades and split memory counts. Every view stays read-only under a dual-hash browser lock with zero write routes.",
+    "areas": [
+      {
+        "title": "Seven-Tab Build Dashboard and Steady Stage Views",
+        "what": "Adds the seven-tab local dashboard with persistent top metrics, scrollable worker rail, slide-over drawers, and live stream updates without layout jumps.",
+        "why": "Watching a build across build lanes, review sweep, checks, release, repeat issues, scorecard, and memory needed one steady local page.",
+        "before": "The local board served only a single legacy summary table with no stage tabs, no worker rail, and no slide-over detail drawers.",
+        "after": "The home route renders all seven steady views, locks unreached stages until active, and updates live via safe DOM calls with legacy fallback kept.",
+        "impact": "Gives a calm, steady local view of every build stage with zero layout shift and zero external links.",
+        "itemIds": [
+          "seven-tab-slate-dashboard"
+        ]
+      },
+      {
+        "title": "Live Stage Report Card and Bounded Message Feed",
+        "what": "Connects live stage grades into the scorecard and top Build eval pill, and adds a bounded read-only message and decision feed reader and drawer.",
+        "why": "Teams need honest per-stage grades and urgent decision visibility without throwing on empty setups or reading uncapped local logs.",
+        "before": "Stage grades always returned null, and local bus messages had no bounded read-only dashboard reader or decision filter drawer.",
+        "after": "Stage grades populate live with honest Not measured fallbacks, and the message feed caps reads at 512 KB and 200 items with link and secret blocking.",
+        "impact": "Surfaces real stage health and open decisions in one read-only view with zero disk writes.",
+        "itemIds": [
+          "stage-scorecard-and-live-feed"
+        ]
+      },
+      {
+        "title": "Split Memory Contribution View and Dual-Hash Browser Lock",
+        "what": "Splits memory hit rates into Contributed and Reused columns with Curator local counts, and locks the page with dual-hash script policy and zero raw markup writes.",
+        "why": "Tracking what each role saves versus reuses clarifies memory value, and browser views must block script injection and write requests.",
+        "before": "Memory hit rates lacked separate Contributed and Reused columns, and the board policy only covered the legacy single-table script hash.",
+        "after": "Tab 7 renders live Contributed and Reused columns with clean hover notes, and the board enforces dual-hash script policy, local-only access, and write rejection.",
+        "impact": "Makes memory value clear at a glance while keeping the local board strictly read-only and sandboxed.",
+        "itemIds": [
+          "memory-contrib-and-browser-sandbox"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Live dashboard views served on one steady local page",
+        "before": 1,
+        "after": 7,
+        "unit": "tabs",
+        "basis": "measured",
+        "source": "tests/board-v270-ui.test.mjs",
+        "itemIds": [
+          "seven-tab-slate-dashboard"
+        ]
+      },
+      {
+        "name": "Live board status streams including feed and stage grades",
+        "before": 9,
+        "after": 10,
+        "unit": "streams",
+        "basis": "measured",
+        "source": "tests/board-v270-ui.test.mjs",
+        "itemIds": [
+          "stage-scorecard-and-live-feed"
+        ]
+      },
+      {
+        "name": "Split memory contribution columns shown per role on Tab 7",
+        "before": 0,
+        "after": 2,
+        "unit": "columns",
+        "basis": "measured",
+        "source": "tests/board-ui-memory.test.mjs",
+        "itemIds": [
+          "memory-contrib-and-browser-sandbox"
+        ]
+      }
+    ],
+    "supportingMetrics": [
+      {
+        "name": "New automated tests added across all eleven build units",
+        "before": 0,
+        "after": 86,
+        "unit": "tests",
+        "basis": "measured",
+        "source": "tests/board-v270-ui.test.mjs",
+        "itemIds": [
+          "seven-tab-slate-dashboard",
+          "stage-scorecard-and-live-feed",
+          "memory-contrib-and-browser-sandbox"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Screenshot: seven-tab-slate-dashboard: live v2.7.0 Build tab showing 4 lanes, 4 KPI sparklines, Build eval A+, and worker rail",
+        "src": "https://github.com/GoudyMT/bedrock/raw/36da0d0f2cfb926e844398658a32edddf355b37e/docs/visuals/v2.7.0-dashboard-build.png",
+        "look": "The live v2.7.0 Build tab rendered from the local server with 4 KPI sparklines, Build eval A+ pill, scrollable worker rail, and 4 build lanes."
+      },
+      {
+        "alt": "Screenshot: memory-contrib-and-browser-sandbox: live v2.7.0 Tab 7 Memory showing Contributed and Reused columns and Curator L3 saves",
+        "src": "https://github.com/GoudyMT/bedrock/raw/36da0d0f2cfb926e844398658a32edddf355b37e/docs/visuals/v2.7.0-dashboard-memory.png",
+        "look": "The live v2.7.0 Tab 7 Memory view showing read-only vs writable shelves, Curator L3 saves, and split Contributed and Reused role hit rates."
+      },
+      {
+        "alt": "Chart: Read-Only Feed, Memory Split, and Browser Safety Rails with 86 new tests and 0 disk writes",
+        "src": "https://github.com/GoudyMT/bedrock/raw/f50add3d502662d81fb472a3397d7f2cd915eb64/docs/visuals/v2.7.0-data-plane-and-safety.svg",
+        "look": "How v2.7.0 wires stage grades, caps message feed reads at 512 KB, splits memory reuse counts, and locks the browser with dual-hash script safety."
+      }
+    ]
+  },
+  "decisions": [
+    {
+      "decision": "Keep the legacy inline script hash first in BOARD_CSP_HEADER and load v2.7.0 UI via optional import",
+      "why": "Preserves the legacy 5-file sandbox and untouched critical board tests while enabling the new hydrator."
+    },
+    {
+      "decision": "Read hub-bus events via safe-read (512 KiB cap, O_NOFOLLOW) instead of uncapped busPeek",
+      "why": "Blocks symlink, hardlink, and oversize faults while scrubbing secrets and host paths before display."
+    },
+    {
+      "decision": "Update live dashboard DOM exclusively with textContent, setAttribute, classList, and createElement",
+      "why": "Eliminates raw HTML injection sinks on live SSE frames while keeping strict HTML escaping on initial render."
+    }
+  ],
+  "verification": [
+    "All 11 units pass across 25 files (20 created, 5 edited, 0 CRITICAL, $0 recall cost); 86 new tests pass alongside 4987 existing tests (5073 total).",
+    "retest: dda443d, retest: cd050f1, retest: 4f6697e, retest: 6c561da"
+  ],
+  "items": [
+    {
+      "id": "seven-tab-slate-dashboard",
+      "kind": "added",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds board-ui-shell.mjs, board-ui-drawers.mjs, board-ui-build-sweep.mjs, board-ui-ci-release.mjs, board-ui-drift.mjs, board-ui-scorecard.mjs, and board-ui.mjs seven-tab dashboard renderers and composer.",
+      "evidence": "user/kit-tools/board-ui-shell.mjs, user/kit-tools/board-ui-drawers.mjs, user/kit-tools/board-ui-build-sweep.mjs, user/kit-tools/board-ui-ci-release.mjs, user/kit-tools/board-ui-drift.mjs, user/kit-tools/board-ui-scorecard.mjs, user/kit-tools/board-ui.mjs, user/kit-tools/board.mjs, tests/board-ui-shell.test.mjs, tests/board-ui-drawers.test.mjs, tests/board-ui-build-sweep.test.mjs, tests/board-ui-ci-release.test.mjs, tests/board-ui-drift.test.mjs, tests/board-ui-scorecard.test.mjs, tests/board-ui.test.mjs, tests/board-v270-ui.test.mjs",
+      "where": "Seven-tab dashboard shell, drawers, stage renderers, composer, and board GET / wiring",
+      "before": "Board served only a single legacy summary table without tabs, worker rail, or slide-over drawers",
+      "after": "Board serves the seven-tab Slate Tonal dashboard with steady layout, honest stage locking, safe SSE updates, and legacy fallback",
+      "tests": [
+        "tests/board-ui-shell.test.mjs::renderTopHalf renders 4 KPIs with inline SVG sparklines and single-point square marks",
+        "tests/board-ui-shell.test.mjs::renderTabBar disables unreached future stage tabs while keeping cross-cutting tabs clickable",
+        "tests/board-ui-drawers.test.mjs::renderDrawerButtons disables PR & visuals in build/sweep and shows exception-only badge",
+        "tests/board-ui-build-sweep.test.mjs::renderBuildTab renders 4 lanes, wave tags, rollover arrows, and Units X of Y done",
+        "tests/board-ui-ci-release.test.mjs::exports rollbackLatchPath as null and frozen 9-item MERGE_GATE_CHECKS",
+        "tests/board-ui-ci-release.test.mjs::renderCiTab applies round-watch on Round 3 and round-crit on Round 4+",
+        "tests/board-ui-ci-release.test.mjs::renderCiTab renders PR header, 3-card top strip, exact 9 checks, active round, and collapsed prior rounds",
+        "tests/board-ui-ci-release.test.mjs::renderCiTab renders honest waiting state when no PR or CI data exists",
+        "tests/board-ui-ci-release.test.mjs::renderCiTab uses streams.ci fallback and escapes XSS payloads",
+        "tests/board-ui-ci-release.test.mjs::renderReleaseTab keeps PR header parity, shows honest gaps when postmerge absent, and marks non-graded Recall",
+        "tests/board-ui-ci-release.test.mjs::renderReleaseTab renders Consumer 5-check cap and escapes XSS payloads",
+        "tests/board-ui-ci-release.test.mjs::renderReleaseTab renders full Kit release data, Recall facts, collapsed stages, and unconfirmed handoff alert",
+        "tests/board-ui.test.mjs::V270_CLIENT_SCRIPT subscribes to real board SSE events and maps stages safely",
+        "tests/board-ui.test.mjs::XSS payloads in summary.latestStage.detail, agentFeed, and memory are strictly HTML-escaped",
+        "tests/board-ui.test.mjs::integrated U3, U4, U9 features and custom opts.cspHeader are rendered properly",
+        "tests/board-ui-drift.test.mjs::renders 3 clickable filter cards and single All (N) reset button with disjoint sum math",
+        "tests/board-ui-scorecard.test.mjs::live snapshot renders 3 top cards, all 4 pillars, KPI equations disclosure, recent builds trend, and section report card",
+        "tests/board-ui.test.mjs::all 7 tab panels render cleanly and opts.tab / opts.activeTab activates target while hiding others",
+        "tests/board-v270-ui.test.mjs::GET / renders v2.7.0 7-tab dashboard with Build eval pill, Agent Feed drawer, Memory C1, 0 innerHTML, and 0 external URLs",
+        "tests/board-ui-build-sweep.test.mjs::exports MAX_LANES = 4, rollbackLatchPath = null, and renderer functions",
+        "tests/board-ui-build-sweep.test.mjs::renderBuildTab HTML-escapes XSS payloads across all build-stage detail paths",
+        "tests/board-ui-build-sweep.test.mjs::renderBuildTab renders honest waiting Stage 0 state when lanes and units are empty",
+        "tests/board-ui-build-sweep.test.mjs::renderSweepTab escapes XSS payloads in reviewer, fix, and check fields",
+        "tests/board-ui-build-sweep.test.mjs::renderSweepTab renders Sweep v5 3-layer disclosure, reviewers, sort funnel, 3 fix lanes, motion class, and 5 pre-CI checks",
+        "tests/board-ui-build-sweep.test.mjs::renderSweepTab renders honest waiting / Not measured state when sweep telemetry is absent",
+        "tests/board-ui-drawers.test.mjs::board-ui-drawers.mjs is pure ASCII with zero external URLs and zero banned APIs",
+        "tests/board-ui-drawers.test.mjs::isPrVisualsUnlocked locks during build/sweep and unlocks from ci onward",
+        "tests/board-ui-drawers.test.mjs::isSafeVisualPath allows valid repo-relative svg paths and rejects unsafe paths",
+        "tests/board-ui-drawers.test.mjs::renderAgentFeedDrawer renders locked filters, routing, exception badges, XSS escaping, and tamper notices",
+        "tests/board-ui-drawers.test.mjs::renderEventLogDrawer renders bounded escaped events and clean empty state",
+        "tests/board-ui-drawers.test.mjs::renderPrVisualsDrawer only renders safe /api/visuals/ images and shows skeleton when generating",
+        "tests/board-ui-drift.test.mjs::escapes XSS across PR header, drift rows, metadata, and radar rows",
+        "tests/board-ui-drift.test.mjs::filters rows accurately for plan, caught, slipped, and all",
+        "tests/board-ui-drift.test.mjs::never emits banned status wording anywhere in output or source",
+        "tests/board-ui-drift.test.mjs::renders #221-P11 Weakest-area radar footer for Kit repos and hides when disabled with no data",
+        "tests/board-ui-drift.test.mjs::renders exact PR header parity and falls back to active branch when no PR exists",
+        "tests/board-ui-drift.test.mjs::renders rootId, repeatLabel, seenInLabel, and guardTarget ONLY when live-backed",
+        "tests/board-ui-drift.test.mjs::rollbackLatchPath is exported as null",
+        "tests/board-ui-drift.test.mjs::source enforces pure ASCII, zero external URLs, zero dangerous DOM sinks, and static shell import",
+        "tests/board-ui-scorecard.test.mjs::board-ui-scorecard exports rollbackLatchPath=null and renderScorecardTab function",
+        "tests/board-ui-scorecard.test.mjs::cold-start state renders honest Not measured values, No active trials, and zero fake stage grades",
+        "tests/board-ui-scorecard.test.mjs::escapes XSS across PR header, recent builds, and stage grades",
+        "tests/board-ui-scorecard.test.mjs::failed clean run renders 0 of 2 and live shadow trial renders plain English copy",
+        "tests/board-ui-scorecard.test.mjs::handles missing/null snapshot safely without throwing",
+        "tests/board-ui-shell.test.mjs::SIMPLE_BANNED_TOKENS and V270_TABS are frozen and complete",
+        "tests/board-ui-shell.test.mjs::SLATE_TONAL_CSS is pure ASCII, has locked tokens, reduced motion, and zero external URLs",
+        "tests/board-ui-shell.test.mjs::escHtml neutralizes HTML special characters safely",
+        "tests/board-ui-shell.test.mjs::renderAgentsRail enforces cacheHitPct thresholds, passive countdown, and Simple mode",
+        "tests/board-ui-shell.test.mjs::renderNeedsYouBar has zero forms/POST, escapes XSS, and handles empty state",
+        "tests/board-ui-shell.test.mjs::renderTopHalf Build eval pill maps real stage-scorecard topBarPill shape",
+        "tests/board-ui-shell.test.mjs::renderTopHalf displays live Build eval grade and dropdown sections when seeded"
+      ]
+    },
+    {
+      "id": "stage-scorecard-and-live-feed",
+      "kind": "added",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Wires readStageScorecard into stream-readers.mjs with null-safe fallbacks and adds a bounded read-only hub-bus message feed reader and drawer.",
+      "evidence": "user/kit-tools/stream-readers.mjs, user/kit-tools/agent-feed.mjs, user/kit-tools/board-ui-drawers.mjs, user/kit-tools/board.mjs, tests/stream-readers-stage-grades.test.mjs, tests/agent-feed.test.mjs, tests/board-v265-streams.test.mjs",
+      "where": "Scorecard stream reader, read-only hub-bus status feed reader, and board snapshot/SSE streams",
+      "before": "Scorecard stream always returned null stageGrades and hub-bus events had no bounded dashboard feed reader",
+      "after": "Stage grades populate live with null-safe fallbacks and the status feed reads <= 512 KiB / <= 200 items with link and secret guards",
+      "tests": [
+        "tests/stream-readers-stage-grades.test.mjs::seeded build-stage JSONL fixture populates live stageGrades via readScorecardStream and buildStreamReadersSnapshot",
+        "tests/stream-readers-stage-grades.test.mjs::missing common returns stageGrades null and gaps.stageGrades true without throwing",
+        "tests/agent-feed.test.mjs::projects kind, summary, groupKey, and decisionState deterministically",
+        "tests/agent-feed.test.mjs::fails closed on > 512 KiB oversize events.jsonl",
+        "tests/agent-feed.test.mjs::fails closed on hardlinked or symlinked events.jsonl",
+        "tests/agent-feed.test.mjs::scrubs secret values and host paths from summary and identifiers",
+        "tests/board-v270-ui.test.mjs::GET /api/snapshot includes streams.agentFeed, live streams.scorecard.stageGrades, and memory.contributions",
+        "tests/agent-feed.test.mjs::absent bus dir, missing events.jsonl, and missing common return clean empty state",
+        "tests/agent-feed.test.mjs::caps output items to newest <= 200 and supports clamped limit option",
+        "tests/agent-feed.test.mjs::exports frozen AGENT_FEED_STREAM_DESCRIPTOR with GET readOnly contract",
+        "tests/agent-feed.test.mjs::filters by cls (string or array) and filter=decisions/all",
+        "tests/agent-feed.test.mjs::tolerates corrupt JSONL and schema-invalid rows while returning valid rows",
+        "tests/stream-readers-stage-grades.test.mjs::corrupt JSONL lines alongside valid rows and fully corrupt file fail closed without crashing",
+        "tests/stream-readers-stage-grades.test.mjs::direct stageGrades injection populates scorecard without invoking reader and rejects empty buildKey",
+        "tests/stream-readers-stage-grades.test.mjs::empty common fixture returns stageGrades null and gaps.stageGrades true",
+        "tests/stream-readers-stage-grades.test.mjs::symlinked or unreadable kit-events.jsonl and invalid common fail closed without throwing"
+      ]
+    },
+    {
+      "id": "memory-contrib-and-browser-sandbox",
+      "kind": "security",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds board-ui-memory.mjs Tab 7 split Contributed/Reused columns with Curator L3 counts and dual-hash zero-innerHTML CSP wiring in board.mjs.",
+      "evidence": "user/kit-tools/board-ui-memory.mjs, user/kit-tools/board-ui.mjs, user/kit-tools/board.mjs, tests/board-ui-memory.test.mjs, tests/board-ui.test.mjs, tests/board-sse.test.mjs, tests/board-visuals-route.test.mjs, tests/board-v270-ui.test.mjs",
+      "where": "Tab 7 memory renderer, dual-hash CSP header, zero-innerHTML hydrator, and board HTTP rails",
+      "before": "Memory tab lacked split Contributed and Reused columns and BOARD_CSP_HEADER only hashed the legacy inline script",
+      "after": "Tab 7 renders live Contributed and Reused columns with dotted tooltips while board enforces dual-hash CSP, connect-src self, and POST 405",
+      "tests": [
+        "tests/board-ui-memory.test.mjs::renders Agent hit rates view with split Contributed and Reused columns",
+        "tests/board-ui-memory.test.mjs::Agent hit rates renders real object-keyed byRole from memory-contrib",
+        "tests/board-ui.test.mjs::exports rollbackLatchPath null and V270_SCRIPT_HASH matches exact <script> body sha256",
+        "tests/board-ui.test.mjs::V270_CLIENT_SCRIPT and full HTML obey zero-innerHTML, pure-ASCII, zero external URLs, zero mutation rules",
+        "tests/board-v270-ui.test.mjs::Content-Security-Policy matches BOARD_CSP_HEADER with dual script-src hashes, img-src self, connect-src self, and no frame-ancestors none",
+        "tests/board-v270-ui.test.mjs::POST / and POST /api/snapshot return 405 Method Not Allowed (strictly read-only)",
+        "tests/board-ui-memory.test.mjs::Agent hit rates view falls back to -- when contributions is null or empty",
+        "tests/board-ui-memory.test.mjs::Curator saved count falls back to totals.contributed then 0 saved",
+        "tests/board-ui-memory.test.mjs::escapes XSS payloads in dynamic fields and tooltips",
+        "tests/board-ui-memory.test.mjs::exports rollbackLatchPath null and renderMemoryTab function",
+        "tests/board-ui-memory.test.mjs::has zero footer clutter below the bottom table",
+        "tests/board-ui-memory.test.mjs::module source enforces pure ASCII, zero external URLs, zero unsafe sinks, zero forms",
+        "tests/board-ui-memory.test.mjs::renders Background cleanup dreaming state and expanded details",
+        "tests/board-ui-memory.test.mjs::renders Live stream view with lexical score vs 4.0 and plain-English skip reasons",
+        "tests/board-ui-memory.test.mjs::renders PR header parity and 3 clickable 2-line top cards",
+        "tests/board-ui-memory.test.mjs::renders Read-only vs Writable divider, inline SVG conduit, and Curator saved count",
+        "tests/board-ui-memory.test.mjs::renders Recall usefulness expanded counts",
+        "tests/board-ui-memory.test.mjs::renders Tier-2 red alert banner mem-alert-crit on each critical fault",
+        "tests/board-ui-memory.test.mjs::renders dotted-underline tooltips with 350ms first delay and 0ms sibling delay"
+      ]
+    }
+  ],
+  "upgrading": "Run install user from the v2.7.0 tag first, then install project in each repo to pick up the seven-tab build dashboard, live stage scorecard grades, read-only status feed, and split memory contribution view.",
+  "limits": "All 11 units ship strictly read-only across 25 files with zero critical-file edits, zero new packages, and zero recall cost; three low-priority P3 polish items are deferred.",
+  "tests": {
+    "before": 4987,
+    "after": 5073,
+    "flips": "Added 86 tests across 11 suites (stage grades, bus feed, shell, drawers, build/sweep, CI/release, drift, scorecard, memory, composer, v2.7.0 UI)"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.7.0 adds the seven-tab dashboard, live stage grades, read-only feed, and memory split.",
+    "items": [
+      "Serves seven steady build views on one local page with metrics, worker rail, drawers, and stage grades.",
+      "Adds a 512 KB read-only message feed, split Contributed and Reused columns, and dual-hash safety."
+    ],
+    "supportingItems": [
+      "Keeps legacy fallback intact with zero core rule edits.",
+      "Ships strictly read-only with zero writes and zero new packages."
+    ],
+    "safety": "Dual-hash script lock, zero raw markup writes, 512 KB cap, and local read-only access.",
+    "visualCaption": "Live Build and Memory screenshots plus a safety diagram."
+  },
+  "sweep": {
+    "tier": "Feature (standard)",
+    "commit": "f50add3d502662d81fb472a3397d7f2cd915eb64",
+    "deltaReview": {
+      "from": "f50add3d502662d81fb472a3397d7f2cd915eb64",
+      "to": "36da0d0f2cfb926e844398658a32edddf355b37e",
+      "reviewers": 1,
+      "outcome": "pass"
+    },
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Pure ASCII across 25 files and 2 visuals; secret and host-path scrubbing verified across bus feed and stream readers."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new packages; Node built-ins only; zero external URLs; rollbackLatchPath null."
+      },
+      {
+        "name": "Legal",
+        "result": "Apache-2.0 preserved; pure ASCII across modified files and visuals; clean human authorship."
+      },
+      {
+        "name": "Code security",
+        "result": "Zero innerHTML/eval; dual-hash CSP with legacy hash first; 512 KiB O_NOFOLLOW cap; GET-only loopback (POST 405)."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "86 new tests pass alongside 4987 existing checks (5073 total); 0 undefined CSS classes; state-gate 25/25 0-CRITICAL."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0
+    },
+    "deferred": [
+      "P3: unit-close stage string not in STAGE_TAB_MAP.",
+      "P3: null activeStage shows Build placeholder.",
+      "P3: bus feed default busDir <common>/kit-bus and >512KiB fail-closed note."
+    ],
+    "accepted": [],
+    "fixes": []
+  }
+}
