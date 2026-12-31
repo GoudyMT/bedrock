@@ -1861,7 +1861,7 @@ export function createMemoryFeedReader(opts = {}) {
 						byRole: contribRes.byRole,
 						byCard: contribRes.byCard,
 						totals: contribRes.totals,
-						rollbackLatchPath: contribRes.rollbackLatchPath ?? null,
+						rollbackLatchPath: null,
 					};
 				}
 			} catch {

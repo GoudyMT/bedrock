@@ -1,9 +1,44 @@
 // V270-DASHBOARD (v2.7.0) Unit U8: Tab 6 Scorecard and #228 Pt2 Section Report Card renderer.
 // Pure ASCII, read-only HTML rendering, zero external URLs, zero mutation controls.
 import { escHtml } from './board-ui-shell.mjs';
-import { KPI_EQUATIONS } from './build-totals.mjs';
 
 export const rollbackLatchPath = null;
+
+/** Documented KPI equations matching build-totals.mjs (kept self-contained so UI modules never pull in CRITICAL build-totals.mjs). */
+const KPI_EQUATIONS = Object.freeze({
+	accuracy: Object.freeze({
+		id: 'accuracy',
+		label: 'Accuracy',
+		unit: '%',
+		goodDirection: 'higher',
+		fields: Object.freeze(['firstPassPct', 'repPct', 'cleanRun', 'streak', 'contractFaults']),
+		formula: 'firstPassPct != null ? firstPassPct : (repPct != null ? clamp(100 - repPct, 0, 100) : null)',
+	}),
+	time: Object.freeze({
+		id: 'time',
+		label: 'Time',
+		unit: 'ms',
+		goodDirection: 'lower',
+		fields: Object.freeze(['elapsedMs']),
+		formula: 'elapsedMs = max(at) - min(at) over >=2 scoped kit-events.jsonl ISO timestamps (computeTotals excludes build-stage; recordBuildRun unions stage + non-stage timestamps; null if <2)',
+	}),
+	cost: Object.freeze({
+		id: 'cost',
+		label: 'Cost',
+		unit: 'usd',
+		goodDirection: 'lower',
+		fields: Object.freeze(['apiUsd', 'subEqUsd']),
+		formula: 'totalUsd = hasCost ? round((apiUsd ?? 0) + (subEqUsd ?? 0)) : null; capPct = totalUsd != null ? round((totalUsd / costCapUsd) * 100) : null',
+	}),
+	drift: Object.freeze({
+		id: 'drift',
+		label: 'Drift',
+		unit: 'count',
+		goodDirection: 'lower',
+		fields: Object.freeze(['exp']),
+		formula: 'total = exp != null ? exp + driftFindings + driftAsks : (driftFindings + driftAsks > 0 ? driftFindings + driftAsks : null)',
+	}),
+});
 
 const DEFAULT_STREAK_TARGET = 10;
 const NOT_MEASURED = 'Not measured';
