@@ -114,8 +114,38 @@ test('V270_CLIENT_SCRIPT and full HTML obey zero-innerHTML, pure-ASCII, zero ext
 	assert.equal(V270_CLIENT_SCRIPT.includes('data-drift-filter'), true, 'client script must handle drift filter');
 	assert.equal(V270_CLIENT_SCRIPT.includes('data-mem-view'), true, 'client script must handle memory view toggle');
 	assert.equal(V270_CLIENT_SCRIPT.includes('data-mode'), true, 'client script must handle Simple/Dev mode toggle');
-	for (const evName of ['snapshot', 'memory', 'agentFeed', 'stage']) {
-		assert.equal(V270_CLIENT_SCRIPT.includes(evName), true, `client script must listen for SSE event ${evName}`);
+	for (const phantom of ['snapshot', 'memory', 'agentFeed', 'stage']) {
+		assert.equal(
+			new RegExp(`addEventListener\\(\\s*['"]${phantom}['"]`).test(V270_CLIENT_SCRIPT),
+			false,
+			`client script must NOT subscribe to phantom SSE event ${phantom}`,
+		);
+	}
+	for (const evName of [
+		'stream:agents',
+		'stream:build',
+		'stream:sweep',
+		'stream:ci',
+		'stream:release',
+		'stream:drift',
+		'stream:driftDetail',
+		'stream:scorecard',
+		'stream:gapTelemetry',
+		'stream:agentFeed',
+		'build-stage',
+		'unit-close',
+		'kit-events',
+		'mem:check',
+		'mem:pull',
+		'mem:use',
+		'mem:miss',
+		'mem:abstain',
+		'mem:dream_start',
+		'mem:dream_done',
+		'memory:fault',
+		'memory:reset',
+	]) {
+		assert.equal(V270_CLIENT_SCRIPT.includes(`'${evName}'`), true, `client script must listen for real SSE event ${evName}`);
 	}
 	assert.equal(V270_CLIENT_SCRIPT.includes('textContent'), true, 'client script must update DOM via textContent');
 });
@@ -260,11 +290,13 @@ test('integrated U3, U4, U9 features and custom opts.cspHeader are rendered prop
 			},
 		},
 	}, { tab: 'memory' });
-	const styleMatch = richHtml.match(/<style>([\s\S]*?)<\/style>/);
-	assert.ok(styleMatch, 'embedded <style> block must exist');
+	const styleBlocks = [...richHtml.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]);
+	assert.ok(styleBlocks.length > 0, 'embedded <style> block must exist');
 	const defined = new Set();
-	for (const m of styleMatch[1].matchAll(/\.([A-Za-z_][A-Za-z0-9_-]*)/g)) {
-		defined.add(m[1]);
+	for (const css of styleBlocks) {
+		for (const m of css.matchAll(/\.([A-Za-z_][A-Za-z0-9_-]*)/g)) {
+			defined.add(m[1]);
+		}
 	}
 	const bodyHtml = richHtml.slice(richHtml.indexOf('</style>') + 8, richHtml.indexOf('<script>'));
 	const missing = new Set();
@@ -276,12 +308,32 @@ test('integrated U3, U4, U9 features and custom opts.cspHeader are rendered prop
 	assert.deepEqual([...missing].sort(), [], `undefined CSS classes found: ${[...missing].sort().join(', ')}`);
 });
 
-// why: guards the owner's locked v2.7.0 contract: client SSE hydrator listens for real server event names
+// why: guards the owner's locked v2.7.1 contract: client SSE hydrator listens for real server event names and wires DOM controls
 test('V270_CLIENT_SCRIPT subscribes to real board SSE events and maps stages safely', () => {
 	assert.equal(V270_CLIENT_SCRIPT.includes("'stream:agentFeed'"), true);
 	assert.equal(V270_CLIENT_SCRIPT.includes("'stream:scorecard'"), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes("'stream:agents'"), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes("'stream:build'"), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes("'stream:sweep'"), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes("'stream:ci'"), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes("'stream:release'"), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes("'stream:drift'"), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes("'stream:driftDetail'"), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes("'stream:gapTelemetry'"), true);
 	assert.equal(V270_CLIENT_SCRIPT.includes("'build-stage'"), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes("'unit-close'"), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes("'kit-events'"), true);
 	assert.equal(V270_CLIENT_SCRIPT.includes("'memory:fault'"), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes("'memory:reset'"), true);
 	assert.equal(V270_CLIENT_SCRIPT.includes('STAGE_TAB_MAP'), true);
 	assert.equal(V270_CLIENT_SCRIPT.includes('unwrapStreamFrame'), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes('feed-row-meta'), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes('ex-badge'), true);
+	assert.equal(V270_CLIENT_SCRIPT.includes('(#230 C1)'), false, 'client script must not append stray (#230 C1) ticket suffix');
+	assert.equal(V270_CLIENT_SCRIPT.includes('data-ev-flt'), true, 'client script must wire event log filter tabs');
+	// Clean unkeyed cold start keeps Memory pill Active instead of Watch
+	const coldHtml = renderV270Html({ memory: { streamFault: 'NULL_KEY', coldStartUnkeyed: true, totalVerified: 0 } });
+	assert.equal(coldHtml.includes('class="mem-alert-crit"'), false, 'unkeyed cold start must not render red memory fault banner');
+	const faultHtml = renderV270Html({ memory: { streamFault: 'NULL_KEY', coldStartUnkeyed: false } });
+	assert.equal(faultHtml.includes('class="mem-alert-crit"'), true, 'real NULL_KEY fault must still render red memory fault banner');
 });

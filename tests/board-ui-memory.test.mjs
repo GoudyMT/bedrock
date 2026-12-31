@@ -247,6 +247,7 @@ test('Agent hit rates view falls back to -- when contributions is null or empty'
   assert.match(html, /--/);
   assert.match(html, /0 saved/);
   assert.match(html, /Curator/);
+  assert.doesNotMatch(html, /<span class="mat-role">--<\/span>/, 'must not render empty placeholder ghost row');
 });
 
 // why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
@@ -339,4 +340,102 @@ test('Agent hit rates renders real object-keyed byRole from memory-contrib', () 
   assert.equal(html.includes('>4<'), true);
   assert.equal(html.includes('>3<'), true);
   assert.equal(html.includes('7 saved'), true);
+});
+
+// V271-DASHBOARD-POLISH U7 (T7-1 .. T7-5) + wireframe-lock.json hooks
+
+// why: guards the owner's locked v2.7.1 contract: dashboard parity and live piping
+test('T7-1: 3-child zone-labels/end-strip use 2fr 1px 1fr alignment and sentence case', () => {
+  const html = renderMemoryTab(makeBaseSnapshot(), { view: 'stream' });
+  assert.match(html, /grid-template-columns:\s*2fr 1px 1fr/);
+  const zlMatch = html.match(/<div class="zone-labels">([\s\S]*?)<\/div>/);
+  assert.ok(zlMatch, 'expected .zone-labels block');
+  assert.equal((zlMatch[1].match(/<span\b/g) || []).length, 3, 'zone-labels must have 3 children');
+  const esMatch = html.match(/<div class="end-strip">([\s\S]*?)<\/div><\/div><div class="feed-box">/);
+  assert.ok(esMatch, 'expected .end-strip block');
+  const endChips = (esMatch[1].match(/<div class="end-chip/g) || []).length;
+  assert.equal(endChips, 2, 'end-strip must have 2 end-chip children plus 1 spacer');
+  assert.match(esMatch[1], /<span aria-hidden="true"><\/span>/, 'end-strip must include middle spacer');
+  assert.doesNotMatch(html, /text-transform:\s*uppercase/i);
+  assert.doesNotMatch(html, />OK Used</);
+});
+
+// why: guards the owner's locked v2.7.1 contract: dashboard parity and live piping
+test('T7-2: renders BOTH stream and rates panes with wireframe-lock hooks and .rates-table', () => {
+  const ratesDefault = renderMemoryTab(makeBaseSnapshot(), { view: 'rates' });
+  assert.match(ratesDefault, /data-mem-pane="stream"[^>]*data-mem-view-panel="stream"/);
+  assert.match(ratesDefault, /data-mem-pane="rates"[^>]*data-mem-view-panel="rates"/);
+  assert.match(ratesDefault, /class="rates-table"/);
+  // Active rates pane is not hidden; inactive stream pane has hidden class (not HTML hidden attr)
+  assert.match(ratesDefault, /class="mem-pane"[^>]*data-mem-pane="rates"/);
+  assert.match(ratesDefault, /class="mem-pane hidden"[^>]*data-mem-pane="stream"/);
+  assert.doesNotMatch(ratesDefault, /data-mem-view-panel="rates"[^>]*\bhidden\b/);
+
+  const streamActive = renderMemoryTab(makeBaseSnapshot(), { view: 'stream' });
+  assert.match(streamActive, /class="mem-pane"[^>]*data-mem-pane="stream"/);
+  assert.match(streamActive, /class="mem-pane hidden"[^>]*data-mem-pane="rates"/);
+});
+
+// why: guards the owner's locked v2.7.1 contract: dashboard parity and live piping
+test('T7-3: interactive top 3 cards use health/cleanup/usefulness with dual detail/panel-body attrs and relative age', () => {
+  const snap = makeBaseSnapshot({
+    lastDreamAt: '2026-12-31T17:10:00.000Z',
+    events: [
+      {
+        id: 'm-iso',
+        kind: 'mem:use',
+        role: 'ci-diagnoser',
+        layer: 'L1',
+        title: 'ISO timestamp event',
+        score: 6.4,
+        bytes: 310,
+        at: '2026-12-31T17:13:55.000Z',
+        provider: 'Claude',
+      },
+    ],
+  });
+  snap.at = '2026-12-31T17:14:00.000Z';
+
+  const html = renderMemoryTab(snap, { view: 'stream' });
+  assert.match(html, /data-mem-panel="health"/);
+  assert.match(html, /data-mem-panel="cleanup"/);
+  assert.match(html, /data-mem-panel="usefulness"/);
+  assert.match(html, /class="inline-panel hidden"[^>]*data-mem-detail="health"[^>]*data-mem-panel-body="health"/);
+  assert.match(html, /class="inline-panel hidden"[^>]*data-mem-detail="cleanup"[^>]*data-mem-panel-body="cleanup"/);
+  assert.match(html, /class="inline-panel hidden"[^>]*data-mem-detail="usefulness"[^>]*data-mem-panel-body="usefulness"/);
+  assert.doesNotMatch(html, /data-mem-panel-body="health"[^>]*\bhidden(?!=)/);
+  assert.match(html, /Idle \(4m ago\)/);
+  assert.match(html, /5s ago/);
+
+  const openCleanup = renderMemoryTab(snap, { openPanel: 'cleanup' });
+  assert.match(openCleanup, /class="inline-panel"[^>]*data-mem-detail="cleanup"[^>]*data-mem-panel-body="cleanup"/);
+  const openUsefulness = renderMemoryTab(snap, { openPanel: 'usefulness' });
+  assert.match(openUsefulness, /class="inline-panel"[^>]*data-mem-detail="usefulness"[^>]*data-mem-panel-body="usefulness"/);
+});
+
+// why: guards the owner's locked v2.7.1 contract: dashboard parity and live piping
+test('T7-4: renders Base (L0) shelf card alongside L1, L2, and L3', () => {
+  const snap = makeBaseSnapshot();
+  snap.memory.shelf.l0Bytes = Math.round(19.9 * 1024);
+  snap.memory.shelf.l0CapBytes = 24 * 1024;
+  const html = renderMemoryTab(snap);
+  assert.match(html, /Base \(L0\)/);
+  assert.match(html, /19\.9 KB/);
+  assert.match(html, /Core L1/);
+  assert.match(html, /Project L2/);
+  assert.match(html, /Local L3/);
+});
+
+// why: guards the owner's locked v2.7.1 contract: dashboard parity and live piping
+test('T7-5: strips (#230 C1) ticket ID and enforces no 999px border-radius', () => {
+  const html = renderMemoryTab(makeBaseSnapshot(), { view: 'rates' });
+  assert.doesNotMatch(html, /#230/);
+  assert.doesNotMatch(html, /\bC1\b/);
+  const src = fs.readFileSync(MODULE_PATH, 'utf8');
+  assert.doesNotMatch(src, /999px/);
+  // Clean unkeyed cold start must NOT render red fault banner, while non-cold-start NULL_KEY still alerts
+  const coldUnkeyed = renderMemoryTab(makeBaseSnapshot({ streamFault: 'NULL_KEY', coldStartUnkeyed: true, totalVerified: 0 }));
+  assert.doesNotMatch(coldUnkeyed, /mem-alert-crit/, 'unkeyed cold start must not trigger red memory fault banner');
+  const realNullKey = renderMemoryTab(makeBaseSnapshot({ streamFault: 'NULL_KEY', coldStartUnkeyed: false }));
+  assert.match(realNullKey, /mem-alert-crit/, 'non-cold-start NULL_KEY must still trigger red alert');
 });

@@ -233,3 +233,67 @@ test('board-ui-drawers.mjs is pure ASCII with zero external URLs and zero banned
   assert.doesNotMatch(src, new RegExp('new\\s+Func' + 'tion\\b'));
   assert.doesNotMatch(src, /board-ui-shell\.mjs/);
 });
+
+// why: guards the owner's locked v2.7.1 contract: U0a fixes drawer button order, pure-ASCII chevrons/dot, workspace anchoring, relative timestamps, and Event Log msg field
+test('U0a drawer order, pure-ASCII labels, workspace anchor, relative timestamps, and event msg', () => {
+  const btns = renderDrawerButtons(
+    {
+      stage: 'ci',
+      pr: { number: 12 },
+      events: [{ ts: '2026-12-31T16:50:00Z', kind: 'unit', msg: 'done' }],
+      streams: { agentFeed: { items: [{ from: 'Lead', to: 'Hub', ts: '2026-12-31T16:55:00Z', msg: 'ok' }] } },
+    },
+    'ci'
+  );
+  assert.equal(/[^\x00-\x7F]/.test(btns), false, 'drawer buttons must be pure ASCII');
+  assert.match(btns, /PR &amp; visuals &#8250;/);
+  assert.match(btns, /&#8226; Agent feed \(1\) &#8250;/);
+  assert.match(btns, /Event log \(1\) &#8250;/);
+  const prIdx = btns.indexOf('data-drawer-open="pr-visuals"');
+  const feedIdx = btns.indexOf('data-drawer-open="agent-feed"');
+  const logIdx = btns.indexOf('data-drawer-open="event-log"');
+  assert.ok(prIdx >= 0 && feedIdx > prIdx && logIdx > feedIdx, 'drawer button order must be PR & visuals -> Agent feed -> Event log');
+
+  const nowMs = Date.parse('2026-12-31T17:00:00Z');
+  const evHtml = renderEventLogDrawer(
+    {
+      events: [
+        { ts: '2026-12-31T16:50:00Z', kind: 'unit-close', unit: 'U3' },
+        { ts: '2026-12-31T16:55:00Z', kind: 'audit' },
+        { ts: '2026-12-31T16:58:00Z', kind: 'merge', msg: 'newest event' },
+      ],
+    },
+    { now: nowMs }
+  );
+  assert.match(evHtml, /data-drawer-anchor="workspace"/);
+  assert.match(evHtml, /class="flt-row"/);
+  assert.match(evHtml, /data-ev-flt="all"/);
+  assert.match(evHtml, /data-ev-flt="handoffs"/);
+  assert.match(evHtml, /data-ev-flt="units"/);
+  assert.match(evHtml, /data-ev-flt="you"/);
+  assert.match(evHtml, /newest event/);
+  assert.match(evHtml, /Unit U3/);
+  assert.match(evHtml, /Audit check recorded/);
+  assert.doesNotMatch(evHtml, /<span class="ev-detail"><\/span>/, 'Event log detail must never be blank');
+  assert.ok(evHtml.indexOf('newest event') < evHtml.indexOf('Unit U3'), 'Event log must render newest-first');
+  assert.match(evHtml, /2m ago/);
+  assert.match(evHtml, /10m ago/);
+
+  const feedHtml = renderAgentFeedDrawer(
+    {
+      streams: {
+        agentFeed: {
+          items: [
+            { from: 'Build Lead', to: 'Main Hub', timestamp: '2026-12-31T16:57:00Z', kind: 'decision', msg: 'locked plan' },
+          ],
+        },
+      },
+    },
+    { now: nowMs }
+  );
+  assert.match(feedHtml, /data-drawer-anchor="workspace"/);
+  assert.match(feedHtml, /3m ago/);
+
+  const prHtml = renderPrVisualsDrawer({ pr: { number: 12 }, visuals: ['docs/a.svg'] });
+  assert.match(prHtml, /data-drawer-anchor="workspace"/);
+});

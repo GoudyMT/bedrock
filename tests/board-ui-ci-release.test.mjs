@@ -174,6 +174,145 @@ test('renderCiTab uses streams.ci fallback and escapes XSS payloads', () => {
 	assert.equal(html.includes('<b>tag</b>'), false);
 });
 
+// why: guards the owner's locked v2.7.1 contract: V271 U3 T3-1/T3-2: floating 0px-shift .mg-panel inside .mg-details and left-aligned pure-ASCII check rows
+test('renderCiTab renders floating 0px-shift mg-panel dropdown and left-aligned pure-ASCII check rows (T3-1, T3-2)', () => {
+	const snap = {
+		pr: { number: 73, title: 'Open Rails (v2.6.0)' },
+		ci: {
+			mergeGate: {
+				passed: 8,
+				checks: EXPECTED_GATE_CHECKS.map((label, idx) => ({
+					label,
+					ok: idx !== 3,
+				})),
+			},
+			elapsedLabel: '14m',
+			roundsCount: 2,
+			fixCostUsd: 0.31,
+			activeRound: {
+				number: 2,
+				elapsedLabel: '5m',
+				costUsd: 0.05,
+				checks: [
+					{
+						status: 'failed',
+						title: 'Windows tests (shard 4 of 10)',
+						time: '1m 58s',
+						stateLabel: 'Diagnosing',
+						detail: 'Expected POSIX separator',
+					},
+					{
+						status: 'passed',
+						title: 'Unit tests (9 of 10 shards)',
+						time: '1m 12s',
+						stateLabel: 'Passed',
+					},
+				],
+			},
+		},
+	};
+	const html = renderCiTab(snap);
+	assertSafePureAscii(html, 'ci-t3-1-2');
+	assert.equal(html.includes('999px'), false, 'must not use border-radius: 999px');
+	// T3-1: .mg-panel renders inline in flow below .top-strip (never position:absolute covering active rounds) while .mg-details stays 0px shift
+	assert.match(html, /<details class="stat-btn mg-details"[^>]*><summary class="stat-summary">/);
+	assert.match(html, /<div class="mg-panel" data-panel="merge-gate" hidden>/);
+	assert.equal(html.includes('position:absolute'), false, 'CI .mg-panel must expand inline, never covering active rounds');
+	// T3-2: Left-aligned pure-ASCII check rows (&#10003; / x) in mg-panel and grid c-main in active round
+	assert.match(
+		html,
+		/<div class="mg-item"[^>]*style="[^"]*justify-content:\s*flex-start;[^"]*"><span[^>]*color:var\(--green\)[^>]*>&#10003;<\/span><span>1\. Auto-merge not paused<\/span><\/div>/,
+	);
+	assert.match(
+		html,
+		/<div class="mg-item is-miss"[^>]*style="[^"]*justify-content:\s*flex-start;[^"]*"><span[^>]*color:var\(--red\)[^>]*>x<\/span><span>4\. CI &amp; branch protection green<\/span><\/div>/,
+	);
+	assert.match(html, /<div class="mg-item"[^>]*style="[^"]*grid-column:\s*1\/-1;[^"]*">.*9\. Safe change class/);
+	assert.match(
+		html,
+		/<div class="c-main"[^>]*style="[^"]*display:\s*grid;[^"]*grid-template-columns:/,
+	);
+});
+
+// why: guards the owner's locked v2.7.1 contract: V271 U3 T3-3: renderCiTab accepts ci.rounds[], ci.completedRounds[], and ci.activeRound/ci.priorRounds seamlessly
+test('renderCiTab accepts ci.rounds[] and ci.completedRounds[] shapes seamlessly (T3-3)', () => {
+	// Shape 1: ci.rounds[] with active + completed rounds (oldest-first) and alias fields
+	const fromRounds = renderCiTab({
+		pr: { number: 73, title: 'Open Rails (v2.6.0)' },
+		ci: {
+			elapsedLabel: '14m',
+			fixCostUsd: 0.31,
+			rounds: [
+				{
+					round: 1,
+					status: 'completed',
+					failedCount: 3,
+					elapsed: '9m',
+					costUsd: 0.26,
+					summary: 'Fixed 3 path failures in 1 push.',
+				},
+				{
+					round: 2,
+					status: 'active',
+					elapsed: '5m',
+					costUsd: 0.05,
+					checks: [
+						{ name: 'Windows tests (shard 4 of 10)', status: 'failed', duration: '1m 58s', stateLabel: 'Diagnosing' },
+						{ name: 'Vendor parity (5 providers)', status: 'passed', duration: '18s' },
+					],
+				},
+			],
+		},
+	});
+	assertSafePureAscii(fromRounds, 'ci-rounds-array');
+	assert.equal(fromRounds.includes('2 rounds so far'), true);
+	assert.equal(fromRounds.includes('data-round="2"'), true);
+	assert.equal(fromRounds.includes('Windows tests (shard 4 of 10)'), true);
+	assert.equal(fromRounds.includes('Vendor parity (5 providers)'), true);
+	assert.equal(fromRounds.includes('data-prior-round="1"'), true);
+	assert.equal(fromRounds.includes('Fixed 3 path failures in 1 push.'), true);
+	assert.equal(fromRounds.includes('$0.26'), true);
+
+	// Shape 2: ci.activeRound + ci.completedRounds[]
+	const fromCompleted = renderCiTab({
+		pr: { number: 74, title: 'Completed rounds shape' },
+		ci: {
+			activeRound: {
+				number: 3,
+				elapsedLabel: '3m',
+				costUsd: 0.1,
+				checks: [{ title: 'Lint', status: 'passed', time: '12s' }],
+			},
+			completedRounds: [
+				{ number: 2, failedCount: 1, elapsedLabel: '4m', costUsd: 0.08, summary: 'Round 2 flake fixed.' },
+				{ number: 1, failedCount: 2, elapsedLabel: '6m', costUsd: 0.15, summary: 'Round 1 unit fixes.' },
+			],
+		},
+	});
+	assertSafePureAscii(fromCompleted, 'ci-completed-rounds');
+	assert.equal(fromCompleted.includes('3 rounds so far'), true);
+	assert.equal(fromCompleted.includes('data-round="3"'), true);
+	assert.equal(fromCompleted.includes('round-watch'), true);
+	assert.equal(fromCompleted.includes('data-prior-round="2"'), true);
+	assert.equal(fromCompleted.includes('Round 2 flake fixed.'), true);
+	assert.equal(fromCompleted.includes('data-prior-round="1"'), true);
+	assert.equal(fromCompleted.includes('Round 1 unit fixes.'), true);
+
+	// Shape 3: ci.rounds[] where all rounds are completed (no active round)
+	const allDone = renderCiTab({
+		pr: { number: 75, title: 'All green' },
+		ci: {
+			rounds: [
+				{ number: 1, status: 'passed', elapsedLabel: '4m', costUsd: 0.0, summary: 'Clean pass.' },
+			],
+		},
+	});
+	assertSafePureAscii(allDone, 'ci-all-done');
+	assert.equal(allDone.includes('1 round so far'), true);
+	assert.equal(allDone.includes('data-prior-round="1"'), true);
+	assert.equal(allDone.includes('Clean pass.'), true);
+});
+
 // why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderReleaseTab keeps PR header parity, shows honest gaps when postmerge absent, and marks non-graded Recall', () => {
 	const snap = {
@@ -193,7 +332,7 @@ test('renderReleaseTab keeps PR header parity, shows honest gaps when postmerge 
 	assert.equal(relHtml.includes('Recall (K198)'), true);
 	assert.equal(relHtml.includes('Not applicable'), true);
 	assert.equal(relHtml.includes('Post-merge verification'), true);
-	assert.equal(relHtml.includes('[GAP]'), true);
+	assert.equal(relHtml.includes('[GAP]'), false);
 	assert.equal(relHtml.includes('Pre-merge Step 6 &amp; closeout'), false);
 });
 
@@ -290,4 +429,88 @@ test('renderReleaseTab renders Consumer 5-check cap and escapes XSS payloads', (
 	assert.equal(html.includes('<svg '), false);
 	assert.equal(html.includes('&lt;svg '), true);
 	assert.equal(html.includes('handoff-unconfirmed'), true);
+});
+
+// why: guards the owner's locked v2.7.1 contract: V271 U4 T4-1..T4-4: Release tab visual & interactive parity (8px roll-bar, zero [GAP], 0px-shift floating dropdowns, green tint + pure-ASCII checkmark on done bars)
+test('renderReleaseTab enforces T4-1..T4-4 visual and interactive parity', () => {
+	const snap = {
+		pr: { number: 73, title: 'Open Rails (v2.6.0)' },
+		release: {
+			isKitRepo: true,
+			checksPassed: 11,
+			checksTotal: 14,
+			checksSub: 'Waiting: local PC & workbench',
+			checkSteps: [
+				{ label: 'Base checks (5 of 5)', status: 'passed' },
+				{ label: 'Local PC release verify (4 of 7)', status: 'active' },
+				{ label: 'Workbench audit & final re-run', status: 'pending' },
+			],
+			elapsedLabel: '24m',
+			recall: {
+				applicable: true,
+				passed: 17,
+				total: 17,
+				preflight: 'Auth & Quota OK',
+				facts: [
+					'Preflight: Auth & Quota OK',
+					'17 of 17 behavior parity checks',
+				],
+			},
+			ownerTag: {
+				tag: 'v2.6.0',
+				elapsedLabel: '8m',
+				summary: 'Owner approved tag v2.6.0.',
+			},
+			preMergeStep6: {
+				passed: 9,
+				total: 9,
+				elapsedLabel: '5m',
+				summary: 'All 9 pre-merge checks passed.',
+			},
+			rolloverItems: [
+				{ id: 'K418', title: 'Build record limits refresh', confirmed: true, destination: 'hub-state' },
+			],
+		},
+	};
+	const html = renderReleaseTab(snap);
+	assertSafePureAscii(html, 'rel-u4-parity');
+	assert.equal(html.includes('999px'), false, 'must not use border-radius: 999px');
+
+	// T4-1: .roll-bar font-size: 8px
+	assert.match(html, /<details class="roll-bar"[^>]*style="[^"]*font-size:\s*8px;?/);
+
+	// T4-2: No leaked [GAP] literal when postmerge is absent; clean Not measured instead
+	assert.equal(html.includes('[GAP]'), false, 'must not leak [GAP] literal');
+	assert.equal(html.includes('Not measured'), true);
+
+	// T4-3: Inline 0px-top-strip-shift expandable panels (never position:absolute covering Post-merge verification)
+	assert.match(html, /<details class="stat-btn rel-checks-details"[^>]*><summary class="stat-summary">/);
+	assert.match(
+		html,
+		/<div class="inline-panel" data-panel="release-checks" style="display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\);gap:4px 12px;padding:7px 9px;" hidden>/,
+	);
+	assert.match(html, /<details class="stat-btn recall-details"[^>]*><summary class="stat-summary">/);
+	assert.match(
+		html,
+		/<div class="inline-panel" data-panel="recall-k198" style="display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\);gap:4px 12px;padding:7px 9px;" hidden>/,
+	);
+	assert.equal(html.includes('position:absolute'), false, 'Release inline panels must expand in flow without covering Post-merge');
+
+	// T4-4: Green tint + pure-ASCII &#10003; on Owner tag & Step 6 done bars
+	assert.match(
+		html,
+		/<details class="stage-done" data-stage="owner-tag" style="[^"]*background:\s*rgba\(76,\s*195,\s*138,\s*0\.06\);[^"]*border:\s*1px solid rgba\(76,\s*195,\s*138,\s*0\.22\);/,
+	);
+	assert.match(
+		html,
+		/<span[^>]*color:\s*var\(--green\)[^>]*>&#10003; Owner tag &amp; release<\/span>/,
+	);
+	assert.match(
+		html,
+		/<details class="stage-done" data-stage="pre-merge-step6" style="[^"]*background:\s*rgba\(76,\s*195,\s*138,\s*0\.06\);[^"]*border:\s*1px solid rgba\(76,\s*195,\s*138,\s*0\.22\);/,
+	);
+	assert.match(
+		html,
+		/<span[^>]*color:\s*var\(--green\)[^>]*>&#10003; Pre-merge Step 6 &amp; closeout<\/span>/,
+	);
 });
