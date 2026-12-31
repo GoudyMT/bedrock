@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import {
 	MAX_LANES,
@@ -15,6 +15,7 @@ function assertSafeAsciiHtml(html, label) {
 	assert.equal(/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(html), false, `${label}: must have zero banned DOM sinks`);
 }
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('exports MAX_LANES = 4, rollbackLatchPath = null, and renderer functions', () => {
 	assert.equal(MAX_LANES, 4);
 	assert.equal(rollbackLatchPath, null);
@@ -22,6 +23,7 @@ test('exports MAX_LANES = 4, rollbackLatchPath = null, and renderer functions', 
 	assert.equal(typeof renderSweepTab, 'function');
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderBuildTab renders honest waiting Stage 0 state when lanes and units are empty', () => {
 	const html = renderBuildTab({});
 	assertSafeAsciiHtml(html, 'build empty');
@@ -32,6 +34,7 @@ test('renderBuildTab renders honest waiting Stage 0 state when lanes and units a
 	assert.equal(html.includes('Units: 0 of 0 done'), true);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderBuildTab renders 4 lanes, wave tags, rollover arrows, and Units X of Y done', () => {
 	const snapshot = {
 		lanes: [
@@ -73,6 +76,7 @@ test('renderBuildTab renders 4 lanes, wave tags, rollover arrows, and Units X of
 	assert.equal(html.includes('Waiting for first Stage 0 event'), false);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderBuildTab HTML-escapes XSS payloads across all build-stage detail paths', () => {
 	const payload = '<script>alert("xss")</script>';
 	const escaped = '&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;';
@@ -97,6 +101,7 @@ test('renderBuildTab HTML-escapes XSS payloads across all build-stage detail pat
 	}
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderSweepTab renders honest waiting / Not measured state when sweep telemetry is absent', () => {
 	const html = renderSweepTab({});
 	assertSafeAsciiHtml(html, 'sweep empty');
@@ -124,6 +129,7 @@ test('renderSweepTab renders honest waiting / Not measured state when sweep tele
 	}
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderSweepTab renders Sweep v5 3-layer disclosure, reviewers, sort funnel, 3 fix lanes, motion class, and 5 pre-CI checks', () => {
 	const snapshot = {
 		streams: {
@@ -218,6 +224,7 @@ test('renderSweepTab renders Sweep v5 3-layer disclosure, reviewers, sort funnel
 	}
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderSweepTab escapes XSS payloads in reviewer, fix, and check fields', () => {
 	const xss = '<script>alert("sw")</script>';
 	const escaped = '&lt;script&gt;alert(&quot;sw&quot;)&lt;/script&gt;';

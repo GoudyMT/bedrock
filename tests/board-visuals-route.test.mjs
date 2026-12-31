@@ -135,11 +135,12 @@ function httpRequest({ port, method = 'GET', reqPath = '/', headers = {} }) {
 	});
 }
 
-// why: catches wrong CSP directive order, missing img-src self, premature connect-src, or HTML meta CSP drift
+// why: guards the owner's locked v2.7.0 contract: catches wrong CSP directive order, missing img-src/connect-src self, missing dual script-src hashes, or HTML meta CSP drift
 test('BOARD_CSP_HEADER appends img-src self at the end, omits connect-src, and matches renderHtml and GET /', async () => {
 	assert.ok(BOARD_CSP_HEADER.startsWith("default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-"));
-	assert.ok(BOARD_CSP_HEADER.endsWith("; img-src 'self'"), `expected img-src self at end of CSP: ${BOARD_CSP_HEADER}`);
-	assert.equal(BOARD_CSP_HEADER.includes('connect-src'), false, 'connect-src must stay omitted until v2.7.0');
+	assert.match(BOARD_CSP_HEADER, /script-src 'sha256-[A-Za-z0-9+/=]+' 'sha256-[A-Za-z0-9+/=]+'/);
+	assert.ok(BOARD_CSP_HEADER.endsWith("; img-src 'self'; connect-src 'self'"), `expected img-src self and connect-src self at end of CSP: ${BOARD_CSP_HEADER}`);
+	assert.equal(BOARD_CSP_HEADER.includes("connect-src 'self'"), true, 'v2.7.0 CSP must include connect-src self');
 
 	const ws = makeWorkspace('board-vis-csp-');
 	const ctrl = createBoardServer(ws.root, { ...sandboxOpts(ws), pollMs: 0, pingMs: 0, currentPrDir: 'pr-229' });
@@ -151,8 +152,9 @@ test('BOARD_CSP_HEADER appends img-src self at the end, omits connect-src, and m
 		const res = await httpRequest({ port, reqPath: '/', headers: { Host: `127.0.0.1:${port}` } });
 		assert.equal(res.status, 200);
 		assert.equal(res.headers['content-security-policy'], BOARD_CSP_HEADER);
-		assert.ok(res.body.includes(`<meta http-equiv="Content-Security-Policy" content="${BOARD_CSP_HEADER}">`));
-		assert.equal(res.body.includes('connect-src'), false);
+		const metaMatch = res.body.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/);
+		assert.equal(metaMatch !== null, true, 'GET / must include meta Content-Security-Policy');
+		assert.equal(metaMatch[1].replace(/&#39;/g, "'"), BOARD_CSP_HEADER);
 	} finally {
 		await closeCtrl(ctrl);
 		rmSafe(ws.dir);

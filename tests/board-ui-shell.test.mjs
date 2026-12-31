@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import {
 	SLATE_TONAL_CSS,
@@ -11,6 +11,7 @@ import {
 	renderAgentsRail,
 } from '../user/kit-tools/board-ui-shell.mjs';
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('escHtml neutralizes HTML special characters safely', () => {
 	assert.equal(
 		escHtml('<script>alert("xss" & \'1\')</script>'),
@@ -21,6 +22,7 @@ test('escHtml neutralizes HTML special characters safely', () => {
 	assert.equal(escHtml(42), '42');
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('SIMPLE_BANNED_TOKENS and V270_TABS are frozen and complete', () => {
 	assert.equal(Object.isFrozen(SIMPLE_BANNED_TOKENS), true);
 	for (const tok of ['JSONL', 'HMAC', 'SSE', 'CSP', 'SHA-256', 'O_NOFOLLOW', 'T1', 'T2', 'T3', 'T4', 'worktree']) {
@@ -46,6 +48,7 @@ test('SIMPLE_BANNED_TOKENS and V270_TABS are frozen and complete', () => {
 	);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('SLATE_TONAL_CSS is pure ASCII, has locked tokens, reduced motion, and zero external URLs', () => {
 	assert.equal(typeof SLATE_TONAL_CSS, 'string');
 	assert.equal(/[^\x00-\x7F]/.test(SLATE_TONAL_CSS), false, 'CSS must be pure ASCII');
@@ -74,6 +77,7 @@ test('SLATE_TONAL_CSS is pure ASCII, has locked tokens, reduced motion, and zero
 	assert.equal(/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval)\b/.test(SLATE_TONAL_CSS), false);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderTopHalf renders 4 KPIs with inline SVG sparklines and single-point square marks', () => {
 	const snap = {
 		branch: 'feat/v270-ui',
@@ -112,6 +116,7 @@ test('renderTopHalf renders 4 KPIs with inline SVG sparklines and single-point s
 	assert.equal(html.includes('Not measured'), true, 'null stageGrades must render honest Not measured');
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderTopHalf displays live Build eval grade and dropdown sections when seeded', () => {
 	const snap = {
 		branch: 'main',
@@ -153,6 +158,7 @@ test('renderTopHalf displays live Build eval grade and dropdown sections when se
 	}
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderNeedsYouBar has zero forms/POST, escapes XSS, and handles empty state', () => {
 	const emptyHtml = renderNeedsYouBar({ asks: [] });
 	assert.equal(emptyHtml.includes('All clear'), true);
@@ -181,6 +187,7 @@ test('renderNeedsYouBar has zero forms/POST, escapes XSS, and handles empty stat
 	assert.equal(/javascript:/i.test(unsafeHrefHtml), false, 'must block javascript: hrefs');
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderTabBar disables unreached future stage tabs while keeping cross-cutting tabs clickable', () => {
 	const html = renderTabBar(
 		{ activeStage: 'build', reachedStages: ['build'] },
@@ -199,6 +206,7 @@ test('renderTabBar disables unreached future stage tabs while keeping cross-cutt
 	assert.equal(html.includes('Event log (5)'), true);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderAgentsRail enforces cacheHitPct thresholds, passive countdown, and Simple mode', () => {
 	const snap = {
 		agents: [

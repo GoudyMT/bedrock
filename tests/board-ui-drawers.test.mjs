@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
@@ -12,6 +12,7 @@ import {
 
 const DRAWER_SRC_URL = new URL('../user/kit-tools/board-ui-drawers.mjs', import.meta.url);
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('isSafeVisualPath allows valid repo-relative svg paths and rejects unsafe paths', () => {
   assert.equal(isSafeVisualPath('docs/visuals/v270-overview.svg'), true);
   assert.equal(isSafeVisualPath('visuals/arch-1.0.svg'), true);
@@ -32,6 +33,7 @@ test('isSafeVisualPath allows valid repo-relative svg paths and rejects unsafe p
   assert.equal(isSafeVisualPath(null), false);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('isPrVisualsUnlocked locks during build/sweep and unlocks from ci onward', () => {
   assert.equal(isPrVisualsUnlocked({ stage: 'build' }, 'build'), false);
   assert.equal(isPrVisualsUnlocked({ stage: 'sweep' }, 'sweep'), false);
@@ -47,6 +49,7 @@ test('isPrVisualsUnlocked locks during build/sweep and unlocks from ci onward', 
   assert.equal(isPrVisualsUnlocked({ stage: 'drift' }, 'drift'), false);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderDrawerButtons disables PR & visuals in build/sweep and shows exception-only badge', () => {
   const buildHtml = renderDrawerButtons(
     {
@@ -84,6 +87,7 @@ test('renderDrawerButtons disables PR & visuals in build/sweep and shows excepti
   assert.match(ciHtml, /class="drawer-badge num">2</);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderPrVisualsDrawer only renders safe /api/visuals/ images and shows skeleton when generating', () => {
   const html = renderPrVisualsDrawer({
     pr: { number: 42, title: 'Add <script>alert(1)</script> drawer', state: 'open' },
@@ -112,6 +116,7 @@ test('renderPrVisualsDrawer only renders safe /api/visuals/ images and shows ske
   assert.match(skelHtml, /aria-busy="true"/);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderEventLogDrawer renders bounded escaped events and clean empty state', () => {
   const emptyHtml = renderEventLogDrawer({ events: [] });
   assert.match(emptyHtml, /data-drawer="event-log"/);
@@ -131,6 +136,7 @@ test('renderEventLogDrawer renders bounded escaped events and clean empty state'
   assert.equal(rowCount, 200);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderAgentFeedDrawer renders locked filters, routing, exception badges, XSS escaping, and tamper notices', () => {
   const html = renderAgentFeedDrawer({
     streams: {
@@ -212,6 +218,7 @@ test('renderAgentFeedDrawer renders locked filters, routing, exception badges, X
   assert.doesNotMatch(html, />Reject</i);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('board-ui-drawers.mjs is pure ASCII with zero external URLs and zero banned APIs', () => {
   const src = readFileSync(DRAWER_SRC_URL, 'utf8');
   for (let i = 0; i < src.length; i += 1) {

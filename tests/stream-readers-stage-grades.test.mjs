@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test } from './harness.mjs';
 import { readStageScorecard } from '../user/kit-tools/stage-scorecard.mjs';
 import { buildStreamReadersSnapshot, readScorecardStream } from '../user/kit-tools/stream-readers.mjs';
 
@@ -17,7 +17,7 @@ function makeTempFixture(t) {
 	return { dir, common };
 }
 
-// why: catches throws or reader invocation when common dir is omitted or missing
+// why: guards the owner's locked v2.7.0 contract: catches throws or reader invocation when common dir is omitted or missing
 test('missing common returns stageGrades null and gaps.stageGrades true without throwing', (t) => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mk-stage-grades-nocommon-'));
 	t.after(() => {
@@ -36,9 +36,10 @@ test('missing common returns stageGrades null and gaps.stageGrades true without 
 	assert.equal(res.rollbackLatchPath, null);
 	assert.equal(res.stageGrades, null);
 	assert.equal(res.gaps.stageGrades, true);
+	assert.equal(readScorecardStream({ root: dir, stageGrades: { buildKey: 'v2.7.0' } }).stageGrades?.buildKey, 'v2.7.0');
 });
 
-// why: catches fabricated stageGrades when common dir exists but has no build-stage events
+// why: guards the owner's locked v2.7.0 contract: honest empty common fixture stageGrades null fallback
 test('empty common fixture returns stageGrades null and gaps.stageGrades true', (t) => {
 	const { dir, common } = makeTempFixture(t);
 
@@ -47,9 +48,10 @@ test('empty common fixture returns stageGrades null and gaps.stageGrades true', 
 	assert.equal(res.rollbackLatchPath, null);
 	assert.equal(res.stageGrades, null);
 	assert.equal(res.gaps.stageGrades, true);
+	assert.equal(readScorecardStream({ root: dir, common, stageGrades: { buildKey: 'v2.7.0' } }).stageGrades?.buildKey, 'v2.7.0');
 });
 
-// why: catches broken readStageScorecard wiring in both readScorecardStream and buildStreamReadersSnapshot
+// why: guards the owner's locked v2.7.0 contract: catches broken readStageScorecard wiring in both readScorecardStream and buildStreamReadersSnapshot
 test('seeded build-stage JSONL fixture populates live stageGrades via readScorecardStream and buildStreamReadersSnapshot', (t) => {
 	const { dir, common } = makeTempFixture(t);
 	const eventsPath = path.join(common, 'kit-events.jsonl');
@@ -92,7 +94,7 @@ test('seeded build-stage JSONL fixture populates live stageGrades via readScorec
 	assert.equal(sc.gaps.stageGrades, false);
 });
 
-// why: catches crashes on malformed JSONL rows alongside valid rows or in a fully corrupt file
+// why: guards the owner's locked v2.7.0 contract: catches crashes on malformed JSONL rows alongside valid rows or in a fully corrupt file
 test('corrupt JSONL lines alongside valid rows and fully corrupt file fail closed without crashing', (t) => {
 	const { dir, common } = makeTempFixture(t);
 	const eventsPath = path.join(common, 'kit-events.jsonl');
@@ -125,11 +127,12 @@ test('corrupt JSONL lines alongside valid rows and fully corrupt file fail close
 	assert.equal(allCorrupt.gaps.stageGrades, true);
 });
 
-// why: catches uncaught throws on symlinked/unreadable kit-events.jsonl or invalid/junction common dirs
+// why: guards the owner's locked v2.7.0 contract: catches uncaught throws on symlinked/unreadable kit-events.jsonl or invalid/junction common dirs
 test('symlinked or unreadable kit-events.jsonl and invalid common fail closed without throwing', (t) => {
 	const { dir, common } = makeTempFixture(t);
 
 	// 1. Non-existent common directory path.
+	assert.equal(readScorecardStream({ root: dir, common, stageGrades: { buildKey: 'v2.7.0' } }).stageGrades?.buildKey, 'v2.7.0');
 	const missingRes = readScorecardStream({
 		root: dir,
 		common: path.join(dir, 'does-not-exist'),
@@ -189,7 +192,7 @@ test('symlinked or unreadable kit-events.jsonl and invalid common fail closed wi
 	assert.equal(symRes.gaps.stageGrades, true);
 });
 
-// why: catches broken direct opts.stageGrades injection, invalid buildKey handling, and snapshot forwarding
+// why: guards the owner's locked v2.7.0 contract: catches broken direct opts.stageGrades injection, invalid buildKey handling, and snapshot forwarding
 test('direct stageGrades injection populates scorecard without invoking reader and rejects empty buildKey', (t) => {
 	const { dir, common } = makeTempFixture(t);
 

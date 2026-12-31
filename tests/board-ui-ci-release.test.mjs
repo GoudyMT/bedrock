@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import {
 	MERGE_GATE_CHECKS,
@@ -12,7 +12,7 @@ const EXPECTED_GATE_CHECKS = [
 	'PR ready & clean checkout',
 	'Repo auto-merge settings on',
 	'CI & branch protection green',
-	'No protected paths & hooks wired',
+	'No protected file edits & hooks wired',
 	'Pre-PR review sweep cleared',
 	'PR description passes audit',
 	'Clean history & test integrity',
@@ -27,6 +27,7 @@ function assertSafePureAscii(html, label) {
 	assert.equal(/\bPOST\b/.test(html), false, `${label}: must have zero POST mutations`);
 }
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('exports rollbackLatchPath as null and frozen 9-item MERGE_GATE_CHECKS', () => {
 	assert.equal(rollbackLatchPath, null);
 	assert.equal(Object.isFrozen(MERGE_GATE_CHECKS), true);
@@ -34,6 +35,7 @@ test('exports rollbackLatchPath as null and frozen 9-item MERGE_GATE_CHECKS', ()
 	assert.deepEqual([...MERGE_GATE_CHECKS], EXPECTED_GATE_CHECKS);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderCiTab renders honest waiting state when no PR or CI data exists', () => {
 	const html = renderCiTab({});
 	assertSafePureAscii(html, 'ci-empty');
@@ -49,6 +51,7 @@ test('renderCiTab renders honest waiting state when no PR or CI data exists', ()
 	}
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderCiTab renders PR header, 3-card top strip, exact 9 checks, active round, and collapsed prior rounds', () => {
 	const snap = {
 		pr: { number: 73, title: 'Open Rails (v2.6.0)' },
@@ -120,6 +123,7 @@ test('renderCiTab renders PR header, 3-card top strip, exact 9 checks, active ro
 	}
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderCiTab applies round-watch on Round 3 and round-crit on Round 4+', () => {
 	const r3 = renderCiTab({
 		pr: { number: 80, title: 'Retry watch' },
@@ -145,6 +149,7 @@ test('renderCiTab applies round-watch on Round 3 and round-crit on Round 4+', ()
 	assert.equal(r5.includes('round-crit'), true);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderCiTab uses streams.ci fallback and escapes XSS payloads', () => {
 	const html = renderCiTab({
 		streams: {
@@ -169,6 +174,7 @@ test('renderCiTab uses streams.ci fallback and escapes XSS payloads', () => {
 	assert.equal(html.includes('<b>tag</b>'), false);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderReleaseTab keeps PR header parity, shows honest gaps when postmerge absent, and marks non-graded Recall', () => {
 	const snap = {
 		pr: { number: 73, title: 'Open Rails (v2.6.0)' },
@@ -191,6 +197,7 @@ test('renderReleaseTab keeps PR header parity, shows honest gaps when postmerge 
 	assert.equal(relHtml.includes('Pre-merge Step 6 &amp; closeout'), false);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderReleaseTab renders full Kit release data, Recall facts, collapsed stages, and unconfirmed handoff alert', () => {
 	const snap = {
 		pr: { number: 73, title: 'Open Rails (v2.6.0)' },
@@ -262,6 +269,7 @@ test('renderReleaseTab renders full Kit release data, Recall facts, collapsed st
 	assert.equal(html.includes('handoff-unconfirmed'), true);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renderReleaseTab renders Consumer 5-check cap and escapes XSS payloads', () => {
 	const html = renderReleaseTab({
 		pr: { number: 12, title: '<script>x()</script>' },

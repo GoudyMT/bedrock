@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import test from 'node:test';
+import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import {
 	rollbackLatchPath,
@@ -16,6 +16,7 @@ function extractSingleScriptBody(html) {
 	return matches[0][1];
 }
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('exports rollbackLatchPath null and V270_SCRIPT_HASH matches exact <script> body sha256', () => {
 	assert.equal(rollbackLatchPath, null);
 	assert.equal(typeof V270_CLIENT_SCRIPT, 'string');
@@ -40,6 +41,7 @@ test('exports rollbackLatchPath null and V270_SCRIPT_HASH matches exact <script>
 	);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('all 7 tab panels render cleanly and opts.tab / opts.activeTab activates target while hiding others', () => {
 	const defaultHtml = renderV270Html({});
 	for (const id of ALL_TABS) {
@@ -73,6 +75,7 @@ test('all 7 tab panels render cleanly and opts.tab / opts.activeTab activates ta
 	assert.equal(/\bhidden\b/.test(buildTag[0]), false, 'invalid tab must clamp to build');
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('V270_CLIENT_SCRIPT and full HTML obey zero-innerHTML, pure-ASCII, zero external URLs, zero mutation rules', () => {
 	const html = renderV270Html({
 		branch: 'feat/v270',
@@ -110,6 +113,7 @@ test('V270_CLIENT_SCRIPT and full HTML obey zero-innerHTML, pure-ASCII, zero ext
 	assert.equal(V270_CLIENT_SCRIPT.includes('textContent'), true, 'client script must update DOM via textContent');
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('XSS payloads in summary.latestStage.detail, agentFeed, and memory are strictly HTML-escaped', () => {
 	const xssPayload = '<script>alert("xss")</script><img src=x onerror=alert(1)>';
 	const html = renderV270Html({
@@ -149,6 +153,7 @@ test('XSS payloads in summary.latestStage.detail, agentFeed, and memory are stri
 	extractSingleScriptBody(html);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('integrated U3, U4, U9 features and custom opts.cspHeader are rendered properly', () => {
 	const customCsp = "default-src 'none'; script-src 'sha256-custom'; connect-src 'self'";
 	const html = renderV270Html({

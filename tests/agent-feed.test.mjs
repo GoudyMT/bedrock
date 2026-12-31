@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import { test } from './harness.mjs';
 import {
 	AGENT_FEED_MAX_ITEMS,
 	AGENT_FEED_SCHEMA_VERSION,
@@ -37,6 +37,7 @@ function writeBusEvents(commonDir, lines, { direct = false } = {}) {
 	return { busDir, eventsPath };
 }
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('absent bus dir, missing events.jsonl, and missing common return clean empty state', (t) => {
 	const dir = makeTempDir();
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -65,6 +66,7 @@ test('absent bus dir, missing events.jsonl, and missing common return clean empt
 	assert.deepEqual(readAgentFeed(dir), expectedEmpty);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('projects kind, summary, groupKey, and decisionState deterministically', (t) => {
 	const dir = makeTempDir();
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -191,6 +193,7 @@ test('projects kind, summary, groupKey, and decisionState deterministically', (t
 	assert.equal(res.openDecisionsCount, 3);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('filters by cls (string or array) and filter=decisions/all', (t) => {
 	const dir = makeTempDir();
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -218,6 +221,7 @@ test('filters by cls (string or array) and filter=decisions/all', (t) => {
 	assert.equal(allItems.items.length, 4);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('caps output items to newest <= 200 and supports clamped limit option', (t) => {
 	const dir = makeTempDir();
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -258,6 +262,7 @@ test('caps output items to newest <= 200 and supports clamped limit option', (t)
 	assert.equal(underMin.items[0].id, 'ev-230');
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('fails closed on > 512 KiB oversize events.jsonl', (t) => {
 	const dir = makeTempDir();
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -277,6 +282,7 @@ test('fails closed on > 512 KiB oversize events.jsonl', (t) => {
 	assert.equal(res.rollbackLatchPath, null);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('tolerates corrupt JSONL and schema-invalid rows while returning valid rows', (t) => {
 	const dir = makeTempDir();
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -297,6 +303,7 @@ test('tolerates corrupt JSONL and schema-invalid rows while returning valid rows
 	assert.deepEqual(res.items.map((x) => x.seq), [1, 2]);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('fails closed on hardlinked or symlinked events.jsonl', (t) => {
 	const dir = makeTempDir();
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -336,6 +343,7 @@ test('fails closed on hardlinked or symlinked events.jsonl', (t) => {
 	assert.ok(busDir.length > 0);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('scrubs secret values and host paths from summary and identifiers', (t) => {
 	const dir = makeTempDir();
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -365,6 +373,7 @@ test('scrubs secret values and host paths from summary and identifiers', (t) => 
 	assert.equal(summary.includes('<path>'), true);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('exports frozen AGENT_FEED_STREAM_DESCRIPTOR with GET readOnly contract', (t) => {
 	const dir = makeTempDir();
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { rollbackLatchPath, renderMemoryTab } from '../user/kit-tools/board-ui-memory.mjs';
@@ -120,11 +120,13 @@ function makeBaseSnapshot(overrides = {}) {
   };
 }
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('exports rollbackLatchPath null and renderMemoryTab function', () => {
   assert.equal(rollbackLatchPath, null);
   assert.equal(typeof renderMemoryTab, 'function');
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renders PR header parity and 3 clickable 2-line top cards', () => {
   const html = renderMemoryTab(makeBaseSnapshot(), { openPanel: 'health' });
   assert.match(html, /PR #125/);
@@ -139,6 +141,7 @@ test('renders PR header parity and 3 clickable 2-line top cards', () => {
   assert.doesNotMatch(html, /mem-alert-crit/);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renders Background cleanup dreaming state and expanded details', () => {
   const html = renderMemoryTab(makeBaseSnapshot({ dreamingActive: true }), { openPanel: 'dream' });
   assert.match(html, /Dreaming now\.\.\./);
@@ -150,6 +153,7 @@ test('renders Background cleanup dreaming state and expanded details', () => {
   assert.match(html, /is-dream/);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renders Recall usefulness expanded counts', () => {
   const html = renderMemoryTab(makeBaseSnapshot(), { openPanel: 'use' });
   assert.match(html, /42/);
@@ -158,6 +162,7 @@ test('renders Recall usefulness expanded counts', () => {
   assert.match(html, /73% helped/);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renders Tier-2 red alert banner mem-alert-crit on each critical fault', () => {
   const cases = [
     { name: 'killed', patch: { killState: 'killed' } },
@@ -171,6 +176,7 @@ test('renders Tier-2 red alert banner mem-alert-crit on each critical fault', ()
   }
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renders Read-only vs Writable divider, inline SVG conduit, and Curator saved count', () => {
   const html = renderMemoryTab(makeBaseSnapshot());
   assert.match(html, /Read-only, git-pinned/);
@@ -190,6 +196,7 @@ test('renders Read-only vs Writable divider, inline SVG conduit, and Curator sav
   assert.match(html, /prefers-reduced-motion/);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('Curator saved count falls back to totals.contributed then 0 saved', () => {
   const contributedOnly = renderMemoryTab(
     makeBaseSnapshot({ contributions: { totals: { contributed: 9 }, byRole: [] } }),
@@ -200,6 +207,7 @@ test('Curator saved count falls back to totals.contributed then 0 saved', () => 
   assert.match(absent, /0 saved/);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renders Live stream view with lexical score vs 4.0 and plain-English skip reasons', () => {
   const html = renderMemoryTab(makeBaseSnapshot(), { view: 'stream' });
   assert.match(html, /data-mem-view="stream"/);
@@ -214,6 +222,7 @@ test('renders Live stream view with lexical score vs 4.0 and plain-English skip 
   assert.match(html, /Memory paused/);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renders Agent hit rates view with split Contributed and Reused columns', () => {
   const html = renderMemoryTab(makeBaseSnapshot(), { view: 'rates' });
   assert.match(html, /Role/);
@@ -232,6 +241,7 @@ test('renders Agent hit rates view with split Contributed and Reused columns', (
   assert.doesNotMatch(html, /Contributed\s*\/\s*Reused/);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('Agent hit rates view falls back to -- when contributions is null or empty', () => {
   const html = renderMemoryTab(makeBaseSnapshot({ contributions: null }), { view: 'rates' });
   assert.match(html, /--/);
@@ -239,6 +249,7 @@ test('Agent hit rates view falls back to -- when contributions is null or empty'
   assert.match(html, /Curator/);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renders dotted-underline tooltips with 350ms first delay and 0ms sibling delay', () => {
   const html = renderMemoryTab(makeBaseSnapshot(), { view: 'rates' });
   assert.match(html, /class="[^"]*\btip-dotted\b[^"]*"/);
@@ -247,12 +258,14 @@ test('renders dotted-underline tooltips with 350ms first delay and 0ms sibling d
   assert.match(html, /0\s*ms|data-tip-sibling-delay="0"/);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('has zero footer clutter below the bottom table', () => {
   const html = renderMemoryTab(makeBaseSnapshot(), { view: 'rates' });
   assert.doesNotMatch(html, /<footer\b/i);
   assert.doesNotMatch(html, /mem-footer|feed-footer|table-footer/i);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('escapes XSS payloads in dynamic fields and tooltips', () => {
   const snap = makeBaseSnapshot({
     events: [
@@ -287,6 +300,7 @@ test('escapes XSS payloads in dynamic fields and tooltips', () => {
   assert.match(ratesHtml, /&lt;script&gt;evil\(\)&lt;\/script&gt;/);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('module source enforces pure ASCII, zero external URLs, zero unsafe sinks, zero forms', () => {
   const src = fs.readFileSync(MODULE_PATH, 'utf8');
   assert.equal(/[^\x09\x0A\x0D\x20-\x7E]/.test(src), false, 'module must be pure ASCII');

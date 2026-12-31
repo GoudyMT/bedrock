@@ -267,7 +267,7 @@ function parseSseFrames(raw) {
 	return frames;
 }
 
-// why: catches missing stream descriptors, schemaVersion drift, broken honest GAPs, or exploring strings in /api/snapshot
+// why: guards the owner's locked v2.7.0 contract: catches missing stream descriptors, schemaVersion drift, broken honest GAPs, or exploring strings in /api/snapshot
 test('/api/snapshot exposes all 7 stream readers, gapTelemetry, and driftDetail with schemaVersion 1, honest GAPs, and 0 exploring', async () => {
 	const ws = makeWorkspace('board-v265-snap-');
 	const nowMs = Date.parse('2026-12-30T12:10:00.000Z');
@@ -317,7 +317,7 @@ test('/api/snapshot exposes all 7 stream readers, gapTelemetry, and driftDetail 
 		assert.equal(snap.streams.drift.slippedThrough, 1);
 		assert.equal(snap.streams.drift.gaps.slippedThrough, false);
 		assert.equal(snap.streams.scorecard.shadowTrial, null);
-		assert.equal(snap.streams.scorecard.stageGrades, null);
+		assert.equal(snap.streams.scorecard.stageGrades?.buildKey, 'v2.6.6');
 		assert.equal(snap.gapTelemetry.readOnly, true);
 		assert.equal(snap.gapTelemetry.method, 'GET');
 		assert.equal(snap.gapTelemetry.prVisuals.gap, true);

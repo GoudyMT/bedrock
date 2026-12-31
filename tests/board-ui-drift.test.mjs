@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
@@ -106,10 +106,12 @@ function makeRichSnapshot() {
   };
 }
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('rollbackLatchPath is exported as null', () => {
   assert.equal(rollbackLatchPath, null);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renders exact PR header parity and falls back to active branch when no PR exists', () => {
   const prHtml = renderDriftTab(makeRichSnapshot());
   assert.match(prHtml, /PR #125/);
@@ -125,6 +127,7 @@ test('renders exact PR header parity and falls back to active branch when no PR 
   assert.doesNotMatch(branchHtml, /PR #null/);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renders 3 clickable filter cards and single All (N) reset button with disjoint sum math', () => {
   const html = renderDriftTab(makeRichSnapshot());
 
@@ -155,6 +158,7 @@ test('renders 3 clickable filter cards and single All (N) reset button with disj
   assert.match(html, /What to tighten next/);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('filters rows accurately for plan, caught, slipped, and all', () => {
   const snap = makeRichSnapshot();
 
@@ -184,6 +188,7 @@ test('filters rows accurately for plan, caught, slipped, and all', () => {
   assert.equal((allHtml.match(/class="d-row\b/g) || []).length, 7);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renders rootId, repeatLabel, seenInLabel, and guardTarget ONLY when live-backed', () => {
   const snapWith = makeRichSnapshot();
   const htmlWith = renderDriftTab(snapWith, { expandedRowId: 's1' });
@@ -201,6 +206,7 @@ test('renders rootId, repeatLabel, seenInLabel, and guardTarget ONLY when live-b
   assert.doesNotMatch(s2Slice, /Guard target/);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('never emits banned status wording anywhere in output or source', () => {
   const dirtySnap = {
     branch: 'feat/test',
@@ -227,6 +233,7 @@ test('never emits banned status wording anywhere in output or source', () => {
   assert.doesNotMatch(src, FORBIDDEN_EXPLORE_RE);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('renders #221-P11 Weakest-area radar footer for Kit repos and hides when disabled with no data', () => {
   const htmlWithData = renderDriftTab(makeRichSnapshot());
   assert.match(htmlWithData, /Weakest-area radar/);
@@ -252,6 +259,7 @@ test('renders #221-P11 Weakest-area radar footer for Kit repos and hides when di
   assert.doesNotMatch(consumerHtml, /Weakest-area radar/);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('escapes XSS across PR header, drift rows, metadata, and radar rows', () => {
   const xssSnap = {
     pr: { number: 99, title: '<script>alert(1)</script>', base: '<b>main</b>' },
@@ -291,6 +299,7 @@ test('escapes XSS across PR header, drift rows, metadata, and radar rows', () =>
   assert.match(html, /&lt;script&gt;radar\(\)&lt;\/script&gt;/);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('source enforces pure ASCII, zero external URLs, zero dangerous DOM sinks, and static shell import', () => {
   const src = readFileSync(DRIFT_SRC_URL, 'utf8');
 

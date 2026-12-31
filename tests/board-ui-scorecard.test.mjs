@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import {
 	rollbackLatchPath,
@@ -94,11 +94,13 @@ function makeLiveSnapshot() {
 	};
 }
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('board-ui-scorecard exports rollbackLatchPath=null and renderScorecardTab function', () => {
 	assert.equal(rollbackLatchPath, null);
 	assert.equal(typeof renderScorecardTab, 'function');
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('cold-start state renders honest Not measured values, No active trials, and zero fake stage grades', () => {
 	const html = renderScorecardTab(makeColdSnapshot());
 	assert.equal(/[^\x00-\x7F]/.test(html), false, 'HTML must be pure ASCII');
@@ -143,6 +145,7 @@ test('cold-start state renders honest Not measured values, No active trials, and
 	assert.equal(/>\s*(?:A\+|A-|A|B\+|B-|B|C\+|C-|C)\s*</.test(html), false, 'must not render fake letter grades');
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('failed clean run renders 0 of 2 and live shadow trial renders plain English copy', () => {
 	const snap = makeColdSnapshot();
 	snap.streams.scorecard.cleanRun = false;
@@ -163,6 +166,7 @@ test('failed clean run renders 0 of 2 and live shadow trial renders plain Englis
 	assert.equal(html.includes('4 of 10'), true);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('live snapshot renders 3 top cards, all 4 pillars, KPI equations disclosure, recent builds trend, and section report card', () => {
 	const html = renderScorecardTab(makeLiveSnapshot());
 	assert.equal(/[^\x00-\x7F]/.test(html), false, 'HTML must be pure ASCII');
@@ -216,6 +220,7 @@ test('live snapshot renders 3 top cards, all 4 pillars, KPI equations disclosure
 	assert.equal(html.includes('80/20'), true);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('escapes XSS across PR header, recent builds, and stage grades', () => {
 	const snap = makeLiveSnapshot();
 	snap.pr.title = '<script>alert("pr")</script>';
@@ -232,6 +237,7 @@ test('escapes XSS across PR header, recent builds, and stage grades', () => {
 	assert.equal(html.includes('onmouseover="x'), false);
 });
 
+// why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('handles missing/null snapshot safely without throwing', () => {
 	const html = renderScorecardTab(null);
 	assert.equal(typeof html, 'string');
