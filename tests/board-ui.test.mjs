@@ -1,0 +1,199 @@
+import crypto from 'node:crypto';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+	rollbackLatchPath,
+	V270_CLIENT_SCRIPT,
+	V270_SCRIPT_HASH,
+	renderV270Html,
+} from '../user/kit-tools/board-ui.mjs';
+
+const ALL_TABS = ['build', 'sweep', 'ci', 'release', 'drift', 'scorecard', 'memory'];
+
+function extractSingleScriptBody(html) {
+	const matches = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+	assert.equal(matches.length, 1, `expected exactly 1 inline <script> tag, found ${matches.length}`);
+	return matches[0][1];
+}
+
+test('exports rollbackLatchPath null and V270_SCRIPT_HASH matches exact <script> body sha256', () => {
+	assert.equal(rollbackLatchPath, null);
+	assert.equal(typeof V270_CLIENT_SCRIPT, 'string');
+	assert.equal(V270_CLIENT_SCRIPT.length > 0, true);
+	assert.equal(/<\/script>/i.test(V270_CLIENT_SCRIPT), false, 'client script must not contain </script>');
+
+	const html = renderV270Html({});
+	assert.equal(html.startsWith('<!doctype html>'), true, 'must emit HTML5 doctype');
+	assert.equal(html.includes('<meta charset="utf-8">'), true);
+	assert.equal(html.includes('<meta name="viewport" content="width=device-width, initial-scale=1">'), true);
+	assert.equal(html.includes('<title>Build Dashboard</title>'), true);
+
+	const scriptBody = extractSingleScriptBody(html);
+	assert.equal(scriptBody, V270_CLIENT_SCRIPT, 'emitted <script> body must match V270_CLIENT_SCRIPT verbatim');
+
+	const computedHash = crypto.createHash('sha256').update(scriptBody, 'utf8').digest('base64');
+	assert.equal(V270_SCRIPT_HASH, computedHash, 'V270_SCRIPT_HASH must equal base64 sha256 of <script> body');
+	assert.equal(
+		html.includes(`script-src &#39;sha256-${V270_SCRIPT_HASH}&#39;`),
+		true,
+		'default CSP meta must embed exact sha256 script hash',
+	);
+});
+
+test('all 7 tab panels render cleanly and opts.tab / opts.activeTab activates target while hiding others', () => {
+	const defaultHtml = renderV270Html({});
+	for (const id of ALL_TABS) {
+		const panelRe = new RegExp(`<section[^>]*data-tab-panel="${id}"[^>]*>`, 'i');
+		const m = defaultHtml.match(panelRe);
+		assert.ok(m, `missing panel section for tab ${id}`);
+		const isHidden = /\bhidden\b/.test(m[0]);
+		if (id === 'build') {
+			assert.equal(isHidden, false, 'default build panel must not be hidden');
+		} else {
+			assert.equal(isHidden, true, `non-active panel ${id} must be hidden by default`);
+		}
+	}
+
+	const memHtml = renderV270Html({}, { tab: 'memory' });
+	for (const id of ALL_TABS) {
+		const panelRe = new RegExp(`<section[^>]*data-tab-panel="${id}"[^>]*>`, 'i');
+		const m = memHtml.match(panelRe);
+		assert.ok(m, `missing panel section for tab ${id} when memory active`);
+		const isHidden = /\bhidden\b/.test(m[0]);
+		if (id === 'memory') {
+			assert.equal(isHidden, false, 'memory panel must be visible when opts.tab = memory');
+		} else {
+			assert.equal(isHidden, true, `panel ${id} must be hidden when opts.tab = memory`);
+		}
+	}
+
+	const invalidTabHtml = renderV270Html({}, { activeTab: 'nonexistent-tab' });
+	const buildTag = invalidTabHtml.match(/<section[^>]*data-tab-panel="build"[^>]*>/i);
+	assert.ok(buildTag, 'build panel must exist on invalid tab fallback');
+	assert.equal(/\bhidden\b/.test(buildTag[0]), false, 'invalid tab must clamp to build');
+});
+
+test('V270_CLIENT_SCRIPT and full HTML obey zero-innerHTML, pure-ASCII, zero external URLs, zero mutation rules', () => {
+	const html = renderV270Html({
+		branch: 'feat/v270',
+		reachedStages: ['build', 'sweep', 'ci', 'release'],
+	});
+
+	for (const [label, text] of [
+		['V270_CLIENT_SCRIPT', V270_CLIENT_SCRIPT],
+		['renderV270Html output', html],
+	]) {
+		assert.equal(/[^\x00-\x7F]/.test(text), false, `${label} must be pure ASCII`);
+		assert.equal(/https?:\/\//i.test(text), false, `${label} must contain zero external URLs`);
+		assert.equal(/\binnerHTML\b/.test(text), false, `${label} must contain zero innerHTML`);
+		assert.equal(/\bouterHTML\b/.test(text), false, `${label} must contain zero outerHTML`);
+		assert.equal(/\binsertAdjacentHTML\b/.test(text), false, `${label} must contain zero insertAdjacentHTML`);
+		assert.equal(/\bdocument\.write\b/.test(text), false, `${label} must contain zero document.write`);
+		assert.equal(/\beval\s*\(/.test(text), false, `${label} must contain zero eval(`);
+		assert.equal(/\bnew\s+Function\b/.test(text), false, `${label} must contain zero new Function`);
+		assert.equal(/<form\b/i.test(text), false, `${label} must contain zero <form> tags`);
+	}
+
+	assert.equal(V270_CLIENT_SCRIPT.includes('/api/stream'), true, 'client script must connect to /api/stream');
+	assert.equal(V270_CLIENT_SCRIPT.includes('EventSource'), true, 'client script must use EventSource');
+	assert.equal(V270_CLIENT_SCRIPT.includes('history.replaceState'), true, 'client script must sync URL via replaceState');
+	assert.equal(V270_CLIENT_SCRIPT.includes('data-locked'), true, 'client script must guard locked tabs');
+	assert.equal(V270_CLIENT_SCRIPT.includes('data-drawer-open'), true, 'client script must handle drawer open');
+	assert.equal(V270_CLIENT_SCRIPT.includes('Escape'), true, 'client script must handle Escape key');
+	assert.equal(V270_CLIENT_SCRIPT.includes('data-flt'), true, 'client script must handle agent feed filter');
+	assert.equal(V270_CLIENT_SCRIPT.includes('data-drift-filter'), true, 'client script must handle drift filter');
+	assert.equal(V270_CLIENT_SCRIPT.includes('data-mem-view'), true, 'client script must handle memory view toggle');
+	assert.equal(V270_CLIENT_SCRIPT.includes('data-mode'), true, 'client script must handle Simple/Dev mode toggle');
+	for (const evName of ['snapshot', 'memory', 'agentFeed', 'stage']) {
+		assert.equal(V270_CLIENT_SCRIPT.includes(evName), true, `client script must listen for SSE event ${evName}`);
+	}
+	assert.equal(V270_CLIENT_SCRIPT.includes('textContent'), true, 'client script must update DOM via textContent');
+});
+
+test('XSS payloads in summary.latestStage.detail, agentFeed, and memory are strictly HTML-escaped', () => {
+	const xssPayload = '<script>alert("xss")</script><img src=x onerror=alert(1)>';
+	const html = renderV270Html({
+		summary: {
+			latestStage: { detail: xssPayload },
+		},
+		streams: {
+			agentFeed: {
+				seq: 12,
+				items: [
+					{
+						from: 'Hub',
+						to: 'Worker',
+						decisionState: 'open',
+						summary: xssPayload,
+					},
+				],
+			},
+		},
+		memory: {
+			events: [
+				{
+					id: 'ev-xss',
+					kind: 'mem:use',
+					title: xssPayload,
+					role: 'Lead',
+					provider: 'local',
+				},
+			],
+		},
+	}, { tab: 'memory', view: 'stream' });
+
+	assert.equal(html.includes('<script>alert('), false, 'raw <script>alert payload must never appear');
+	assert.equal(html.includes('<img src=x'), false, 'raw <img payload must never appear');
+	assert.equal(html.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'), true, 'payload must be HTML-escaped');
+	// Verify still only the single CSP-hashed script tag exists
+	extractSingleScriptBody(html);
+});
+
+test('integrated U3, U4, U9 features and custom opts.cspHeader are rendered properly', () => {
+	const customCsp = "default-src 'none'; script-src 'sha256-custom'; connect-src 'self'";
+	const html = renderV270Html({
+		branch: 'feat/v270',
+		reachedStages: ['build', 'sweep', 'ci', 'release'],
+		streams: {
+			scorecard: {
+				stageGrades: {
+					topBarPill: {
+						activeSection: 'Build',
+						activeGrade: 'A',
+						splitLabel: '85/15',
+					},
+				},
+			},
+			agentFeed: {
+				seq: 5,
+				items: [
+					{ from: 'Lead', to: 'U10', decisionState: 'open', summary: 'Approve composer' },
+				],
+			},
+		},
+		memory: {
+			contributions: {
+				totals: { saved: 4 },
+				byRole: [
+					{ role: 'Lead', access: 'Read-only', pulled: 10, used: 8, contributed: 2, reused: 3 },
+				],
+			},
+		},
+	}, { tab: 'memory', cspHeader: customCsp });
+
+	// U3: Build eval 4th pill
+	assert.equal(html.includes('Build eval'), true, 'must include U3 Build eval 4th pill');
+	// U4: #242 Agent Feed drawer
+	assert.equal(html.includes('data-flt="decisions"'), true, 'must include U4 Agent Feed decisions filter');
+	assert.equal(html.includes('data-drawer="agent-feed"'), true, 'must include U4 Agent Feed drawer');
+	// U9: #230 C1 Tab 7 Memory
+	assert.equal(html.includes('Contributed'), true, 'must include U9 Contributed column');
+	assert.equal(html.includes('Reused'), true, 'must include U9 Reused column');
+	assert.equal(html.includes('Writes L3 only'), true, 'must include U9 Writes L3 only');
+	// Custom CSP header escaped properly in meta tag
+	assert.equal(
+		html.includes('<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; script-src &#39;sha256-custom&#39;; connect-src &#39;self&#39;">'),
+		true,
+		'opts.cspHeader must be HTML-escaped and reflected in CSP meta tag',
+	);
+});
