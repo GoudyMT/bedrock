@@ -5,6 +5,7 @@ import {
   rollbackLatchPath,
   renderDriftTab,
 } from '../user/kit-tools/board-ui-drift.mjs';
+import { SLATE_TONAL_CSS } from '../user/kit-tools/board-ui-shell.mjs';
 
 const DRIFT_SRC_URL = new URL('../user/kit-tools/board-ui-drift.mjs', import.meta.url);
 const FORBIDDEN_EXPLORE_RE = new RegExp('expl' + 'oring', 'i');
@@ -323,4 +324,94 @@ test('source enforces pure ASCII, zero external URLs, zero dangerous DOM sinks, 
   const imports = src.match(/^import\s+/gm) || [];
   assert.equal(imports.length, 1);
   assert.doesNotMatch(src, /\bimport\s*\(/);
+});
+
+// why: guards the owner's locked v2.7.1 contract: V271 U5 T5-1: clean d-row classes, 4-col grid parity, zero undefined CSS classes, zero 999px radius
+test('T5-1: emits clean d-row classes, v270-tab5-drift grid parity, and zero undefined CSS classes', () => {
+  const snap = makeRichSnapshot();
+  const collapsedHtml = renderDriftTab(snap);
+  const expandedHtml = renderDriftTab(snap, { expandedRowId: 's1' });
+  const filteredHtml = renderDriftTab(snap, { filter: 'slipped' });
+
+  // No missing-space concatenation bug
+  assert.doesNotMatch(collapsedHtml, /d-rowis-exp/);
+  assert.doesNotMatch(expandedHtml, /d-rowis-exp/);
+  assert.match(collapsedHtml, /class="d-row"/);
+  assert.match(expandedHtml, /class="d-row is-exp"/);
+
+  // 4-column grid alignment matching v270-tab5-drift.html
+  assert.match(collapsedHtml, /class="d-main"[^>]*grid-template-columns:\s*62px minmax\(0,\s*1fr\) 44px 72px/);
+
+  // Zero border-radius: 999px
+  const src = readFileSync(DRIFT_SRC_URL, 'utf8');
+  assert.doesNotMatch(src, /border-radius\s*:\s*999px/i);
+  assert.doesNotMatch(collapsedHtml, /border-radius\s*:\s*999px/i);
+
+  // Every emitted CSS class must exist in SLATE_TONAL_CSS
+  const cssClasses = new Set();
+  for (const m of SLATE_TONAL_CSS.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
+    cssClasses.add(m[1]);
+  }
+  for (const html of [collapsedHtml, expandedHtml, filteredHtml]) {
+    for (const m of html.matchAll(/\bclass="([^"]+)"/g)) {
+      for (const cls of m[1].split(/\s+/).filter(Boolean)) {
+        assert.ok(cssClasses.has(cls), `Undefined CSS class emitted: .${cls}`);
+      }
+    }
+  }
+});
+
+// why: guards the owner's locked v2.7.1 contract: V271 U5 T5-2: data-drift-row + data-drift-cat + inline hidden .d-exp for interactive DOM parity
+test('T5-2: every .d-row carries data-drift-row, data-drift-cat, and inline .d-exp hidden by default', () => {
+  const snap = makeRichSnapshot();
+  const defaultHtml = renderDriftTab(snap);
+
+  // All 7 rows carry data-drift-row and valid data-drift-cat
+  const rowButtons = defaultHtml.match(/<button\b[^>]*class="d-row(?:\s+is-exp)?"[^>]*>/g) || [];
+  assert.equal(rowButtons.length, 7);
+  let slipped = 0;
+  let caught = 0;
+  let plan = 0;
+  for (const tag of rowButtons) {
+    assert.match(tag, /\bdata-drift-row="[^"]+"/);
+    const catMatch = tag.match(/\bdata-drift-cat="(slipped|caught|plan)"/);
+    assert.ok(catMatch, `Missing valid data-drift-cat on row: ${tag}`);
+    if (catMatch[1] === 'slipped') slipped += 1;
+    else if (catMatch[1] === 'caught') caught += 1;
+    else if (catMatch[1] === 'plan') plan += 1;
+  }
+  assert.equal(slipped, 2);
+  assert.equal(caught, 2);
+  assert.equal(plan, 3);
+
+  // All 7 rows contain inline .d-exp hidden by default, with no inline display style overriding [hidden]
+  const hiddenExps = defaultHtml.match(/<div class="d-exp" hidden>/g) || [];
+  assert.equal(hiddenExps.length, 7);
+  assert.doesNotMatch(defaultHtml, /<div class="d-exp"[^>]*style="[^"]*display:/i);
+
+  // When expandedRowId is set, only that row's .d-exp is revealed (no hidden attr)
+  const expandedHtml = renderDriftTab(snap, { expandedRowId: 's1' });
+  const revealedExps = expandedHtml.match(/<div class="d-exp">/g) || [];
+  const stillHiddenExps = expandedHtml.match(/<div class="d-exp" hidden>/g) || [];
+  assert.equal(revealedExps.length, 1);
+  assert.equal(stillHiddenExps.length, 6);
+
+  // Caught label keeps exact text 'Caught' inside .drift-kind-lbl for client classifyDriftRow parity
+  assert.match(defaultHtml, /&#10003;\s*<\/span><span class="drift-kind-lbl"[^>]*>Caught<\/span>/);
+});
+
+// why: guards the owner's locked v2.7.1 contract: V271 U5 T5-3: amber/green filter card values matching v270-tab5-drift.html
+test('T5-3: renders amber/gold slipped and green caught filter card values with active is-on state', () => {
+  const snap = makeRichSnapshot();
+  const html = renderDriftTab(snap, { filter: 'slipped' });
+
+  // Slipped card has active is-on class and var(--gold) value
+  assert.match(html, /class="stat-btn is-on" data-drift-filter="slipped"/);
+  assert.match(html, /data-drift-filter="slipped"[\s\S]*?style="color:var\(--gold\);">2 items<\/div>/);
+
+  // Caught card has var(--green) value
+  assert.match(html, /data-drift-filter="caught"[\s\S]*?style="color:var\(--green\);">2 caught<\/div>/);
+
+  // Plan card has neutral ink value
+  assert.match(html, /data-drift-filter="plan"[\s\S]*?<div class="st-v num">3 files<\/div>/);
 });

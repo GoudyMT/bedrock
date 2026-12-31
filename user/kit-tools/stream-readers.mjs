@@ -302,14 +302,37 @@ export function readAgentsStream(opts = {}) {
 	const leaseRes = snap.logs.leases;
 	const spendRes = snap.logs.spendState;
 	const cfgRes = readKitConfig(root, cap, cfg);
+	const cfgData = isObject(cfgRes.data) ? cfgRes.data : {};
+	const glData = isObject(cfgData.goldenLine) ? cfgData.goldenLine : {};
+	const glTargets = isObject(glData.rollbackTargets) ? glData.rollbackTargets : {};
+	const ckData = isObject(cfgData.cacheKeeper) ? cfgData.cacheKeeper : {};
+	const keeperEnabled = Boolean(
+		(glData.mode === 'enforce' && glTargets.keeperEnabled === true)
+		|| ckData.enabled === true,
+	);
+	const maxPings = Number.isInteger(ckData.maxPings) && ckData.maxPings >= 0
+		? ckData.maxPings
+		: (Number.isInteger(glTargets.maxPings) && glTargets.maxPings >= 0
+			? glTargets.maxPings
+			: (Number.isInteger(glData.maxPings) && glData.maxPings >= 0 ? glData.maxPings : 0));
 
 	const rawLeases = leaseRes.data && Array.isArray(leaseRes.data.leases) ? leaseRes.data.leases : [];
 	const liveLeases = activeLeases(rawLeases, effectiveNow).map((l) => ({
 		id: sanitizeOpt(l.id, 64),
+		name: sanitizeOpt(l.name, 64),
 		role: sanitizeOpt(l.role, 40),
 		unit: sanitizeOpt(l.unit, 40),
 		model: sanitizeOpt(l.model, 64),
 		lane: sanitizeOpt(l.lane, 32),
+		status: sanitizeOpt(l.status, 24),
+		task: sanitizeOpt(l.task, 120),
+		tier: sanitizeOpt(l.tier, 24),
+		contextPct: typeof l.contextPct === 'number' && Number.isFinite(l.contextPct) ? l.contextPct : null,
+		cacheHitPct: typeof l.cacheHitPct === 'number' && Number.isFinite(l.cacheHitPct) ? l.cacheHitPct : null,
+		cacheTtlSec: typeof l.cacheTtlSec === 'number' && Number.isFinite(l.cacheTtlSec) ? l.cacheTtlSec : null,
+		tokens: typeof l.tokens === 'number' && Number.isFinite(l.tokens) ? l.tokens : null,
+		keeperEnabled: typeof l.keeperEnabled === 'boolean' ? l.keeperEnabled : undefined,
+		maxPings: Number.isInteger(l.maxPings) && l.maxPings >= 0 ? l.maxPings : undefined,
 		expiresAt: sanitizeOpt(l.expiresAt, 40),
 	}));
 
@@ -330,6 +353,8 @@ export function readAgentsStream(opts = {}) {
 				cacheHitPct: null,
 				cacheExpiresMs: null,
 				tier: null,
+				keeperEnabled,
+				maxPings,
 			};
 		}
 		return seats[key];
@@ -434,6 +459,7 @@ export function readAgentsStream(opts = {}) {
 		activeLeaseCount: liveLeases.length,
 		activeLeases: liveLeases,
 		agents,
+		keeperConfig: { keeperEnabled, maxPings },
 		spend,
 		gaps: { perAgentTelemetry: true },
 		skippedLines: ev.skippedLines,
@@ -570,6 +596,7 @@ export function readSweepStream(opts = {}) {
 			findings: Number.isInteger(row.findings) ? row.findings : null,
 			real: Number.isInteger(row.real) ? row.real : null,
 			duplicates: Number.isInteger(row.duplicates) ? row.duplicates : null,
+			tokens: Number.isFinite(row.tokens) ? row.tokens : (typeof row.tokens === 'string' ? sanitizeOpt(row.tokens, 32) : null),
 			paused: isPauseRow,
 		};
 		if (isPauseRow) {
@@ -723,6 +750,7 @@ export function readCiStream(opts = {}) {
 	let cifixTruncated = false;
 	let cifixSymlinkBlocked = verRes.symlinkBlocked;
 	let cifixReadError = verRes.readError;
+	let cifixRecent = [];
 	if (root && cifixVersion) {
 		const absRoot = path.resolve(root);
 		const cifixPath = path.join(absRoot, 'docs', 'builds', `${cifixVersion}.cifix.jsonl`);
@@ -738,6 +766,90 @@ export function readCiStream(opts = {}) {
 		cifixTruncated = cf.truncated;
 		cifixSymlinkBlocked = cifixSymlinkBlocked || cf.symlinkBlocked;
 		cifixReadError = firstError(cifixReadError, cf.readError);
+		cifixRecent = cf.rows.slice(-MAX_RECENT_ROWS).reverse().map((r) => ({
+			round: Number.isInteger(r.round) ? r.round : null,
+			cause: sanitizeOpt(r.cause, 64),
+			elapsedLabel: sanitizeOpt(r.elapsedLabel, 32),
+			costUsd: Number.isFinite(r.costUsd) ? r.costUsd : null,
+			failedCount: Number.isInteger(r.failedCount) ? r.failedCount : null,
+			summary: sanitizeOpt(r.summary || r.cause, 160),
+		}));
+	}
+
+	const common = commonDirOf(cfg);
+	const absCommon = common ? path.resolve(common) : null;
+	const commonReadOpts = absCommon ? {
+		maxBytes: cap,
+		stopAt: absCommon,
+		platform: cfg.platform || process.platform,
+		fs: cfg.fs || fs,
+	} : null;
+
+	let ciState = null;
+	let ciRounds = null;
+	let mergeGateChecks = null;
+	let extraTruncated = false;
+	let extraSymlinkBlocked = false;
+	let extraReadError = null;
+	if (absCommon && commonReadOpts) {
+		const stRes = readSafeJson(path.join(absCommon, 'kit-ci-state.json'), commonReadOpts);
+		if (!stRes.missing) {
+			if (stRes.truncated) extraTruncated = true;
+			if (stRes.symlinkBlocked) extraSymlinkBlocked = true;
+			if (stRes.readError) extraReadError = firstError(extraReadError, stRes.readError);
+			if (isObject(stRes.data)) {
+				const d = stRes.data;
+				ciState = {
+					prNumber: Number.isInteger(d.prNumber) && d.prNumber > 0 ? d.prNumber : (Number.isInteger(d.pr) && d.pr > 0 ? d.pr : null),
+					prTitle: sanitizeOpt(d.prTitle || d.title, 120),
+					prState: sanitizeOpt(d.prState || d.state, 32),
+					headSha: sanitizeOpt(d.headSha || d.sha, 40),
+					base: sanitizeOpt(d.base, 64),
+					elapsedLabel: sanitizeOpt(d.elapsedLabel, 32),
+					fixCostUsd: Number.isFinite(d.fixCostUsd) ? d.fixCostUsd : null,
+				};
+				if (isObject(d.activeRound) || Array.isArray(d.priorRounds) || Number.isInteger(d.roundsCount)) {
+					const activeRound = isObject(d.activeRound) ? {
+						number: Number.isInteger(d.activeRound.number) && d.activeRound.number > 0 ? d.activeRound.number : 1,
+						elapsedLabel: sanitizeOpt(d.activeRound.elapsedLabel, 32),
+						costUsd: Number.isFinite(d.activeRound.costUsd) ? d.activeRound.costUsd : null,
+						checks: Array.isArray(d.activeRound.checks) ? d.activeRound.checks.slice(0, MAX_RECENT_ROWS).filter(isObject).map((c) => ({
+							title: sanitizeOpt(c.title || c.name, 96),
+							status: sanitizeOpt(c.status, 24) || 'check',
+							time: sanitizeOpt(c.time, 24),
+							stateLabel: sanitizeOpt(c.stateLabel, 32),
+							detail: sanitizeOpt(c.detail, 140),
+						})) : [],
+					} : null;
+					const priorRounds = Array.isArray(d.priorRounds) ? d.priorRounds.slice(0, MAX_RECENT_ROWS).filter(isObject).map((pr) => ({
+						number: Number.isInteger(pr.number) && pr.number > 0 ? pr.number : null,
+						failedCount: Number.isInteger(pr.failedCount) && pr.failedCount >= 0 ? pr.failedCount : null,
+						elapsedLabel: sanitizeOpt(pr.elapsedLabel, 32),
+						costUsd: Number.isFinite(pr.costUsd) ? pr.costUsd : null,
+						summary: sanitizeOpt(pr.summary, 160),
+					})) : [];
+					ciRounds = {
+						roundsCount: Number.isInteger(d.roundsCount) && d.roundsCount >= 0 ? d.roundsCount : null,
+						elapsedLabel: sanitizeOpt(d.elapsedLabel, 32),
+						fixCostUsd: Number.isFinite(d.fixCostUsd) ? d.fixCostUsd : null,
+						activeRound,
+						priorRounds,
+					};
+				}
+				const mgSource = isObject(d.mergeGateChecks) ? d.mergeGateChecks : (Array.isArray(d.mergeGate) ? { checks: d.mergeGate } : null);
+				if (mgSource) {
+					const rawChecks = Array.isArray(mgSource.checks) ? mgSource.checks.slice(0, 20).filter(isObject).map((c) => ({
+						label: sanitizeOpt(c.label || c.name, 96) || 'Check',
+						ok: Boolean(c.ok),
+					})) : [];
+					const computedPassed = rawChecks.filter((c) => c.ok).length;
+					mergeGateChecks = {
+						passed: Number.isInteger(mgSource.passed) ? mgSource.passed : computedPassed,
+						checks: rawChecks,
+					};
+				}
+			}
+		}
 	}
 
 	return {
@@ -750,6 +862,9 @@ export function readCiStream(opts = {}) {
 			armedPrs: [...armedSet].sort((a, b) => a - b),
 			latest: latestGate,
 		},
+		mergeGateChecks,
+		ciState,
+		ciRounds,
 		fixRounds: {
 			totalRows: rounds.rows.length,
 			ciFixCount: ciFixRuns.size,
@@ -760,11 +875,12 @@ export function readCiStream(opts = {}) {
 			version: cifixVersion,
 			lineCount: cifixLines,
 			skippedLines: cifixSkipped,
+			recent: cifixRecent,
 		},
 		skippedLines: gateSkipped + rounds.skippedLines + cifixSkipped,
-		truncated: gateEntry.truncated || rounds.truncated || cifixTruncated,
-		symlinkBlocked: gateEntry.symlinkBlocked || rounds.symlinkBlocked || cifixSymlinkBlocked,
-		readError: firstError(gateEntry.readError, rounds.readError, cifixReadError),
+		truncated: gateEntry.truncated || rounds.truncated || cifixTruncated || extraTruncated,
+		symlinkBlocked: gateEntry.symlinkBlocked || rounds.symlinkBlocked || cifixSymlinkBlocked || extraSymlinkBlocked,
+		readError: firstError(gateEntry.readError, rounds.readError, cifixReadError, extraReadError),
 	};
 }
 
@@ -772,18 +888,26 @@ export function readCiStream(opts = {}) {
 export function readReleaseStream(opts = {}) {
 	const cfg = isObject(opts) ? opts : {};
 	const root = repoRootOf(cfg);
+	const common = commonDirOf(cfg);
 	const cap = clampCap(cfg.maxBytes);
+	const platform = cfg.platform || process.platform;
+	const fsImpl = cfg.fs || fs;
 	const hasExplicitVer = cfg.version !== undefined && cfg.version !== null;
 	const verRes = hasExplicitVer
 		? { version: safeVersionString(String(cfg.version)), symlinkBlocked: false, readError: null }
 		: readRepoVersion(root, cfg);
 	const ver = verRes.version;
+	const cfgRes = readKitConfig(root, cap, cfg);
+	const isKitRepo = typeof cfg.isKitRepo === 'boolean'
+		? cfg.isKitRepo
+		: Boolean(cfgRes.data && isObject(cfgRes.data.board) && typeof cfgRes.data.board.visualSpecRef === 'string');
 
-	let symlinkBlocked = verRes.symlinkBlocked;
-	let truncated = false;
-	let readError = verRes.readError;
+	let symlinkBlocked = verRes.symlinkBlocked || cfgRes.symlinkBlocked;
+	let truncated = cfgRes.truncated;
+	let readError = firstError(verRes.readError, cfgRes.readError);
 	const artifacts = { buildRecord: false, closeout: false, cutover: false };
 	let expectedPaths = [];
+	let preMergeStep6 = null;
 
 	if (ver) {
 		expectedPaths = RECORD_PATHS(ver);
@@ -792,20 +916,148 @@ export function readReleaseStream(opts = {}) {
 			const readOpts = {
 				maxBytes: cap,
 				stopAt: absRoot,
-				platform: cfg.platform || process.platform,
-				fs: cfg.fs || fs,
+				platform,
+				fs: fsImpl,
 			};
-			const checkJsonArtifact = (rel) => {
+			const readJsonArtifact = (rel) => {
 				const r = readSafeJson(path.join(absRoot, rel), readOpts);
 				if (r.symlinkBlocked) symlinkBlocked = true;
 				if (r.truncated) truncated = true;
 				if (r.readError && !readError) readError = r.readError;
-				return Boolean(r.data);
+				return isObject(r.data) ? r.data : null;
 			};
-			artifacts.buildRecord = checkJsonArtifact(path.join('docs', 'builds', `${ver}.json`));
-			artifacts.closeout = checkJsonArtifact(path.join('docs', 'builds', `${ver}.closeout.json`));
-			artifacts.cutover = checkJsonArtifact(path.join('docs', 'builds', `${ver}.cutover.json`));
+			artifacts.buildRecord = Boolean(readJsonArtifact(path.join('docs', 'builds', `${ver}.json`)));
+			const closeoutDoc = readJsonArtifact(path.join('docs', 'builds', `${ver}.closeout.json`));
+			artifacts.closeout = Boolean(closeoutDoc);
+			if (closeoutDoc) {
+				const isRealCloseout = typeof closeoutDoc.version === 'string' || typeof closeoutDoc.head === 'string';
+				const findingCount = Array.isArray(closeoutDoc.findings) ? closeoutDoc.findings.length : 0;
+				const defaultSummary = isRealCloseout
+					? `Closeout v${closeoutDoc.version || ver} recorded (${findingCount} findings)`
+					: null;
+				preMergeStep6 = {
+					passed: Number.isInteger(closeoutDoc.passed) ? closeoutDoc.passed : null,
+					total: Number.isInteger(closeoutDoc.total) ? closeoutDoc.total : null,
+					elapsedLabel: sanitizeOpt(closeoutDoc.elapsedLabel, 32),
+					summary: sanitizeOpt(closeoutDoc.summary || defaultSummary, 160),
+				};
+			}
+			artifacts.cutover = Boolean(readJsonArtifact(path.join('docs', 'builds', `${ver}.cutover.json`)));
 		}
+	}
+
+	let releaseChecks = null;
+	let recallStatus = null;
+	let postmerge = null;
+	let ownerTag = null;
+	let rolloverItems = [];
+	let skippedLines = 0;
+
+	if (common) {
+		const absCommon = path.resolve(common);
+		const commonOpts = { maxBytes: cap, stopAt: absCommon, platform, fs: fsImpl };
+
+		const chkRes = readSafeJsonl(path.join(absCommon, 'kit-release-checks.jsonl'), {
+			...commonOpts,
+			tailOnOversize: true,
+		});
+		if (!chkRes.missing) {
+			if (chkRes.symlinkBlocked) symlinkBlocked = true;
+			if (chkRes.truncated) truncated = true;
+			if (chkRes.readError) readError = firstError(readError, chkRes.readError);
+			skippedLines += chkRes.skippedLines || 0;
+			if (chkRes.rows.length > 0) {
+				const steps = chkRes.rows.slice(-MAX_RECENT_ROWS).map((r) => ({
+					label: sanitizeOpt(r.label || r.name || r.check, 96) || 'Release check',
+					status: sanitizeOpt(r.status || (r.ok === true ? 'passed' : (r.ok === false ? 'failed' : 'pending')), 24) || 'pending',
+				}));
+				const passed = steps.filter((s) => s.status === 'passed' || s.status === 'ok' || s.status === 'pass').length;
+				releaseChecks = { passed, total: steps.length, steps };
+			}
+		}
+
+		const recallRes = readSafeJson(path.join(absCommon, 'kit-recall-ci-green.json'), commonOpts);
+		if (!recallRes.missing) {
+			if (recallRes.symlinkBlocked) symlinkBlocked = true;
+			if (recallRes.truncated) truncated = true;
+			if (recallRes.readError) readError = firstError(readError, recallRes.readError);
+			if (isObject(recallRes.data)) {
+				const d = recallRes.data;
+				recallStatus = {
+					applicable: d.applicable !== false,
+					passed: Number.isInteger(d.passed) ? d.passed : null,
+					total: Number.isInteger(d.total) ? d.total : null,
+					preflight: sanitizeOpt(d.preflight, 80),
+					facts: Array.isArray(d.facts)
+						? d.facts.slice(0, 20).map((f) => sanitizeOpt(String(f), 140)).filter(Boolean)
+						: [],
+				};
+			}
+		}
+
+		const pmRes = readSafeJson(path.join(absCommon, 'kit-postmerge-state.json'), commonOpts);
+		if (!pmRes.missing) {
+			if (pmRes.symlinkBlocked) symlinkBlocked = true;
+			if (pmRes.truncated) truncated = true;
+			if (pmRes.readError) readError = firstError(readError, pmRes.readError);
+			if (isObject(pmRes.data)) {
+				const d = pmRes.data;
+				postmerge = {
+					passed: Number.isInteger(d.passed) ? d.passed : null,
+					total: Number.isInteger(d.total) ? d.total : null,
+					elapsedLabel: sanitizeOpt(d.elapsedLabel, 32),
+					rows: Array.isArray(d.rows) ? d.rows.slice(0, MAX_RECENT_ROWS).filter(isObject).map((r) => ({
+						title: sanitizeOpt(r.title || r.name, 96) || 'Verification step',
+						count: sanitizeOpt(r.count, 32),
+						stateLabel: sanitizeOpt(r.stateLabel, 32),
+						status: sanitizeOpt(r.status, 24) || 'pending',
+					})) : [],
+				};
+			}
+		}
+
+		try {
+			const pushText = readBoundedText(path.join(absCommon, 'kit-push.log'), {
+				maxBytes: cap,
+				stopAt: absCommon,
+				platform,
+				fs: fsImpl,
+			});
+			const lines = pushText.split(/\r?\n/).filter((l) => l.trim() !== '');
+			for (let i = lines.length - 1; i >= 0; i -= 1) {
+				const m = /refs\/tags\/([A-Za-z0-9._-]+)/.exec(lines[i]);
+				if (m) {
+					const parts = lines[i].trim().split(/\s+/);
+					ownerTag = {
+						tag: sanitizeOpt(m[1], 48),
+						at: sanitizeOpt(parts[0], 40),
+						summary: sanitizeOpt(`Tag ${m[1]} pushed`, 120),
+					};
+					break;
+				}
+			}
+		} catch (err) {
+			if (err instanceof SafeReadError) {
+				if (err.code === 'SYMLINK_REJECTED' || err.code === 'HARDLINK_REJECTED') symlinkBlocked = true;
+				else if (err.code === 'FILE_OVERSIZE') truncated = true;
+				else if (err.code !== 'MISSING_FILE') readError = firstError(readError, err.code);
+			}
+		}
+	}
+
+	if (root) {
+		const lmRes = readLedgerSafe(root, 'list-moves', cap, { platform, fs: fsImpl });
+		if (lmRes.symlinkBlocked) symlinkBlocked = true;
+		if (lmRes.truncated) truncated = true;
+		if (lmRes.readError) readError = firstError(readError, lmRes.readError);
+		skippedLines += lmRes.skippedLines || 0;
+		rolloverItems = lmRes.rows.slice(-MAX_RECENT_ROWS).map((r, idx) => ({
+			id: sanitizeOpt(r.row || r.id, 48) || `move-${idx + 1}`,
+			title: sanitizeOpt(r.item || r.field || r.title || r.summary || r.reason || 'Deferred item', 120),
+			destination: sanitizeOpt(r.to || r.origin || r.destination || r.source || 'backlog', 48),
+			confirmed: r.confirmed === true || Boolean(r.evRef),
+			targetBuild: sanitizeOpt(r.targetBuild || r.build, 32),
+		}));
 	}
 
 	return {
@@ -813,14 +1065,18 @@ export function readReleaseStream(opts = {}) {
 		tab: 'release',
 		readOnly: true,
 		rollbackLatchPath: null,
+		isKitRepo,
 		version: ver,
 		expectedRecordCount: expectedPaths.length,
 		artifacts,
-		// Honest [GAP]s: no offline postmerge state file exists; recall status requires online emitters.
-		postmerge: null,
-		recallStatus: null,
-		gaps: { postmerge: true, recallStatus: true },
-		skippedLines: 0,
+		releaseChecks,
+		postmerge,
+		recallStatus,
+		ownerTag,
+		preMergeStep6,
+		rolloverItems,
+		gaps: { postmerge: postmerge === null, recallStatus: recallStatus === null },
+		skippedLines,
 		truncated,
 		symlinkBlocked,
 		readError: firstError(readError),
@@ -962,8 +1218,32 @@ export function readScorecardStream(opts = {}) {
 		streak: Number.isInteger(r.streak) ? r.streak : 0,
 		apiUsd: Number.isFinite(r.apiUsd) ? r.apiUsd : null,
 		subEqUsd: Number.isFinite(r.subEqUsd) ? r.subEqUsd : null,
+		subHitPct: Number.isFinite(r.subHitPct) ? r.subHitPct : null,
+		repPct: Number.isFinite(r.repPct) ? r.repPct : null,
 		exp: Number.isInteger(r.exp) ? r.exp : 0,
 	}));
+	const latestRun = latest ? {
+		build: sanitizeOpt(latest.build, 32),
+		cleanRun: Boolean(latest.cleanRun),
+		streak: Number.isInteger(latest.streak) ? latest.streak : 0,
+		repPct: Number.isFinite(latest.repPct) ? latest.repPct : null,
+		contractFaults: Number.isInteger(latest.contractFaults) ? latest.contractFaults : null,
+		airbags: Number.isInteger(latest.airbags) ? latest.airbags : null,
+		hookP50: Number.isFinite(latest.hookP50) ? latest.hookP50 : null,
+		hookP95: Number.isFinite(latest.hookP95) ? latest.hookP95 : null,
+		kneeMaxPct: Number.isFinite(latest.kneeMaxPct) ? latest.kneeMaxPct : null,
+		handoffs: Number.isInteger(latest.handoffs) ? latest.handoffs : null,
+		apiUsd: Number.isFinite(latest.apiUsd) ? latest.apiUsd : null,
+		subEqUsd: Number.isFinite(latest.subEqUsd) ? latest.subEqUsd : null,
+		subHitPct: Number.isFinite(latest.subHitPct) ? latest.subHitPct : null,
+		tokTurn: Number.isFinite(latest.tokTurn) ? latest.tokTurn : null,
+		exp: Number.isInteger(latest.exp) ? latest.exp : null,
+		asks: Number.isInteger(latest.asks) ? latest.asks : null,
+		add: Number.isInteger(latest.add) ? latest.add : null,
+		del: Number.isInteger(latest.del) ? latest.del : null,
+		codeAdd: Number.isInteger(latest.codeAdd) ? latest.codeAdd : null,
+		testAdd: Number.isInteger(latest.testAdd) ? latest.testAdd : null,
+	} : null;
 
 	// Honest [GAP] unless caller passes live shadowRows.
 	let shadowTrial = null;
@@ -1009,6 +1289,7 @@ export function readScorecardStream(opts = {}) {
 		cleanRun: latest ? Boolean(latest.cleanRun) : null,
 		streak: runsUnreadable ? null : (latest && Number.isInteger(latest.streak) ? latest.streak : 0),
 		streakTarget,
+		latestRun,
 		recentBuilds,
 		shadowTrial,
 		stageGrades,

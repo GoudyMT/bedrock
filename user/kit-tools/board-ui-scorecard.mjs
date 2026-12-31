@@ -96,6 +96,14 @@ function formatPushes(count) {
 	return n === 1 ? '1 push' : `${n} pushes`;
 }
 
+function stageDurationMin(row) {
+	if (!isObj(row)) return null;
+	if (isNum(row.elapsedMin)) return row.elapsedMin;
+	if (isNum(row.durationMin)) return row.durationMin;
+	if (isNum(row.durMin)) return row.durMin;
+	return null;
+}
+
 function totalSpendOf(run) {
 	if (!isObj(run)) return null;
 	if (isNum(run.totalUsd)) return run.totalUsd;
@@ -155,8 +163,24 @@ function renderPrHeader(snapshot) {
 	);
 }
 
+function renderCleanRunItems(sc) {
+	if (sc && sc.cleanRun === true) {
+		return (
+			'<div class="chk-item"><span><span style="color:var(--ok);">&#10003;</span> Build step completed</span></div>' +
+			'<div class="chk-item"><span><span style="color:var(--ok);">&#10003;</span> 0 files added mid-build</span></div>'
+		);
+	}
+	if (sc && sc.cleanRun === false) {
+		return (
+			'<div class="chk-item"><span><span style="color:var(--warn);">&#33;</span> Clean run criteria not met</span></div>' +
+			'<div class="chk-item"><span><span style="color:var(--dim);">&#8226;</span> Check stage faults or mid-build additions</span></div>'
+		);
+	}
+	return '<div class="chk-item"><span><span style="color:var(--dim);">&#8226;</span> Waiting for first completed build</span></div>';
+}
+
 function renderTopCards(sc) {
-	// Card 1: Clean run
+	// Card 1: Clean run (<details><summary> popover with 0px layout shift via absolute .mg-panel)
 	let cleanVal = NOT_MEASURED;
 	let cleanStyle = 'color:var(--dim);';
 	if (sc && sc.cleanRun === true) {
@@ -179,33 +203,46 @@ function renderTopCards(sc) {
 	// Card 3: New safety-check trial
 	const trial = sc && isObj(sc.shadowTrial) && sc.shadowTrial.active ? sc.shadowTrial : null;
 	let trialVal = 'No active trials';
-	let trialSub = '';
 	let trialStyle = 'color:var(--dim);';
+	let trialBody = '<div class="chk-item"><span><span style="color:var(--dim);">&#8226;</span> No safety checks currently in shadow trial</span></div>';
 	if (trial) {
 		const runs = isNum(trial.consecutiveClean)
 			? Math.round(trial.consecutiveClean)
 			: (isNum(trial.passedRuns) ? Math.round(trial.passedRuns) : (isNum(trial.runs) ? Math.round(trial.runs) : 0));
 		const minRuns = isNum(trial.minRuns) && trial.minRuns >= 1 ? Math.round(trial.minRuns) : 10;
+		const rem = Math.max(0, minRuns - runs);
 		trialVal = `${runs} of ${minRuns} commits`;
-		trialSub = 'Watching quietly before turning on';
 		trialStyle = 'color:var(--blue);';
+		trialBody = (
+			'<div class="chk-item"><span><span style="color:var(--blue);">&#8226;</span> Watching quietly before turning on</span></div>' +
+			`<div class="chk-item"><span><span style="color:var(--ok);">&#10003;</span> ${rem} more clean commits to promote</span></div>`
+		);
 	}
 
 	return (
 		'<div class="top-strip" data-scorecard-top="true">' +
-		'<div class="stat-box">' +
+		'<details class="mg-details" data-clean-run-details="true" style="padding:4px 7px;">' +
+		'<summary class="stat-summary" style="gap:1px;">' +
 		'<div class="st-k">Clean run</div>' +
 		`<div class="st-v num" style="${cleanStyle}">${esc(cleanVal)}</div>` +
-		'</div>' +
-		'<div class="stat-box">' +
+		'</summary>' +
+		'</details>' +
+		'<div class="stat-box" style="padding:4px 7px;gap:1px;">' +
 		'<div class="st-k">Clean-run streak</div>' +
 		`<div class="st-v num" style="${streakStyle}">${esc(streakVal)}</div>` +
 		'</div>' +
-		'<div class="stat-box">' +
+		'<details class="mg-details" data-trial-details="true" style="padding:4px 7px;">' +
+		'<summary class="stat-summary" style="gap:1px;">' +
 		'<div class="st-k">New safety-check trial</div>' +
 		`<div class="st-v num" style="${trialStyle}">${esc(trialVal)}</div>` +
-		(trialSub ? `<div class="st-k">${esc(trialSub)}</div>` : '') +
+		'</summary>' +
+		'</details>' +
 		'</div>' +
+		'<div class="mg-panel" data-clean-popover="true" data-panel="clean-run" style="display:flex;flex-direction:column;gap:3px;" hidden>' +
+		renderCleanRunItems(sc) +
+		'</div>' +
+		'<div class="mg-panel" data-trial-popover="true" data-panel="trial" style="display:flex;flex-direction:column;gap:3px;" hidden>' +
+		trialBody +
 		'</div>'
 	);
 }
@@ -225,13 +262,13 @@ function renderSectionReportCard(sc) {
 
 	if (!tab) {
 		const pendingCells = STAGE_META.map((meta) => (
-			'<div class="st-cell">' +
+			'<div class="st-cell" style="padding:4px 6px;gap:1px;">' +
 			`<div class="st-cell-top"><span>${esc(meta.label)}</span><strong class="num" style="color:var(--dim);">${NOT_MEASURED}</strong></div>` +
 			`<div class="st-cell-sub">${NOT_MEASURED}</div>` +
 			'</div>'
 		)).join('');
 		return (
-			'<section class="stage-card" data-section-report-card="waiting">' +
+			'<section class="stage-card" data-section-report-card="waiting" style="padding:5px 7px;gap:4px;flex-shrink:0;">' +
 			'<div class="stage-h">' +
 			'<span>Section report card</span>' +
 			'<span class="num" style="font-size:8px;color:var(--dim);">Waiting for stage grades</span>' +
@@ -259,11 +296,12 @@ function renderSectionReportCard(sc) {
 		const hasGrade = row && typeof row.grade === 'string' && row.grade.trim() !== '' && row.grade !== '--';
 		const gradeText = hasGrade ? row.grade.trim() : NOT_MEASURED;
 		const color = hasGrade ? gradeColor(row.grade.trim()) : 'var(--dim)';
-		const subText = row && row.status !== 'pending' && isNum(row.durMin)
-			? `${Math.round(row.durMin)}m, ${formatPushes(row.pushes)}`
+		const durVal = stageDurationMin(row);
+		const subText = row && row.status !== 'pending' && durVal !== null
+			? `${Math.round(durVal)}m, ${formatPushes(row.pushes)}`
 			: NOT_MEASURED;
 		return (
-			'<div class="st-cell">' +
+			'<div class="st-cell" style="padding:4px 6px;gap:1px;">' +
 			`<div class="st-cell-top"><span>${esc(meta.label)}</span><strong class="num" style="color:${color};">${esc(gradeText)}</strong></div>` +
 			`<div class="st-cell-sub num">${esc(subText)}</div>` +
 			'</div>'
@@ -275,7 +313,8 @@ function renderSectionReportCard(sc) {
 		? split.target.trim()
 		: '80/20';
 	const buildPct = split && isNum(split.buildPct) ? Math.max(0, Math.min(100, Math.round(split.buildPct))) : null;
-	const wrapUpPct = split && isNum(split.wrapUpPct) ? Math.max(0, Math.min(100, Math.round(split.wrapUpPct))) : null;
+	const wrapRaw = split && isNum(split.wrapUpPct) ? split.wrapUpPct : (split && isNum(split.wrapPct) ? split.wrapPct : null);
+	const wrapUpPct = wrapRaw !== null ? Math.max(0, Math.min(100, Math.round(wrapRaw))) : null;
 	const splitMet = split && split.met === true;
 	const statusText = buildPct !== null && wrapUpPct !== null
 		? `${buildPct}% build / ${wrapUpPct}% wrap-up (target ${targetLabel}${splitMet ? ' met' : ''})`
@@ -285,7 +324,7 @@ function renderSectionReportCard(sc) {
 	const barWrapW = wrapUpPct !== null ? wrapUpPct : 0;
 
 	return (
-		'<section class="stage-card" data-section-report-card="live">' +
+		'<section class="stage-card" data-section-report-card="live" style="padding:5px 7px;gap:4px;flex-shrink:0;">' +
 		'<div class="stage-h">' +
 		'<span>Section report card</span>' +
 		`<span class="num" style="font-size:8px;color:${statusColor};">${esc(statusText)}</span>` +
@@ -337,28 +376,31 @@ function renderPillars(run) {
 	const safetyCheckins = hasRun && isNum(run.asks) ? formatInt(run.asks) : NOT_MEASURED;
 	const linesChanged = formatLinesChanged(run);
 
+	const pillarHStyle = 'display:flex;justify-content:space-between;align-items:center;padding-bottom:3px;margin-bottom:1px;';
+	const pillarCardStyle = 'padding:5px 7px;gap:2px;';
+
 	return (
-		'<div class="pillar-grid" data-scorecard-pillars="true">' +
-		'<div class="pillar-card">' +
-		`<div class="pillar-h"><span>Quality &amp; safety</span><span style="font-size:8px;color:${hasRun ? 'var(--ok)' : 'var(--dim)'};font-weight:500;">${hasRun ? 'Measured' : 'Cold start'}</span></div>` +
+		'<div class="pillar-grid" data-scorecard-pillars="true" style="gap:5px;flex-shrink:0;">' +
+		`<div class="pillar-card" style="${pillarCardStyle}">` +
+		`<div class="pillar-h" style="${pillarHStyle}"><span>Quality &amp; safety</span><span style="font-size:8px;color:${hasRun ? 'var(--ok)' : 'var(--dim)'};font-weight:500;">${hasRun ? 'Measured' : 'Cold start'}</span></div>` +
 		renderPillarRow('Rework', rework, reworkColor) +
 		renderPillarRow('Contract faults', contractFaults, '') +
 		renderPillarRow('Unplanned stops', airbags, airbagsColor) +
 		'</div>' +
-		'<div class="pillar-card">' +
-		`<div class="pillar-h"><span>Speed &amp; flow</span><span style="font-size:8px;color:${hasRun ? 'var(--ok)' : 'var(--dim)'};font-weight:500;">${hasRun ? 'Measured' : 'Cold start'}</span></div>` +
+		`<div class="pillar-card" style="${pillarCardStyle}">` +
+		`<div class="pillar-h" style="${pillarHStyle}"><span>Speed &amp; flow</span><span style="font-size:8px;color:${hasRun ? 'var(--ok)' : 'var(--dim)'};font-weight:500;">${hasRun ? 'Measured' : 'Cold start'}</span></div>` +
 		renderPillarRow('Hook speed', hookSpeed, '') +
 		renderPillarRow('Peak context', peakContext, '') +
 		renderPillarRow('Handoffs', handoffs, '') +
 		'</div>' +
-		'<div class="pillar-card">' +
-		`<div class="pillar-h"><span>Cost &amp; efficiency</span><span style="font-size:8px;color:${hasRun ? 'var(--ok)' : 'var(--dim)'};font-weight:500;">${hasRun ? 'Measured' : 'Cold start'}</span></div>` +
+		`<div class="pillar-card" style="${pillarCardStyle}">` +
+		`<div class="pillar-h" style="${pillarHStyle}"><span>Cost &amp; efficiency</span><span style="font-size:8px;color:${hasRun ? 'var(--ok)' : 'var(--dim)'};font-weight:500;">${hasRun ? 'Measured' : 'Cold start'}</span></div>` +
 		renderPillarRow('Total spend', totalSpend, '') +
 		renderPillarRow('Cache hit', cacheHit, cacheColor) +
 		renderPillarRow('Tokens per turn', tokTurn, '') +
 		'</div>' +
-		'<div class="pillar-card">' +
-		`<div class="pillar-h"><span>Plan discipline</span><span style="font-size:8px;color:${hasRun ? 'var(--ok)' : 'var(--dim)'};font-weight:500;">${hasRun ? 'Measured' : 'Cold start'}</span></div>` +
+		`<div class="pillar-card" style="${pillarCardStyle}">` +
+		`<div class="pillar-h" style="${pillarHStyle}"><span>Plan discipline</span><span style="font-size:8px;color:${hasRun ? 'var(--ok)' : 'var(--dim)'};font-weight:500;">${hasRun ? 'Measured' : 'Cold start'}</span></div>` +
 		renderPillarRow('Files added mid-build', filesAdded, '') +
 		renderPillarRow('Safety check-ins', safetyCheckins, '') +
 		renderPillarRow('Lines changed', linesChanged, '') +
@@ -380,7 +422,7 @@ function renderKpiEquationsPanel() {
 		);
 	}).join('');
 	return (
-		'<details class="foot-bar" data-kpi-equations="true">' +
+		'<details class="foot-bar" data-kpi-equations="true" style="padding:4px 7px;flex-shrink:0;">' +
 		'<summary class="foot-top" style="cursor:pointer;list-style:none;">' +
 		'<span style="color:var(--ink);font-weight:600;">KPI equations</span>' +
 		`<span class="num" style="font-size:8px;color:var(--dim);">${entries.length} documented</span>` +
@@ -394,7 +436,7 @@ function renderRecentBuildsTrend(sc) {
 	const builds = sc && Array.isArray(sc.recentBuilds) ? sc.recentBuilds : [];
 	if (builds.length === 0) {
 		return (
-			'<details class="foot-bar" data-recent-builds="empty">' +
+			'<details class="foot-bar" data-recent-builds="empty" style="padding:4px 7px;flex-shrink:0;">' +
 			'<summary class="foot-top" style="cursor:pointer;list-style:none;">' +
 			'<span style="color:var(--ink);font-weight:600;">Recent builds trend</span>' +
 			'<span class="num" style="font-size:8px;color:var(--dim);">0 runs recorded</span>' +
@@ -431,7 +473,7 @@ function renderRecentBuildsTrend(sc) {
 	}).join('');
 
 	return (
-		'<details class="foot-bar" data-recent-builds="live">' +
+		'<details class="foot-bar" data-recent-builds="live" style="padding:4px 7px;flex-shrink:0;">' +
 		'<summary class="foot-top" style="cursor:pointer;list-style:none;">' +
 		'<span style="color:var(--ink);font-weight:600;">Recent builds trend</span>' +
 		`<span class="num" style="font-size:8px;color:var(--muted);">${builds.length} recent</span>` +
@@ -452,16 +494,14 @@ export function renderScorecardTab(snapshot, opts = {}) {
 		: (isObj(snap.latestRun) ? snap.latestRun : null);
 
 	return (
-		'<div class="col-box" data-tab-panel="scorecard">' +
+		'<div class="col-box tab-scorecard" data-tab-panel="scorecard" style="padding:7px 9px;gap:5px;">' +
 		renderPrHeader(snap) +
 		renderTopCards(sc) +
-		'<div class="scroll-wrap">' +
-		'<div class="scroll-y">' +
+		'<div class="scroll-y" style="gap:4px;">' +
 		renderSectionReportCard(sc) +
 		renderPillars(latestRun) +
 		renderKpiEquationsPanel() +
 		renderRecentBuildsTrend(sc) +
-		'</div>' +
 		'</div>' +
 		'</div>'
 	);

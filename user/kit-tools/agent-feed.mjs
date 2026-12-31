@@ -13,6 +13,49 @@ const DECISION_KEY_RE = /^(?:ask|gate|decision)(?:[:._/-]|$)/i;
 const RESOLUTION_RE = /\b(?:resolved|approved|closed|done|cleared)\b/i;
 const SUMMARY_MAX_LENGTH = 160;
 const LINK_ERROR_CODES = new Set(['SYMLINK_REJECTED', 'HARDLINK_REJECTED']);
+const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T/;
+
+function isPlainObject(v) {
+	return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+function normalizeMethodKitBusEvent(parsed) {
+	if (!isPlainObject(parsed)) return null;
+	// Do not accept invalid hub-bus.mjs rows that carry a cls key.
+	if (Object.prototype.hasOwnProperty.call(parsed, 'cls')) return null;
+	if (typeof parsed.class !== 'number' || (parsed.class !== 0 && parsed.class !== 1 && parsed.class !== 2)) {
+		return null;
+	}
+	if (typeof parsed.id !== 'string' || parsed.id.trim() === '') return null;
+	if (typeof parsed.from !== 'string' || parsed.from.trim() === '') return null;
+	if (typeof parsed.to !== 'string' || parsed.to.trim() === '') return null;
+	if (typeof parsed.summary !== 'string' || parsed.summary.trim() === '') return null;
+	let at = null;
+	if (typeof parsed.ts === 'string' && ISO_TS_RE.test(parsed.ts) && Number.isFinite(Date.parse(parsed.ts))) {
+		at = parsed.ts;
+	} else if (typeof parsed.ts === 'number' && Number.isFinite(parsed.ts) && parsed.ts > 0) {
+		at = new Date(parsed.ts).toISOString();
+	}
+	if (!at) return null;
+	const cls = parsed.class === 2 ? 'C2' : (parsed.class === 1 ? 'C1' : 'C0');
+	const rawKey = (typeof parsed.coalesceKey === 'string' && parsed.coalesceKey.trim())
+		|| (typeof parsed.kind === 'string' && parsed.kind.trim())
+		|| (typeof parsed.ref === 'string' && parsed.ref.trim())
+		|| 'bus';
+	const seq = Number.isInteger(parsed.seq) && parsed.seq > 0 ? parsed.seq : null;
+	return {
+		id: parsed.id,
+		cls,
+		at,
+		from: parsed.from,
+		to: parsed.to,
+		key: rawKey,
+		msg: parsed.summary,
+		requestId: typeof parsed.requestId === 'string' && parsed.requestId.trim() ? parsed.requestId : undefined,
+		threadId: typeof parsed.threadId === 'string' && parsed.threadId.trim() ? parsed.threadId : undefined,
+		_seq: seq,
+	};
+}
 
 function emptyFeed(overrides = {}) {
 	return {
@@ -32,6 +75,12 @@ function emptyFeed(overrides = {}) {
 	};
 }
 
+function resolveEnvBusDir(opts) {
+	const env = opts?.env && typeof opts.env === 'object' ? opts.env : process.env;
+	const raw = env && typeof env.KIT_BUS_DIR === 'string' ? env.KIT_BUS_DIR.trim() : '';
+	return raw || null;
+}
+
 function resolveBusDir(common, opts) {
 	if (typeof opts?.busDir === 'string' && opts.busDir.trim() !== '') {
 		return opts.busDir.trim();
@@ -40,7 +89,7 @@ function resolveBusDir(common, opts) {
 		const trimmed = common.trim();
 		return opts?.directBusDir ? trimmed : path.join(trimmed, 'kit-bus');
 	}
-	return null;
+	return resolveEnvBusDir(opts);
 }
 
 function clampLimit(rawLimit) {
@@ -111,16 +160,42 @@ export function readAgentFeed(common, opts = {}) {
 		});
 	} catch (err) {
 		if (err instanceof SafeReadError) {
-			if (err.code === 'MISSING_FILE') return emptyFeed();
-			if (LINK_ERROR_CODES.has(err.code)) {
+			if (err.code === 'MISSING_FILE') {
+				const envBusDir = (!safeOpts.busDir && safeOpts.allowEnvFallback === true) ? resolveEnvBusDir(safeOpts) : null;
+				if (envBusDir && envBusDir !== busDir) {
+					try {
+						rawText = readBoundedText(path.join(envBusDir, 'events.jsonl'), {
+							maxBytes: safeOpts.maxBytes,
+							platform: safeOpts.platform,
+							fs: safeOpts.fs,
+						});
+					} catch (envErr) {
+						if (envErr instanceof SafeReadError) {
+							if (envErr.code === 'MISSING_FILE') return emptyFeed();
+							if (LINK_ERROR_CODES.has(envErr.code)) {
+								return emptyFeed({ symlinkBlocked: true, readError: envErr.code });
+							}
+							return emptyFeed({
+								readError: envErr.code,
+								truncated: envErr.code === 'FILE_OVERSIZE',
+							});
+						}
+						return emptyFeed({ readError: 'READ_FAULT' });
+					}
+				} else {
+					return emptyFeed();
+				}
+			} else if (LINK_ERROR_CODES.has(err.code)) {
 				return emptyFeed({ symlinkBlocked: true, readError: err.code });
+			} else {
+				return emptyFeed({
+					readError: err.code,
+					truncated: err.code === 'FILE_OVERSIZE',
+				});
 			}
-			return emptyFeed({
-				readError: err.code,
-				truncated: err.code === 'FILE_OVERSIZE',
-			});
+		} else {
+			return emptyFeed({ readError: 'READ_FAULT' });
 		}
-		return emptyFeed({ readError: 'READ_FAULT' });
 	}
 
 	const lines = rawText.split(/\r?\n/);
@@ -136,11 +211,16 @@ export function readAgentFeed(common, opts = {}) {
 			skippedMalformed += 1;
 			continue;
 		}
-		if (!validateBusEvent(parsed).ok) {
-			skippedMalformed += 1;
+		if (validateBusEvent(parsed).ok) {
+			validRows.push({ seq: validRows.length + 1, row: parsed });
 			continue;
 		}
-		validRows.push({ seq: validRows.length + 1, row: parsed });
+		const mkNormalized = normalizeMethodKitBusEvent(parsed);
+		if (mkNormalized) {
+			validRows.push({ seq: mkNormalized._seq ?? (validRows.length + 1), row: mkNormalized });
+			continue;
+		}
+		skippedMalformed += 1;
 	}
 
 	const projected = validRows.map((entry, idx) => {

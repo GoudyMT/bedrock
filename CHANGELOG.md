@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.7.1 - Dashboard Parity (2026-12-31)
+
+Locks the seven-tab dashboard to canonical 712x662 wireframe geometry, wires all 49 live telemetry pipes and real SSE streams, and adds mechanical contract parity and zero-mock 7-tab E2E verification.
+
+### Fixed
+- Adds board-ui-tokens.mjs canonical 712x662 geometry and 27 design tokens, anchors all 3 drawers inside .workspace, and wires 0px-shift KPI and health pill popovers.
+- Eliminates phantom SSE listeners, wires all 49 live telemetry pipes across board.mjs, board-ui.mjs, stream-readers.mjs, and the status feed reader, and adds tests/board-contract-parity.test.mjs.
+- Aligns all 7 tab renderers with locked wireframes and upgrades tests/board-v270-ui.test.mjs to a zero-mock 7-tab, 3-drawer, and live-SSE E2E suite.
+
 ## 2.7.0 - Visual Build Dashboard (2026-12-30)
 
 Adds the seven-tab visual build dashboard, live stage scorecard grades, read-only message and decision feed, split memory contribution view, and dual-hash browser sandbox.

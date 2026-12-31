@@ -1445,10 +1445,13 @@ export function readCheckTelemetry(commonDir, opts = {}) {
 		laneStateMaxBytes: LANE_STATE_MAX_BYTES,
 	});
 	const ev = snap.logs.events;
-	const latest = { 'verify-quick': null, 'coherence-audit': null, audit: null };
+	const latest = { 'verify-quick': null, 'coherence-audit': null, audit: null, 'test-check': null, 'pre-pr-step6': null };
 	for (const row of ev.rows) {
-		if (!row.tool || !Object.hasOwn(latest, row.tool)) continue;
-		latest[row.tool] = buildBoundedCheckEntry(row);
+		const toolKey = (row.tool && Object.hasOwn(latest, row.tool))
+			? row.tool
+			: ((row.kind && Object.hasOwn(latest, row.kind)) ? row.kind : null);
+		if (!toolKey) continue;
+		latest[toolKey] = buildBoundedCheckEntry(row);
 	}
 	return {
 		schemaVersion: GAP_TELEMETRY_SCHEMA_VERSION,

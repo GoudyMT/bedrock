@@ -1,0 +1,10 @@
+{
+  "version": "2.7.1",
+  "defaultFlips": [],
+  "deprecatedFlags": [],
+  "rollbackLatchPath": null,
+  "requiredCmdUpdates": [
+    "Run install user from the v2.7.1 tag first, then install project in each repo to pick up the 712x662 dashboard visual parity fixes and 49/49 live telemetry piping"
+  ],
+  "noDefaultFlipReason": "All ten v2.7.1 units ship strictly read-only with zero writes, zero network calls, zero deprecated flags, legacy renderHtml fallback preserved, and rollbackLatchPath: null."
+}

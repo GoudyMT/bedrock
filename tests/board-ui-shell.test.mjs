@@ -1,6 +1,13 @@
 import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
-import {
+import * as shellMod from '../user/kit-tools/board-ui-shell.mjs';
+const {
+	LOCKED_GEOMETRY,
+	DESIGN_TOKENS,
+	WIREFRAME_MANIFEST_SHA256,
+	ROOT_SELECTOR,
+	DEFINED_CSS_CLASSES,
+	LOCKED_SHELL_CSS,
 	SLATE_TONAL_CSS,
 	escHtml,
 	SIMPLE_BANNED_TOKENS,
@@ -9,7 +16,7 @@ import {
 	renderNeedsYouBar,
 	renderTabBar,
 	renderAgentsRail,
-} from '../user/kit-tools/board-ui-shell.mjs';
+} = shellMod;
 
 // why: guards the owner's locked v2.7.0 contract: v2.7.0 dashboard contract
 test('escHtml neutralizes HTML special characters safely', () => {
@@ -314,4 +321,112 @@ test('renderTopHalf Build eval pill maps real stage-scorecard topBarPill shape',
 	assert.equal(html.includes('Split 84/16'), true, 'must map splitBadge');
 	assert.equal(html.includes('A+'), true, 'must map dropdown.stages grades');
 	assert.equal(html.includes('A-'), true, 'must map sweep grade');
+});
+
+// why: guards the owner's locked v2.7.1 contract: U0a locks geometry (712x662) and all 27 canonical DESIGN_TOKENS from board-ui-tokens.mjs
+test('SLATE_TONAL_CSS consumes LOCKED_GEOMETRY (712x662) and all 27 DESIGN_TOKENS from board-ui-tokens.mjs', () => {
+	assert.equal(LOCKED_GEOMETRY?.width, 712);
+	assert.equal(LOCKED_GEOMETRY?.height, 662);
+	assert.equal(ROOT_SELECTOR, '.board');
+	assert.match(String(WIREFRAME_MANIFEST_SHA256 || ''), /^[a-f0-9]{64}$/);
+	assert.equal(Array.isArray(DEFINED_CSS_CLASSES) && DEFINED_CSS_CLASSES.length >= 250, true);
+	assert.equal(typeof LOCKED_SHELL_CSS === 'string' && LOCKED_SHELL_CSS.includes('.board'), true);
+	assert.equal(Object.keys(DESIGN_TOKENS || {}).length, 27);
+	assert.equal(SLATE_TONAL_CSS.includes('max-width: 712px'), true, 'must lock .board width to 712px');
+	assert.equal(SLATE_TONAL_CSS.includes('height: 662px'), true, 'must lock .board height to 662px');
+	assert.equal(SLATE_TONAL_CSS.includes('max-width: 760px'), false, 'must eliminate 760px drift');
+	assert.equal(SLATE_TONAL_CSS.includes('height: 640px'), false, 'must eliminate 640px drift');
+	for (const [key, val] of Object.entries(DESIGN_TOKENS)) {
+		assert.equal(SLATE_TONAL_CSS.includes(`${key}: ${val}`), true, `missing token ${key}: ${val}`);
+	}
+});
+
+// why: guards the owner's locked v2.7.1 contract: U0a restores header status dot, Sound on toggle, Simple|Dev control, and Needs you [N] badge
+test('renderTopHalf restores blue status dot, Sound on toggle, Simple|Dev control, and Needs you count pill', () => {
+	const html = renderTopHalf({
+		branch: 'feat/v271',
+		state: 'Running',
+		updatedAge: '2s ago',
+		asks: [
+			{ id: 'ask-1', title: 'Approve hook wiring', age: '2m' },
+			{ id: 'ask-2', title: 'Confirm release tag', age: '1m' },
+		],
+	}, { mode: 'simple' });
+	assert.equal(/[^\x00-\x7F]/.test(html), false, 'HTML must be pure ASCII');
+	assert.match(html, /class="b-status"[^>]*><span class="dot"[^>]*var\(--blue\)[^>]*><\/span><span class="b-status-txt">Running<\/span>/);
+	assert.match(html, /data-sound-toggle[^>]*>Sound on<\/button>/);
+	assert.match(html, /data-mode="simple"[^>]*>Simple<\/button>/);
+	assert.match(html, /data-mode="dev"[^>]*>Dev<\/button>/);
+	assert.match(html, /class="b-needs-h"/);
+	assert.match(html, /is-dot-beacon/);
+	assert.match(html, /Needs you/);
+	assert.match(html, /data-needs-count="2"[^>]*>2<\/span>/);
+});
+
+// why: guards the owner's locked v2.7.1 contract: U0a adds pure-ASCII tab state indicators matching locked wireframes
+test('renderTabBar renders pure-ASCII state indicators for completed, active, and memory tabs', () => {
+	const html = renderTabBar(
+		{ activeStage: 'ci', reachedStages: ['build', 'sweep', 'ci'] },
+		'ci',
+	);
+	assert.equal(/[^\x00-\x7F]/.test(html), false, 'tab bar must be pure ASCII');
+	assert.match(html, /data-tab="build"[^>]*>.*?&#10003;.*?Build<\/button>/);
+	assert.match(html, /data-tab="sweep"[^>]*>.*?&#10003;.*?Sweep<\/button>/);
+	assert.match(html, /data-tab="ci"[^>]*>.*?&#8226;.*?CI<\/button>/);
+	assert.match(html, /data-tab="memory"[^>]*>.*?&#8226;.*?Memory<\/button>/);
+});
+
+// why: guards the owner's locked v2.7.1 contract: U0a renders 0px-shift floating popovers on all 4 KPIs and all 4 Health Pills
+test('renderTopHalf renders 0px-shift floating popovers for all 4 KPIs and all 4 Health Pills', () => {
+	const html = renderTopHalf({
+		branch: 'main',
+		state: 'Running',
+		kpis: {
+			accuracy: { value: '88%', sub: 'first pass', delta: '+4 pts', tone: 'good' },
+			time: { value: '1h 12m', sub: 'elapsed', delta: '-5m', tone: 'good' },
+			cost: { value: '$4.90', sub: '93% cache', delta: '14% cap', tone: 'good' },
+			drift: { value: '2', sub: '2 caught', delta: '0 slipped', tone: 'neutral' },
+		},
+		health: {
+			unplannedStops: { value: '0', sub: '0 crashes', tone: 'neutral' },
+			safetyCheckins: { waiting: 0, approved: 1 },
+			memory: { state: 'active', label: 'Active', sub: 'Ready' },
+		},
+	});
+	for (const key of ['accuracy', 'time', 'cost', 'drift']) {
+		assert.match(html, new RegExp(`data-kpi="${key}"`));
+		assert.match(html, new RegExp(`class="popover kpi-pop[^"]*"[^>]*data-kpi-pop="${key}"[^>]*hidden`));
+	}
+	for (const key of ['stops', 'checkins', 'memory', 'build-eval']) {
+		assert.match(html, new RegExp(`data-pill="${key}"`));
+		assert.match(html, new RegExp(`class="popover pill-pop[^"]*"[^>]*data-pill-pop="${key}"[^>]*hidden`));
+	}
+	assert.match(SLATE_TONAL_CSS, /\.popover\s*\{[^}]*position:\s*absolute;[^}]*z-index:\s*40;/s);
+});
+
+// why: guards the owner's locked v2.7.1 contract: U0a adds missing shared CSS rules across tabs (.d-row, flex space-between, .roll-bar, sentence case zones, floating .mg-panel, 11px figcaption)
+test('SLATE_TONAL_CSS includes all required shared U0a layout and component rules', () => {
+	assert.match(SLATE_TONAL_CSS, /\.d-row\s*\{[^}]*background:\s*transparent;/s);
+	for (const sel of ['.pillar-h', '.sw-kv-grid > div', '.sw-group-h', '.sw-sort-meta', '.fl-h', '.fd-stat']) {
+		const esc = sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		assert.match(
+			SLATE_TONAL_CSS,
+			new RegExp(`${esc}\\s*\\{[^}]*display:\\s*flex;[^}]*justify-content:\\s*space-between;`, 's'),
+			`missing flex space-between on ${sel}`,
+		);
+	}
+	assert.match(SLATE_TONAL_CSS, /\.roll-bar\s*\{[^}]*font-size:\s*8px;/s);
+	assert.match(SLATE_TONAL_CSS, /\.zone-labels\s*\{[^}]*grid-template-columns:\s*2fr 1px 1fr;/s);
+	assert.match(SLATE_TONAL_CSS, /\.end-strip\s*\{[^}]*grid-template-columns:\s*2fr 1px 1fr;/s);
+	assert.equal(/text-transform:\s*uppercase/i.test(SLATE_TONAL_CSS), false, 'must not uppercase zone-labels');
+	assert.match(SLATE_TONAL_CSS, /\.mg-panel\s*\{[^}]*display:\s*grid;/s);
+	assert.doesNotMatch(SLATE_TONAL_CSS, /\.mg-panel\s*\{[^}]*position:\s*absolute;/s);
+	assert.match(SLATE_TONAL_CSS, /html,\s*body\s*\{[^}]*background:\s*#0c0f15;/s);
+	assert.match(SLATE_TONAL_CSS, /\.kpi-btn\s*\{[^}]*font-size:\s*9px;/s);
+	assert.match(SLATE_TONAL_CSS, /\.pill-btn,\s*\.pill-details\s*\{[^}]*font-size:\s*8\.5px;/s);
+	assert.match(SLATE_TONAL_CSS, /\.ev-row\s*\{[^}]*grid-template-columns:\s*34px 44px minmax\(0,\s*1fr\);/s);
+	assert.match(SLATE_TONAL_CSS, /\.workspace\s+\.overlay-drawer[^}]*width:\s*274px;/s);
+	assert.match(SLATE_TONAL_CSS, /\.feed-drawer[^}]*width:\s*356px;/s);
+	assert.match(SLATE_TONAL_CSS, /\.visual-card figcaption\s*\{[^}]*font-size:\s*11px;/s);
+	assert.match(SLATE_TONAL_CSS, /\.workspace\s+\.overlay-drawer/);
 });
