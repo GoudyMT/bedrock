@@ -134,3 +134,28 @@ test('verify.mjs --ci-parity includes ci-static-checks row for skip, pass, and f
 		fs.rmSync(repoFail, { recursive: true, force: true });
 	}
 });
+
+// why: guards rule:security-standards by catching ciStaticChecksRow skipping FIXTURE_DEP on git repos when scanning an unpacked HEAD tree
+test('ciStaticChecksRow enforces FIXTURE_DEP on git repos with newly added helper modules', () => {
+	const repoDir = makeKitRepo('verify-ci-fixture-dep-', {
+		'scripts/ci-static-checks.mjs': fs.readFileSync(path.resolve('scripts/ci-static-checks.mjs'), 'utf8'),
+		'scripts/spawn-check.mjs': fs.readFileSync(path.resolve('scripts/spawn-check.mjs'), 'utf8'),
+		'scripts/tool.mjs': 'export function run() { return 1; }\n',
+		'tests/tool.test.mjs': "import fs from 'node:fs';\nexport function stage(d) { fs.copyFileSync('scripts/tool.mjs', d + '/tool.mjs'); }\n",
+	});
+	try {
+		gitIn(repoDir, ['checkout', '-qb', 'feat/add-tool-core']);
+		writeFile(repoDir, 'scripts/tool-core.mjs', 'export function helper() { return 42; }\n');
+		writeFile(repoDir, 'scripts/tool.mjs', "import { helper } from './tool-core.mjs';\nexport function run() { return helper(); }\n");
+		gitIn(repoDir, ['add', 'scripts/tool-core.mjs', 'scripts/tool.mjs']);
+		gitIn(repoDir, ['commit', '-qm', 'feat: extract tool-core helper']);
+
+		const row = ciStaticChecksRow(repoDir);
+		assert.equal(row.id, 'ci-static-checks');
+		assert.equal(row.status, 'fail', `expected FIXTURE_DEP failure, got: ${JSON.stringify(row)}`);
+		assert.match(row.output, /FIXTURE_DEP/);
+		assert.match(row.output, /tool\.mjs->tool-core\.mjs/);
+	} finally {
+		fs.rmSync(repoDir, { recursive: true, force: true });
+	}
+});
