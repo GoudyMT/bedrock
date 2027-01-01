@@ -172,6 +172,7 @@ function skillRootsOf(projectDir) {
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const FRESH_START_SOURCES = new Set(['', 'startup', 'new']);
+const CLEAR_OR_RESUME_SOURCES = new Set(['clear', 'resume']);
 
 function skillBaselineScopeKey(projectDir, sessionId = '') {
 	const p = path.resolve(String(projectDir || process.cwd())).replace(/\\/g, '/');
@@ -444,9 +445,10 @@ async function loadSkillScanCore(kit) {
 }
 
 // R2 / v2.7.3 U8: per-session baseline keying (session_id || conversation_id) + vendor-neutral fresh-start
-// ('' / 'startup' / 'new'). A fresh session establishes its own HMAC-signed baseline ONLY when the tracked skills
-// tree matches clean committed HEAD (no uncommitted skill drift). Any uncommitted skill tamper between sessions OR
-// any mid-session compact/resume/clear/load/repeat SessionStart drift for the same session MUST fail closed.
+// ('' / 'startup' / 'new') and new-session 'clear' / 'resume' when no baseline exists yet. A fresh session
+// establishes its own HMAC-signed baseline ONLY when the tracked skills tree matches clean committed HEAD
+// (no uncommitted skill drift). Any uncommitted skill tamper between sessions OR any mid-session
+// compact/resume/clear/load/repeat SessionStart drift for an existing session MUST fail closed.
 async function recordSkillSessionStart(kit, projectDir, source, sessionId = '') {
 	const notices = [];
 	try {
@@ -459,8 +461,10 @@ async function recordSkillSessionStart(kit, projectDir, source, sessionId = '') 
 		} catch (e) {
 			if (e && e.code !== 'ENOENT') throw e;
 		}
+		const hasExistingBaseline = Boolean(targetStat);
 		const isFreshSource = FRESH_START_SOURCES.has(src);
-		const allowWrite = isFreshSource && (sid ? !targetStat : (src !== '' || !targetStat));
+		const isNewClearOrResume = !hasExistingBaseline && CLEAR_OR_RESUME_SOURCES.has(src);
+		const allowWrite = isNewClearOrResume || (isFreshSource && (sid ? !hasExistingBaseline : (src !== '' || !hasExistingBaseline)));
 		if (!allowWrite) {
 			const drift = await checkSkillRehash(kit, projectDir, true, sid);
 			if (drift) return { notices: [drift], block: drift };
