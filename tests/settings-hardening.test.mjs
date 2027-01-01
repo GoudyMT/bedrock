@@ -1273,12 +1273,13 @@ test('settings.json (v2.7.3 U6): wires non-blocking PreCompact memory adapter an
 	const text = fs.readFileSync(SETTINGS, 'utf8');
 	const s = JSON.parse(text);
 	const hooks = s.hooks || {};
+	const PRE_COMPACT_TIMEOUT_SEC = 30;
 	assert.deepEqual(hooks.PreCompact, [
 		{
 			hooks: [{
 				type: 'command',
 				command: "node '{{PROJECT_DIR}}/.claude/kit-hook.cjs' pre-compact",
-				timeout: 30,
+				timeout: PRE_COMPACT_TIMEOUT_SEC,
 			}],
 		},
 		{

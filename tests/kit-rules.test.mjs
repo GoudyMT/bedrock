@@ -1298,12 +1298,13 @@ test('both guards run on every shell tool and block the call when they fail', ()
 test('project settings.json wires non-blocking PreCompact memory hook and single-quoted inline commands', () => {
   const s = JSON.parse(read(path.resolve('project/.claude/settings.json')));
   const hooks = s.hooks || {};
+  const PRE_COMPACT_TIMEOUT_SEC = 30;
   assert.deepEqual(hooks.PreCompact, [
     {
       hooks: [{
         type: 'command',
         command: "node '{{PROJECT_DIR}}/.claude/kit-hook.cjs' pre-compact",
-        timeout: 30,
+        timeout: PRE_COMPACT_TIMEOUT_SEC,
       }],
     },
     {
