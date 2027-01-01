@@ -4304,3 +4304,90 @@ test('kit-hook.cjs (v2.7.3 U8): per-session baseline keying on clean HEAD blocks
 	assert.equal(run('skill-gate', { tool_name: 'Skill', conversation_id: midConv }).out.hookSpecificOutput?.permissionDecision, 'deny');
 	assert.equal(run('prompt', { prompt: 'hello', session_id: midSid }).out.decision, 'block');
 });
+
+// why: guards rule:security-standards (Step 6 R1: clean /clear and resume sessions with new session_id establish HMAC baseline on clean HEAD while uncommitted drift and existing-session mid-session drift still fail closed)
+test('kit-hook.cjs (Step 6 R1): clean clear and resume sessions establish baseline on clean HEAD and block on drift', () => {
+	const hook = path.resolve('project/.claude/kit-hook.cjs');
+	const repoRoot = path.resolve('.');
+	const proj = makeTemp('step6-r1-clear-resume-proj-');
+	g(proj, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(proj, '.claude', 'skills', 'alpha'), { recursive: true });
+	const skillFile = path.join(proj, '.claude', 'skills', 'alpha', 'SKILL.md');
+	fs.writeFileSync(skillFile, '# Alpha\nClean committed skill.\n');
+	commitAll(proj, 'chore: commit clean skill', true);
+
+	const home = makeTemp('step6-r1-clear-resume-home-');
+	fs.mkdirSync(path.join(home, 'kit-tools'), { recursive: true });
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ kitDir: repoRoot, version: '2.7.3', release: true, files: {} }));
+	fs.copyFileSync(path.join(repoRoot, 'user', 'kit-tools', 'skill-scan-core.mjs'), path.join(home, 'kit-tools', 'skill-scan-core.mjs'));
+
+	const run = (mode, input) => {
+		const r = spawnSync(process.execPath, [hook, mode], {
+			cwd: proj,
+			input: JSON.stringify(input),
+			encoding: 'utf8',
+			env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home, CLAUDE_PROJECT_DIR: proj, CLAUDE_PLUGIN_ROOT: '' },
+		});
+		const out = r.stdout && r.stdout.trim() ? JSON.parse(r.stdout) : {};
+		return { ...r, out };
+	};
+	const baselineFiles = () => fs.readdirSync(path.join(proj, '.git')).filter((n) => n.startsWith('kit-skill-hashes-') && n.endsWith('.json'));
+
+	// (a) Clean HEAD: new session_id with source='clear' or source='resume' establishes its baseline, does not block, and skill-gate passes.
+	const clearClean = run('session-start', { source: 'clear', session_id: 'sess-clear-clean' });
+	assert.equal(clearClean.status, 0, clearClean.stderr);
+	assert.notEqual(clearClean.out.decision, 'block', `clean HEAD clear session must allow: ${clearClean.stdout}`);
+	assert.equal(baselineFiles().length, 1, 'clear session on clean HEAD must write its baseline file');
+	const clearGate = run('skill-gate', { tool_name: 'Skill', session_id: 'sess-clear-clean' });
+	assert.equal(clearGate.status, 0, clearGate.stderr);
+	assert.notEqual(clearGate.out.decision, 'block', `skill-gate must pass for clean clear session: ${clearGate.stdout}`);
+	assert.notEqual(clearGate.out.hookSpecificOutput?.permissionDecision, 'deny');
+
+	const resumeClean = run('session-start', { source: 'resume', session_id: 'sess-resume-clean' });
+	assert.equal(resumeClean.status, 0, resumeClean.stderr);
+	assert.notEqual(resumeClean.out.decision, 'block', `clean HEAD resume session must allow: ${resumeClean.stdout}`);
+	assert.equal(baselineFiles().length, 2, 'resume session on clean HEAD must write its own baseline file');
+	const resumeGate = run('skill-gate', { tool_name: 'Skill', session_id: 'sess-resume-clean' });
+	assert.equal(resumeGate.status, 0, resumeGate.stderr);
+	assert.notEqual(resumeGate.out.decision, 'block', `skill-gate must pass for clean resume session: ${resumeGate.stdout}`);
+	assert.notEqual(resumeGate.out.hookSpecificOutput?.permissionDecision, 'deny');
+
+	// Establish an existing session_id baseline while HEAD is clean, for (c) below.
+	const existingStart = run('session-start', { source: 'startup', session_id: 'sess-existing-drift' });
+	assert.equal(existingStart.status, 0, existingStart.stderr);
+	assert.notEqual(existingStart.out.decision, 'block', `clean HEAD existing session startup must allow: ${existingStart.stdout}`);
+	const beforeDriftFiles = baselineFiles();
+	assert.equal(beforeDriftFiles.length, 3, 'existing session must write its own baseline file');
+	const beforeDriftSnapshots = new Map(beforeDriftFiles.map((f) => [f, fs.readFileSync(path.join(proj, '.git', f), 'utf8')]));
+
+	// (b) Uncommitted skill edit: new session_id with source='clear' or source='resume' MUST block fail-closed.
+	fs.writeFileSync(skillFile, '# Alpha\nUncommitted skill tamper.\n');
+	const clearDirty = run('session-start', { source: 'clear', session_id: 'sess-clear-dirty' });
+	assert.equal(clearDirty.out.decision, 'block', `uncommitted skill edit must block new clear session: ${clearDirty.stdout}`);
+	assert.equal(clearDirty.out.continue, false, 'blocked clear SessionStart must set continue: false');
+	assert.match(clearDirty.out.reason || '', /uncommitted skill drift|HEAD/i);
+	assert.equal(run('skill-gate', { tool_name: 'Skill', session_id: 'sess-clear-dirty' }).out.hookSpecificOutput?.permissionDecision, 'deny');
+
+	const resumeDirty = run('session-start', { source: 'resume', session_id: 'sess-resume-dirty' });
+	assert.equal(resumeDirty.out.decision, 'block', `uncommitted skill edit must block new resume session: ${resumeDirty.stdout}`);
+	assert.equal(resumeDirty.out.continue, false, 'blocked resume SessionStart must set continue: false');
+	assert.match(resumeDirty.out.reason || '', /uncommitted skill drift|HEAD/i);
+	assert.equal(run('skill-gate', { tool_name: 'Skill', session_id: 'sess-resume-dirty' }).out.hookSpecificOutput?.permissionDecision, 'deny');
+
+	// Blocked dirty clear/resume sessions must NOT have written any new baseline files.
+	assert.equal(baselineFiles().length, 3, 'blocked dirty clear/resume sessions must not write baseline files');
+
+	// (c) Existing session_id with mid-session drift: source='clear' (and 'resume') MUST still block and NEVER overwrite existing baseline.
+	const existingClearDrift = run('session-start', { source: 'clear', session_id: 'sess-existing-drift' });
+	assert.equal(existingClearDrift.out.decision, 'block', `existing session clear with mid-session drift must block: ${existingClearDrift.stdout}`);
+	assert.equal(existingClearDrift.out.continue, false, 'blocked existing clear session must set continue: false');
+
+	const existingResumeDrift = run('session-start', { source: 'resume', session_id: 'sess-existing-drift' });
+	assert.equal(existingResumeDrift.out.decision, 'block', `existing session resume with mid-session drift must block: ${existingResumeDrift.stdout}`);
+	assert.equal(existingResumeDrift.out.continue, false, 'blocked existing resume session must set continue: false');
+
+	for (const [f, content] of beforeDriftSnapshots.entries()) {
+		assert.equal(fs.readFileSync(path.join(proj, '.git', f), 'utf8'), content, `existing baseline ${f} must never be overwritten`);
+	}
+	assert.equal(run('skill-gate', { tool_name: 'Skill', session_id: 'sess-existing-drift' }).out.hookSpecificOutput?.permissionDecision, 'deny');
+});
