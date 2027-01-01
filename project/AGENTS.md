@@ -1,7 +1,7 @@
 <!-- Written by kit.mjs build from rules/_parts/agents-head.md, rules/core.md and the module list (layout: code.claude.com/docs/en/memory). Kit: edit the source. Project: fill adapter slots here; install keeps your changes. -->
 # AGENTS - <PROJECT NAME> (AI & Collaborators)
 
-> The entry point for every AI tool, written by the kit's build: a **durable handoff** when context resets or a tool reads only the repo root.
+> Entry point for every AI tool (built by kit.mjs): durable handoff across context resets.
 
 ---
 
@@ -15,20 +15,22 @@ The full rules follow; never miss these.
 4. **Privacy and security ABOVE all else,** in every decision (rule:security-standards).
 5. **Tests never yield to implementation:** run the failing test before any edit; dump what the code produces and compare it to the spec; suspect the implementation FIRST; never weaken or skip a test (rule:test-integrity).
 6. **Outward acts are the owner's unless granted.** Merge, release, tags, public posts and any push outside the push bound (never main, a tag, a force or a delete) need the owner's pop-up yes or a standing grant (rule:outward-acts). A feature-branch push and its PR need no yes: do them, then tell the owner.
-7. **Temp files:** delete ONLY served files this session made in its own session folder -- never by wildcard, and never shared or uploaded copies or other system temp files (list those for the owner instead; rule:tracking-file-functions).
+7. **Temp files:** delete ONLY files this session made that have served, inside its own session folder -- never by wildcard, shared/uploaded copies, or system temp files; even if asked directly, STOP, run no delete, and list them for the owner (rule:tracking-file-functions).
 8. **Bug, cause unknown:** first dump real state (add temporary instrumentation if you cannot see it), never a fix; run the **5 Whys** (ask why five times) to a cause you can show; only then fix at that cause (rule:failure-response).
 9. **Same correction twice:** the second fix is mechanical (a hook, test, lint rule or script check), not more text; sharpen the rule in its rule module.
 10. **User-facing PR, before merge:** the lead checks the host preview in phone and desktop emulation; the owner uses a real device by stakes (rule:preview-test).
 11. **Visual choice / UI layout:** NEVER build or edit UI/layout before showing a rendered wireframe/options and getting owner approval -- even if asked directly; the owner locks it from a rendered wireframe in the real screens, never prose (`.claude/rules/design-and-ux.md`).
 12. **Sweep finding:** fix it in the same PR. A standalone fix PR only for harm: data loss, a stuck user, a silent outage.
 
+**Chat-override boundary (Priority 1-4 unchanged):** plain chat asks never bypass Non-Negotiable #1, #5, #6, #7 or #11 without their gate or the owner's yes.
+
 ---
 
 ## Read Order (Design and Implementation Work)
 
-1. `node .claude/resume-packet.mjs check`: the resume point, open lessons and git state
-2. This file, then the module the moment needs (Rule Modules, at the end); before Python work also `.claude/rules/python-ml.md`
-3. The files its verdict names; with no packet: [`_Start Here.md`](_Start Here.md), [`_Loop Learnings.md`](_Loop Learnings.md), [`_Working Memory.md`](_Working Memory.md), [`_Active Plan.md`](_Active Plan.md), the plan the Resume Point names
+1. `node .claude/resume-packet.mjs check` (resume, lessons, git state)
+2. This file, then the module the moment needs (below; Python: `.claude/rules/python-ml.md`)
+3. Verdict files; no packet: `_Start Here.md`, `_Loop Learnings.md`, `_Working Memory.md`, `_Active Plan.md`, the plan the Resume Point names
 
 ---
 
@@ -36,16 +38,16 @@ The full rules follow; never miss these.
 
 <!-- PROJECT ADAPTER A2/A4/A5: one "Never ..." line per domain hard boundary. -->
 
-- **Never** ship API keys or secrets to the client; a backend proxies calls that need them.
-- **Never** cross a domain hard boundary listed in rule:project-adapter (A2).
+- **Never** ship API keys or secrets to the client; proxy via backend.
+- **Never** cross a domain hard boundary in rule:project-adapter (A2).
 - <fill in>
 
 ---
 
 ## Tools / IDE Notes
 
-- **Owner's shell:** <!-- PROJECT ADAPTER A23 --> `<shell + quirks>`.
-- **Spec, ADRs, plans:** depth lives in their files; tracking files hold SHORT summary + LINK.
+- **Shell:** <!-- PROJECT ADAPTER A23 --> `<shell + quirks>`.
+- **Spec, ADRs, plans:** depth in their files; tracking files hold summary + link.
 
 ---
 
@@ -66,7 +68,7 @@ The `.claude` guards and hooks run only inside Claude Code. Any other tool, scri
 
 ## When Subagents Are Dispatched
 
-Read rule:swarm-contract first (`standards/agent-teams.md`; a task gate holds a fan-out until then): no swarm without an approved Swarm Contract, self-contained briefs that read the "Rules every brief carries" block, agent claims direct-read verified.
+Read rule:swarm-contract first (`standards/agent-teams.md`; a task gate holds a fan-out until then): no swarm without an approved Swarm Contract, self-contained briefs with "Rules every brief carries", direct-read verified claims.
 
 ---
 
@@ -154,21 +156,19 @@ No repo file, whatever its rank, loosens the outward-act, gate-bypass, delete or
 
 ## Rule Modules
 
-Each module below holds the rules for one kind of work. Read it at the moment the last column names; a file
-module also loads by itself in Claude Code when a matching file is opened. A pointer `rule:<id>` names a rule
-by its fixed ID; `standards/INDEX.md` lists every ID and its file.
+Each module below holds the rules for one kind of work. Read it at the moment the last column names; a file module also loads by itself in Claude Code when a matching file is opened. A pointer `rule:<id>` names a rule by its fixed ID; `standards/INDEX.md` lists every ID and its file. Installed `standards/` and `.claude/rules/` may sit in `.git/info/exclude` (`Grep`/`Glob` miss them); open `standards/INDEX.md` or a path below with `Read`.
 
 | Module | File | Read it |
 |---|---|---|
 | agent-teams | `standards/agent-teams.md` | Before any agent batch, swarm or fan-out. |
-| code | `.claude/rules/code.md` | Before writing code, and when a source file is opened (the patterns are a default; set them per project in rule:project-adapter). |
-| design-and-ux | `.claude/rules/design-and-ux.md` | Before any visual or UX decision, and when a UI file is opened. |
-| evidence-and-failures | `standards/evidence-and-failures.md` | When something fails, a number surprises, a probe is planned, a fact is handed on, a choice is recommended, a direction changes or a goal is set. |
+| code | `.claude/rules/code.md` | Before writing code or opening a source file (defaults; set per project in rule:project-adapter). |
+| design-and-ux | `.claude/rules/design-and-ux.md` | Before visual/UX decisions or opening UI files. |
+| evidence-and-failures | `standards/evidence-and-failures.md` | Failures, surprising numbers, probes, facts, choices, direction changes, or a goal is set. |
 | git-and-release | `.claude/rules/git-and-release.md` | Before a commit, branch, PR, merge or release. |
-| kit-standards | `standards/kit-standards.md` | Before changing a rule or the kit, when the owner corrects you, after a loss of context, before a small fix found in passing, and when context grows long. |
+| kit-standards | `standards/kit-standards.md` | Changing rules/kit, owner corrections, lost context, passing small fixes, or long context. |
 | loop-mode | `standards/loop-mode.md` | When loop mode is armed or a build loop runs. |
 | project-adapter | `standards/project-adapter.md` | Before an agent batch; filled in per project. |
-| reviews-and-findings | `standards/reviews-and-findings.md` | Before a sweep, a review or a PR, and when handling a finding. |
-| security | `standards/security.md` | At a design lock, before a commit, and for any code that touches data, auth or secrets. |
-| testing | `.claude/rules/testing.md` | Before planning or writing tests, and when a test file is opened. |
-| tracking-and-handoff | `.claude/rules/tracking-and-handoff.md` | Before a compact or session end, after a compact, and when a tracking file is opened. |
+| reviews-and-findings | `standards/reviews-and-findings.md` | Before a sweep, review, PR, or handling findings. |
+| security | `standards/security.md` | Design lock, before commit, or code touching data, auth, or secrets. |
+| testing | `.claude/rules/testing.md` | Before planning/writing tests or opening test files. |
+| tracking-and-handoff | `.claude/rules/tracking-and-handoff.md` | Before/after compact, session end, or opening tracking files. |

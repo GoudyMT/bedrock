@@ -26,6 +26,8 @@ import {
 import safeSpawn from './safe-spawn.cjs';
 import { evaluateShadowWindow, GRADUATION_MIN_RUNS } from './shadow-graduation.mjs';
 import { runDirectly } from './tool-helpers.cjs';
+import { resolveCommonDir } from './kit-tools-util-core.mjs';
+import { discoverAgentTelemetry } from './agent-telemetry-discover.mjs';
 
 export const STREAM_READERS_SCHEMA_VERSION = 1;
 export const MAX_STREAM_LOG_BYTES = SAFE_READ_MAX_BYTES;
@@ -414,6 +416,38 @@ export function readAgentsStream(opts = {}) {
 		}
 	}
 
+	let liveTelemetry = [];
+	if (Array.isArray(cfg.agentTelemetry)) {
+		liveTelemetry = cfg.agentTelemetry.filter((t) => isObject(t));
+	} else if (!cfg.contextSources && cfg.discoverTelemetry !== false) {
+		try {
+			liveTelemetry = discoverAgentTelemetry({
+				root,
+				commonDir: commonDirOf(cfg),
+				env,
+				platform: cfg.platform,
+				fs: cfg.fs,
+				maxBytes: cap,
+				...(Array.isArray(cfg.contextSearchDirs) ? { dirs: cfg.contextSearchDirs } : {}),
+			});
+		} catch {
+			liveTelemetry = [];
+		}
+	}
+	const hasLiveTelemetry = liveTelemetry.length > 0;
+	if (hasLiveTelemetry) {
+		for (const t of liveTelemetry) {
+			const cleanId = sanitizeOpt(t.id, 64);
+			if (!cleanId) continue;
+			const seat = ensureSeat(cleanId, 'agent', null);
+			if (typeof t.model === 'string' && t.model) seat.model = sanitizeOpt(t.model, 64) || seat.model;
+			if (typeof t.contextPct === 'number' && Number.isFinite(t.contextPct)) seat.contextPct = t.contextPct;
+			if (typeof t.cacheHitPct === 'number' && Number.isFinite(t.cacheHitPct)) seat.cacheHitPct = t.cacheHitPct;
+			if (typeof t.contextTokens === 'number' && Number.isFinite(t.contextTokens)) seat.contextTokens = t.contextTokens;
+			if (typeof t.updatedAt === 'string' && t.updatedAt) seat.lastAt = sanitizeOpt(t.updatedAt, 40) || seat.lastAt;
+		}
+	}
+
 	const statusRank = (s) => (s === 'active' ? 0 : s === 'done' ? 1 : 2);
 	const agents = Object.values(seats)
 		.sort((a, b) => (statusRank(a.status) !== statusRank(b.status)
@@ -461,7 +495,8 @@ export function readAgentsStream(opts = {}) {
 		agents,
 		keeperConfig: { keeperEnabled, maxPings },
 		spend,
-		gaps: { perAgentTelemetry: true },
+		telemetry: liveTelemetry,
+		gaps: { perAgentTelemetry: !hasLiveTelemetry },
 		skippedLines: ev.skippedLines,
 		truncated: ev.truncated || leaseRes.truncated || spendRes.truncated || cfgRes.truncated,
 		symlinkBlocked: ev.symlinkBlocked || leaseRes.symlinkBlocked || spendRes.symlinkBlocked || cfgRes.symlinkBlocked,
@@ -1426,20 +1461,6 @@ export function buildStreamReadersSnapshot(opts = {}) {
 }
 
 export const buildAllStreams = buildStreamReadersSnapshot;
-
-function resolveCommonDir(root) {
-	if (typeof root !== 'string' || !root.trim()) return null;
-	const r = safeSpawn.gitRead(root, ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
-	if (r && r.status === 0 && typeof r.stdout === 'string' && r.stdout.trim()) {
-		return path.resolve(root, r.stdout.trim());
-	}
-	const dotGit = path.join(root, '.git');
-	try {
-		return fs.statSync(dotGit).isDirectory() ? dotGit : null;
-	} catch {
-		return null;
-	}
-}
 
 /** Standalone read-only CLI entrypoint: node user/kit-tools/stream-readers.mjs [--root <dir>] [--stream <id>] [--json]. */
 export function main(argv = process.argv.slice(2)) {

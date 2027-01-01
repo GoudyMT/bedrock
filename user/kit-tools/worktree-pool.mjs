@@ -3,21 +3,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fileKey } from './kit-tools-util-core.mjs';
 
 const DEFAULT_SLOTS = 4;
 const DEFAULT_SHARDS = 4;
-
-// Same spelling rule as the ready queue: POSIX normalize and reject absolute or parent-escaping paths.
-function fileKey(f) {
-	if (typeof f !== 'string') throw new Error('invalid file path');
-	const raw = f.trim().replace(/\\/g, '/');
-	if (!raw || raw.startsWith('/') || /^[a-zA-Z]:/.test(raw)) throw new Error('invalid file path');
-	const norm = path.posix.normalize(raw).replace(/\/+$/, '');
-	if (!norm || norm === '.' || norm === '..' || norm.startsWith('../') || norm.startsWith('/')) {
-		throw new Error('invalid file path');
-	}
-	return norm.toLowerCase();
-}
 
 /**
  * A pool of reusable slots, where no two active slots hold the same file.

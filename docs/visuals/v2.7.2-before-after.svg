@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 460" role="img" aria-labelledby="title desc">
+  <title id="title">Bedrock 2.7.2 Before and After</title>
+  <desc id="desc">Measured comparison showing duplicate groups dropping from 41 to 0, rulebook headroom growing from 48 to 204 bytes, all 4 remaining live emitters connected, and patch-only follow-up checks enforced.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f6f8fa; }
+      .panel { fill: #ffffff; stroke: #d0d7de; stroke-width: 1; }
+      .before-hdr { fill: #fdf2f2; stroke: #e6c6c6; stroke-width: 1; }
+      .after-hdr { fill: #eefaf1; stroke: #a7e0b7; stroke-width: 1; }
+      .row-line { stroke: #eaedf0; stroke-width: 1; }
+      .h1 { font-family: system-ui, -apple-system, sans-serif; font-size: 22px; font-weight: 700; fill: #1f2328; }
+      .sub { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; fill: #57606a; }
+      .col-title { font-family: system-ui, -apple-system, sans-serif; font-size: 14px; font-weight: 700; fill: #1f2328; }
+      .metric { font-family: system-ui, -apple-system, sans-serif; font-size: 14px; font-weight: 700; fill: #1f2328; }
+      .val-before { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; fill: #8c2d2d; }
+      .val-after { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; font-weight: 600; fill: #1a6b35; }
+      .note { font-family: system-ui, -apple-system, sans-serif; font-size: 12px; fill: #57606a; }
+      .foot { font-family: system-ui, -apple-system, sans-serif; font-size: 11px; fill: #656d76; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="960" height="460" rx="12"/>
+
+  <text class="h1" x="36" y="48">Bedrock 2.7.2 Before and After</text>
+  <text class="sub" x="36" y="72">Key measured improvements between the previous release and this build.</text>
+
+  <rect class="panel" x="36" y="98" width="888" height="292" rx="10"/>
+
+  <text class="col-title" x="58" y="130">Area</text>
+  <rect class="before-hdr" x="320" y="110" width="276" height="32" rx="6"/>
+  <text class="col-title" x="340" y="131">Before (2.7.1)</text>
+  <rect class="after-hdr" x="616" y="110" width="286" height="32" rx="6"/>
+  <text class="col-title" x="636" y="131">After (2.7.2)</text>
+
+  <line class="row-line" x1="56" y1="154" x2="904" y2="154"/>
+  <text class="metric" x="58" y="182">Duplicate code groups</text>
+  <text class="note" x="58" y="200">Across hooks, skills, audits, and tools</text>
+  <text class="val-before" x="340" y="188">41 duplicate groups (667 lines)</text>
+  <text class="val-after" x="636" y="188">0 duplicate groups, 0 dead exports</text>
+
+  <line class="row-line" x1="56" y1="214" x2="904" y2="214"/>
+  <text class="metric" x="58" y="242">Rulebook cap headroom</text>
+  <text class="note" x="58" y="260">Space remaining under 20,000 byte limit</text>
+  <text class="val-before" x="340" y="248">48 bytes remaining (19,952 bytes)</text>
+  <text class="val-after" x="636" y="248">204 bytes remaining (19,796 bytes)</text>
+
+  <line class="row-line" x1="56" y1="274" x2="904" y2="274"/>
+  <text class="metric" x="58" y="302">Live dashboard emitters</text>
+  <text class="note" x="58" y="320">Sweep, scorecard, memory, and usage feeds</text>
+  <text class="val-before" x="340" y="308">4 remaining feeds had fallback gaps</text>
+  <text class="val-after" x="636" y="308">All 4 wired (49 of 49 live emitters)</text>
+
+  <line class="row-line" x1="56" y1="334" x2="904" y2="334"/>
+  <text class="metric" x="58" y="362">Follow-up verification</text>
+  <text class="note" x="58" y="380">Round 2 and later scope enforcement</text>
+  <text class="val-before" x="340" y="368">Written guidance only</text>
+  <text class="val-after" x="636" y="368">Patch-only scope enforced mechanically</text>
+
+  <rect class="panel" x="36" y="404" width="888" height="38" rx="8"/>
+  <text class="foot" x="54" y="427">Every improvement above is backed by automated checks in this release with zero new external packages.</text>
+</svg>

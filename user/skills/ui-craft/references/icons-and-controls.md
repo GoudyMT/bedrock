@@ -48,6 +48,7 @@ Why: a control people miss, cannot name or can only reach by hover is a control 
   - the shortcut, if any, follows the label in the tooltip, platform-aware (Cmd on Mac, Ctrl elsewhere);
   - the control is square and meets the hit area above;
   - toggles expose state (`aria-pressed`), grouped under a labelled `role="group"`.
+- **Uniform icon sizes and gap:** keep one size per context (`16px` inline with 14/16px text, `20px` in toolbars and nav) and a `6-8px` gap between an icon and its text.
 - **Decorative icons** next to text take `aria-hidden="true"`. An illustration built in code is either
   `aria-hidden` or `role="img"` with an `aria-label`; it is not selectable (`user-select: none`) and takes no
   pointer events.
@@ -59,6 +60,7 @@ Why: a control people miss, cannot name or can only reach by hover is a control 
 - **Tooltips hold no task-critical information;** touch users may never see them.
 - **Submenus forgive diagonal movement:** a safe triangle between the parent item and the submenu keeps it open
   while the pointer travels.
+- **Nested menus indent 12-16px per level** (tree lists included), so hierarchy reads clearly without extra borders or dividers.
 - **Menus and selects** have a visible, tappable trigger; the keys are in
   [keyboard-and-focus.md](keyboard-and-focus.md).
 
@@ -74,3 +76,4 @@ selected where it toggles. Selection never changes font weight
 - [ ] Nothing needs hover; hover styles are gated to fine pointers.
 - [ ] Every icon-only button has a name, a hover-and-focus tooltip and a square target.
 - [ ] Checkbox and radio rows are clickable end to end.
+- [ ] Icons keep uniform sizes (16/20px) with a 6-8px icon-text gap; nested menus indent 12-16px per level.

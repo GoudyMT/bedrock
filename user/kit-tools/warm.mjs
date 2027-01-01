@@ -10,6 +10,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isPrintableAsciiBuffer } from './tool-helpers.cjs';
+import { emitCtxKnee, emitScorecardMetrics } from './event-log.mjs';
 
 const _require = createRequire(import.meta.url);
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -455,6 +456,99 @@ export function summarizeTurnGrowth(file) {
 		callTurn: sizes.length / turns,
 		shChars,
 	};
+}
+
+/**
+ * Summarizes prompt-cache reuse and cache-write tokens across unique assistant messages in a transcript JSONL.
+ */
+export function summarizeCacheMetrics(file) {
+	const raw = fs.readFileSync(file, 'utf8');
+	const claudeCalls = new Map();
+	let anonCount = 0;
+	let gInput = 0;
+	let gRead = 0;
+	let gCalls = 0;
+	for (const line of raw.split('\n')) {
+		if (!line.trim()) continue;
+		let row;
+		try { row = JSON.parse(line); } catch { continue; }
+		if (!row || typeof row !== 'object') continue;
+		if (row.type === 'PLANNER_RESPONSE') {
+			const u = row.usageMetadata && typeof row.usageMetadata === 'object' ? row.usageMetadata : null;
+			if (u) {
+				const prompt = count(u.promptTokenCount);
+				const cached = count(u.cachedContentTokenCount);
+				gRead += cached;
+				gInput += Math.max(0, prompt - cached);
+				gCalls += 1;
+			}
+			continue;
+		}
+		const m = row.message;
+		if (m && m.role === 'assistant' && m.usage) {
+			const id = m.id || `__anon_${++anonCount}`;
+			claudeCalls.set(id, m.usage);
+		}
+	}
+	let inputTokens = gInput;
+	let cacheReadTokens = gRead;
+	let cacheCreationTokens = 0;
+	for (const u of claudeCalls.values()) {
+		inputTokens += count(u.input_tokens);
+		cacheReadTokens += count(u.cache_read_input_tokens);
+		cacheCreationTokens += count(u.cache_creation_input_tokens);
+	}
+	const calls = claudeCalls.size + gCalls;
+	const denom = inputTokens + cacheReadTokens + cacheCreationTokens;
+	return {
+		subHitPct: denom > 0 ? Math.round((cacheReadTokens / denom) * 1000) / 10 : null,
+		subCwTok: Math.round(cacheCreationTokens),
+		cacheReadTokens: Math.round(cacheReadTokens),
+		inputTokens: Math.round(inputTokens),
+		cacheCreationTokens: Math.round(cacheCreationTokens),
+		calls,
+	};
+}
+
+/**
+ * Emits turn-growth (tokTurn, callTurn, shChars), cache (subHitPct, subCwTok), and optional ctx-knee (.pct)
+ * events to <common>/kit-events.jsonl from a transcript JSONL.
+ */
+export function emitTurnAndCacheMetrics(common, file, opts = {}) {
+	const growth = summarizeTurnGrowth(file);
+	const cache = summarizeCacheMetrics(file);
+	const event = emitScorecardMetrics(common, {
+		kind: opts.kind || 'handback',
+		role: opts.role,
+		unit: opts.unit,
+		buildKey: opts.buildKey,
+		evRef: opts.evRef,
+		at: opts.at,
+		tokTurn: growth.tokTurn,
+		callTurn: growth.callTurn,
+		shChars: growth.shChars,
+		...(cache.subHitPct !== null ? { subHitPct: cache.subHitPct } : {}),
+		...(cache.calls > 0 ? { subCwTok: cache.subCwTok } : {}),
+	}, { bestEffort: opts.bestEffort === true, env: opts.env });
+	let knee = null;
+	const limit = Number(opts.limit);
+	if (Number.isFinite(limit) && limit > 0) {
+		const meter = liveContextMeter(file);
+		const fence = evaluateKneeFence({ tokens: meter.tokens, limit });
+		if (fence.pct >= 85) {
+			knee = emitCtxKnee(common, {
+				role: opts.role,
+				tokens: meter.tokens,
+				limit,
+				pct: fence.pct,
+				buildKey: opts.buildKey,
+				evRef: opts.evRef,
+				at: opts.at,
+				msg: fence.msg,
+			}, { bestEffort: opts.bestEffort === true, env: opts.env });
+		}
+	}
+	return { ok: Boolean(event && event.ok), growth, cache, knee, event };
 }
 
 const unitNum = (id) => { const m = /^U(\d+)$/i.exec(String(id || '').trim()); return m ? Number(m[1]) : null; };
@@ -903,6 +997,18 @@ function main(argv) {
 	}
 	const row = { kind: 'reset', agent: flags.agent, role: flags.role, tokens, reason: flags.reason, at: new Date().toISOString() };
 	fs.appendFileSync(flags.log, `${JSON.stringify(row)}\n`);
+	try {
+		const commonDir = gitCommonDir(process.cwd());
+		if (commonDir && WARM_LIMIT > 0) {
+			emitCtxKnee(commonDir, {
+				role: flags.role,
+				tokens,
+				limit: WARM_LIMIT,
+				at: row.at,
+				msg: flags.reason,
+			}, { bestEffort: true });
+		}
+	} catch { /* fail-open telemetry */ }
 	try {
 		emitEvt0401Shadow({
 			source: 'warm',

@@ -50,7 +50,9 @@ code, run the project's scripts and commit locally in your worktree.
    fails for the RIGHT reason: an assertion about the missing behaviour, not a syntax error, an import
    error or a crash.
 4. **Green.** Write the least code that passes. Run the unit's tests, at most 2 test files per run (the test-scope
-   hook refuses more), and the brief's checks (type-check, lint). Show real counts. When the brief gives your unit a share of a size budget, build
+   hook refuses more), and the brief's checks (type-check, lint). Before committing, run shift-left checks:
+   `node scripts/test-check.mjs --files <1..2 test files>` (bounded K150 carveout, no `--strict` or `--all`) and
+   `node scripts/verify.mjs --lane-parity` (ASCII, syntax, twins, and bounded static test-check). Show real counts. When the brief gives your unit a share of a size budget, build
    and run the brief's size checks: the unit is done only inside its share. Over it, trim what does no work
    and measure each trim; never raise a limit - report the shortfall.
 5. **Prove each test can fail.** For each new behaviour, break the code on purpose with an exact-string

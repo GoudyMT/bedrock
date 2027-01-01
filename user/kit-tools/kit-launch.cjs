@@ -21,6 +21,7 @@ const path = require('path');
 const crypto = require('crypto');
 const Module = require('module');
 const { spawnSync } = require('child_process');
+const { hasLink } = require('./kit-tools-util-core.mjs');
 // K176: the owner's yes from a cloud card, as a one-time grant. Without its file no grant lifts anything.
 const grant = (() => { try { return require('./owner-grant.cjs'); } catch { return { lift: (a) => a, runsGrantTool: () => null }; } })();
 
@@ -134,7 +135,15 @@ function validateHookOnFailure(s, opts = {}) {
 		const groups = Array.isArray(hooks[event]) ? hooks[event] : [];
 		for (const g of groups) {
 			for (const h of g && Array.isArray(g.hooks) ? g.hooks : []) {
-				if (h && (!kitOnlyOnFailure || isKitHookEntry(h)) && h.onFailure !== 'block') return `${event} hook entry lacks onFailure: "block" (K216)`;
+				if (!h) continue;
+				if (h.type === 'mcp_tool') {
+					if (h.onFailure !== 'block') return `${event} mcp_tool hook entry lacks onFailure: "block" (K216)`;
+					if (typeof h.timeout !== 'number' || !Number.isFinite(h.timeout) || h.timeout <= 0 || h.timeout > 10) {
+						return `${event} mcp_tool hook entry timeout (${h.timeout}) must be <= 10s`;
+					}
+					continue;
+				}
+				if ((!kitOnlyOnFailure || isKitHookEntry(h)) && h.onFailure !== 'block') return `${event} hook entry lacks onFailure: "block" (K216)`;
 			}
 		}
 	}
@@ -253,6 +262,12 @@ function validateHookTextFallback(body) {
 	for (const event of BLOCKING_HOOK_EVENTS) {
 		for (const sec of extractEventSections(body, event)) {
 			for (const leaf of extractHookLeaves(sec)) {
+				if (/"type"\s*:\s*"mcp_tool"/.test(leaf)) {
+					if (!/"onFailure"\s*:\s*"block"/.test(leaf)) return `${event} mcp_tool hook entry lacks onFailure: "block" (K216)`;
+					const tm = /"timeout"\s*:\s*(-?\d+(?:\.\d+)?)/.exec(leaf);
+					if (!tm || Number(tm[1]) <= 0 || Number(tm[1]) > 10) return `${event} mcp_tool hook entry timeout must be <= 10s`;
+					continue;
+				}
 				if (!isKitLeaf(leaf)) continue;
 				if (!/"onFailure"\s*:\s*"block"/.test(leaf)) return `${event} hook entry lacks onFailure: "block" (K216)`;
 			}
@@ -1606,25 +1621,6 @@ function runClaudeMemoryAdapter(input, opts = {}) {
 		tool_input: (input && input.tool_input && typeof input.tool_input === 'object') ? input.tool_input : {},
 		session_id: String((input && input.session_id) || ''),
 	}, { claudeHome: HOME, ...opts });
-}
-
-// macOS keeps /var, /tmp and /etc as the system's own links into /private.
-const systemLink = (p) => process.platform === 'darwin' && ['/var', '/tmp', '/etc'].includes(p);
-
-// Whether any existing part of a path is a link or a junction, a dangling one included. A part that cannot be read
-// counts as one.
-function hasLink(p) {
-	let cur = path.resolve(p);
-	for (;;) {
-		try {
-			if (fs.lstatSync(cur).isSymbolicLink() && !systemLink(cur)) return true;
-		} catch (e) {
-			if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return true;
-		}
-		const up = path.dirname(cur);
-		if (up === cur) return false;
-		cur = up;
-	}
 }
 
 // The lift stands whatever happens; a record it could not write leaves one row in the git folder's open log.

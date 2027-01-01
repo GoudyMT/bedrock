@@ -69,6 +69,8 @@ Before any swarm (a sweep, a red-team, any fanout) write this table as a contrac
 
 **Team mechanics:** briefs carry a searched collision list and the base commit and forbid remote acts; a resumed agent keeps its old role text (new rules go in the message); a worktree does not isolate git config or refs - a writing probe runs in a scratch clone, strict shell mode, top-level path proved first; integrate by cherry-pick with a blob check per file, then remove the worktree and branch and say so; after two FIX rounds the lead finishes the unit. Durable tools live in a gitignored tools folder.
 
+**Team review hardening:** subagents edit only in a linked worktree (`git-dir != git-common-dir`); `edit-on-main.cjs` and `edit-fence.cjs` block subagent writes to the main checkout even on a feature branch. `mcp_tool` hooks in `settings.json` and `settings.local.json` require `onFailure: "block"` and `timeout <= 10`. Broad unscoped prompts without `File:`/`Symptom:`/`Expected:` lines log a non-blocking shadow row (`n >= 10`). `Stop` and `SubagentStop` hooks block only with exit `2` and stderr (`round-zero.mjs` flags exit `1`). `effort-policy` enforces in `holds.json`.
+
 ## Where Work Runs {#where-work-runs}
 
 A cloud worker does only fixed jobs: tests, builds, gate checks, research, read-only review. Only where the owner has turned cloud push on (off by default, rule:project-adapter), a cloud build thread may push its own feature branch once `node .claude/secret-shapes.mjs` passes. Installs, sweeps, the PR and release verification stay on the owner's PC. A worker runs only through `worker.mjs`, on the owner's branch, from `_Templates/_Worker Brief Template.md`. Why: a cloud thread loads no repo hooks.

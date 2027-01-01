@@ -1,7 +1,7 @@
 ---
 id: kit-standards
 load: on-demand
-when: Before changing a rule or the kit, when the owner corrects you, after a loss of context, before a small fix found in passing, and when context grows long.
+when: Changing rules/kit, owner corrections, lost context, passing small fixes, or long context.
 tags:
   correction-loop: owner correction, corrected, capture a rule, memory file, lost context, new chat, recover
   kit-standards: kit, methodology, change a rule, briefs, one home, improvement report, process gap, kit gap, missing kit, kit gate, context window, tokens, load, size, tool loadout, exact wording, word pins, fix without asking, small fixes

@@ -95,11 +95,29 @@ function hasHardLinks(file) {
 	} catch { return false; }
 }
 
-function judge(file) {
+function isMainWorktree(top) {
+	const res = git(top, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir']);
+	if (res.status !== 0) return false;
+	const lines = String(res.stdout || '').trim().split(/\r?\n/).filter(Boolean);
+	if (lines.length < 2) return false;
+	const norm = (p) => {
+		const r = path.resolve(p).replace(/\\/g, '/').replace(/\/+$/, '');
+		return process.platform === 'win32' ? r.toLowerCase() : r;
+	};
+	return norm(lines[0]) === norm(lines[1]);
+}
+
+function judge(file, isSubagent = false) {
 	let dir = path.dirname(file);
 	while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
 	const top = worktreeTop(dir);
 	if (!top) return null;
+	const rel = path.relative(top, file).replace(/\\/g, '/');
+	if (rel === '' || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return null;
+	if (isSubagent && isMainWorktree(top)) {
+		if (!/^\.git(\/|$)/i.test(rel) && git(top, ['check-ignore', '--quiet', '--', rel]).status === 0) return null;
+		return deny(`edit-on-main: subagent write to main checkout (${rel.slice(-40)}) is blocked; use a linked worktree`);
+	}
 	const head = git(top, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
 	// Status 1 is a detached HEAD; any other failure means the branch cannot be told, so the edit is held.
 	if (head.status === 1) return null;
@@ -107,8 +125,6 @@ function judge(file) {
 	const branch = head.stdout.trim();
 	if (branch !== 'main') return null;
 	// check-ignore answers 0 only for an untracked ignored path, so a tracked file under an ignore rule stays held.
-	const rel = path.relative(top, file).replace(/\\/g, '/');
-	if (rel === '' || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return null;
 	// A hard link shares its inode with a path that may sit anywhere, so a linked record gets no exemption.
 	if (TRACKING_RECORD.test(rel) && hasHardLinks(file)) return deny(`edit-on-main: ${rel.slice(-48)} has hard links; first run: git switch -c feat/<name>`);
 	if (TRACKING_RECORD.test(rel)) return null;
@@ -116,13 +132,13 @@ function judge(file) {
 	return deny(`edit-on-main: ${rel.slice(-48)} is on main; first run: git switch -c feat/<name>`);
 }
 
-function judgePath(raw, cwd) {
+function judgePath(raw, cwd, isSubagent = false) {
 	const norm = normalizeTargetPath(raw);
 	if (norm.unmapped) return deny('edit-on-main: cannot verify branch of network or device path; edit via local worktree path on a feature branch');
 	const full = path.resolve(cwd, norm.path);
 	// Both the name and what it links to are read, so a link into a main worktree is held too.
 	const real = realTarget(full);
-	return judge(real) || (real === full ? null : judge(full));
+	return judge(real, isSubagent) || (real === full ? null : judge(full, isSubagent));
 }
 
 /**
@@ -140,10 +156,11 @@ function check(input, opts = {}) {
 	const tool = String(input.tool_name || '');
 	const t = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
 	const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
+	const isSubagent = Boolean(input.agent_id || (input.agent_type && String(input.agent_type).trim()));
 	if (WRITES.test(tool)) {
 		const named = t.file_path || t.notebook_path || t.path;
 		if (typeof named !== 'string' || named === '') return null;
-		return judgePath(named, cwd);
+		return judgePath(named, cwd, isSubagent);
 	}
 	if (SHELL_TOOLS.test(tool)) {
 		const command = String(t.command ?? t.CommandLine ?? '');
@@ -151,12 +168,12 @@ function check(input, opts = {}) {
 		const swt = typeof opts.shellWriteTargets === 'function' ? opts.shellWriteTargets : loadWhyRule().shellWriteTargets;
 		const targets = swt(command, cwd);
 		for (const w of targets.writes || []) {
-			const verdict = judgePath(w, cwd);
+			const verdict = judgePath(w, cwd, isSubagent);
 			if (verdict) return verdict;
 		}
 		// A write target the guard cannot read could be any file, so on a main worktree it is held like a tracked edit.
 		const unreadable = (targets.blind || []).length + (targets.dynamic || []).length;
-		if (unreadable && judge(path.join(path.resolve(cwd), '.kit-unreadable-shell-target'))) {
+		if (unreadable && judge(path.join(path.resolve(cwd), '.kit-unreadable-shell-target'), isSubagent)) {
 			return deny('edit-on-main: a shell write to a target the guard cannot read is on main; first run: git switch -c feat/<name>');
 		}
 		return null;

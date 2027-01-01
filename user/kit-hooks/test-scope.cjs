@@ -836,8 +836,8 @@ function testRun(words, vars = null, opts = null, depth = 0) {
 		const base = script ? path.basename(posix(script)) : '';
 		if (base === 'test-check.mjs') {
 			const rest = args.slice(args.indexOf(script) + 1);
-			if (rest.includes('--static-only') && !rest.includes('--windows')) return null;
-			return { what: `${base} (a CI-only check)`, never: true };
+			const fault = boundedTestCheckFault(rest);
+			return fault ? { what: fault, never: true } : null;
 		}
 		if (/^(mutation-check|ci-install-check)\.mjs$/.test(base)) return { what: `${base} (a CI-only check)`, never: true };
 		if (base === 'test-run.mjs') {
@@ -894,6 +894,45 @@ function testRun(words, vars = null, opts = null, depth = 0) {
 	// A go package is a folder: it is marked dir so the check reads it as one (a path resolve drops a trailing slash).
 	if (prog === 'go' && args[0] === 'test') return finish({ what: 'go test', files: files(args.slice(1)).filter((f) => !f.endsWith('...')).map((f) => `dir:${f.replace(/\/$/, '')}`) });
 	if (/^(cargo|dotnet)$/.test(prog) && args[0] === 'test') return args.length > 1 ? null : { what: `${prog} test`, files: [] };
+	return null;
+}
+
+function boundedTestCheckFault(rest) {
+	if (rest.includes('--static-only') && !rest.includes('--windows')) return null;
+	const rawValues = [];
+	let hasFiles = false;
+	for (let k = 0; k < rest.length; k++) {
+		const a = rest[k];
+		if (a === '--files') {
+			hasFiles = true;
+			const v = rest[k + 1];
+			if (!v || v.startsWith('-')) return 'test-check.mjs --files requires 1..2 file paths';
+			rawValues.push(v);
+			k++;
+			continue;
+		}
+		if (a.startsWith('--files=')) {
+			return 'test-check.mjs --files= is not accepted; use space-separated --files <path>';
+		}
+		if (/^--(strict|all|windows|slice|record)(=|$)/.test(a)) {
+			return `test-check.mjs ${a} (unbounded or CI-only flag)`;
+		}
+		if (a.startsWith('-') && !/^--(json|a1-only|static-only)$/.test(a)) {
+			return `test-check.mjs ${a} (flag not allowed in bounded local run)`;
+		}
+	}
+	if (!hasFiles) return 'test-check.mjs (a CI-only check)';
+	const entries = rawValues.flatMap((v) => v.split(',')).map((s) => s.trim());
+	if (entries.length === 0 || entries.length > MAX_FIX_FILES) {
+		return `test-check.mjs --files (${entries.length} files exceeds K150 cap of ${MAX_FIX_FILES})`;
+	}
+	for (const entry of entries) {
+		const norm = posix(entry);
+		if (!norm) return 'test-check.mjs --files has an empty entry';
+		if (/[*?[\]{}$`%!]/.test(norm)) return `test-check.mjs --files rejects wildcard or expansion in ${entry}`;
+		if (path.isAbsolute(entry) || norm.startsWith('/') || /^[A-Za-z]:/.test(norm)) return `test-check.mjs --files rejects absolute path ${entry}`;
+		if (norm.split('/').includes('..')) return `test-check.mjs --files rejects traversal in ${entry}`;
+	}
 	return null;
 }
 

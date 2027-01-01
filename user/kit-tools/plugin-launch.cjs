@@ -22,6 +22,7 @@ const crypto = require('crypto');
 const os = require('os');
 const Module = require('module');
 const { spawnSync } = require('child_process');
+const { hasLink, hasInversion } = require(fs.existsSync(path.join(__dirname, 'kit-tools-util-core.mjs')) ? './kit-tools-util-core.mjs' : './kit-tools/kit-tools-util-core.mjs');
 
 const ROOT = __dirname;
 const WIN = process.platform === 'win32';
@@ -250,25 +251,6 @@ function hookError(root, id, error, where, payload) {
 	return helper.onError(id, error, where, payload);
 }
 
-// macOS keeps /var, /tmp and /etc as the system's own links into /private.
-const systemLink = (p) => process.platform === 'darwin' && ['/var', '/tmp', '/etc'].includes(p);
-
-// Whether any existing part of a path is a link or a junction, a dangling one included. A part that cannot be read
-// counts as one.
-function hasLink(p) {
-	let cur = path.resolve(p);
-	for (;;) {
-		try {
-			if (fs.lstatSync(cur).isSymbolicLink() && !systemLink(cur)) return true;
-		} catch (e) {
-			if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return true;
-		}
-		const up = path.dirname(cur);
-		if (up === cur) return false;
-		cur = up;
-	}
-}
-
 // The git common dir of `where`, from fs reads only (no child process, as hook-error.cjs reads it); null when `where` is in
 // no repo, or when a link leads to it: nothing is written through one.
 function commonDirFs(from) {
@@ -324,19 +306,6 @@ function budgetsFor(hostMs = 10000) {
 		try1: { outerMs: try1Outer, innerMs: try1Role, roleHookMs: try1Role, promptHookMs: try1Prompt },
 		try2: { outerMs: try2Outer, innerMs: try2Role, roleHookMs: try2Role, promptHookMs: try2Prompt },
 	};
-}
-
-function hasInversion(b) {
-	if (!b || typeof b !== 'object' || !b.try1 || !b.try2) return true;
-	const nums = [b.hostMs, b.totalMs, b.hostMarginMs, b.try1.outerMs, b.try1.innerMs, b.try2.outerMs, b.try2.innerMs];
-	if (!nums.every((n) => typeof n === 'number' && Number.isFinite(n))) return true;
-	if (b.hostMs <= 0 || b.totalMs <= 0 || b.hostMarginMs <= 0) return true;
-	if (b.totalMs + b.hostMarginMs > b.hostMs) return true;
-	if (b.try1.innerMs <= 0 || b.try2.innerMs <= 0) return true;
-	if (b.try1.innerMs >= b.try1.outerMs || b.try2.innerMs >= b.try2.outerMs) return true;
-	if (b.try2.innerMs > b.try1.innerMs || b.try2.outerMs > b.try1.outerMs) return true;
-	if (b.try1.outerMs + b.try2.outerMs > b.totalMs) return true;
-	return false;
 }
 
 const HARNESS_LATCH_FILE = 'harness-signals-rollback.json';

@@ -20,6 +20,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { shadowCanon, ensurePlainShadowDir } = require('./hook-shadow-core.cjs');
 
 const LOG = 'kit-agent-model.log';
 const ROUNDS = 'kit-check-rounds.log';
@@ -2055,6 +2056,10 @@ function check(input) {
 		// EVT-0485 C2: fail-open production shadow row for C4 agent-model portability (never alters primary verdict).
 		const shadowRole = spawnTool ? (effortRoleOf(type, prompt, swarmSpawn) || String(type || 'unknown')) : '';
 		if (spawnTool) {
+			const broadWhy = broadPromptFlag(prompt);
+			if (broadWhy) {
+				logRow(cwd, { type, model: logModel, want: null, why: broadWhy, code: 'BROAD_PROMPT_SHADOW', shadow: true, soakMin: 10 }, { mode: 'log' });
+			}
 			emitC4PortabilityShadow({ role: shadowRole, model: model || want || 'default', wouldDeny: Boolean(verdict.text || whys.length), ok: !c4HookFault, hookFault: c4HookFault, canary: false });
 		}
 		// Effort Default = Medium (NG #127): the effort-policy hold, its own mode. Log mode writes a wouldDeny row and lets the
@@ -2616,37 +2621,9 @@ function shadowRedact(val, max = 96, fallback = 'unknown') {
 	s = s.replace(/[^\x20-\x7e]/g, '?').trim().slice(0, max);
 	return s || fallback;
 }
-function shadowCanon(v) {
-	if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
-	if (typeof v === 'number') return Number.isFinite(v) ? JSON.stringify(v) : 'null';
-	if (Array.isArray(v)) return `[${v.map(shadowCanon).join(',')}]`;
-	if (v && typeof v === 'object') {
-		return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${shadowCanon(v[k])}`).join(',')}}`;
-	}
-	return 'null';
-}
 function shadowModeOf(explicit) {
 	const raw = explicit || process.env.KIT_SHADOW_MODE || 'live-build-soak';
 	return raw === 'batch-soak' ? 'batch-soak' : 'live-build-soak';
-}
-function ensurePlainShadowDir(dir) {
-	const abs = path.resolve(dir);
-	const parsed = path.parse(abs);
-	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
-	let cur = parsed.root;
-	for (const part of parts) {
-		cur = path.join(cur, part);
-		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
-		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
-		if (st) {
-			if (st.isSymbolicLink() || !st.isDirectory()) return false;
-		} else {
-			try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
-			const post = fs.lstatSync(cur);
-			if (post.isSymbolicLink() || !post.isDirectory()) return false;
-		}
-	}
-	return true;
 }
 function appendShadowJsonl(file, payload, shrinkKeys) {
 	let fd = null;
@@ -2859,4 +2836,14 @@ function baseConfigMode(cwd, key) {
 	}
 }
 
-module.exports = { effectiveTierOf, tierCeilingVerdict, sweepCapVerdict, leadSearchCount, leadSearchVerdict, baseConfigMode, RECALL_LICENCE_LATCH, SWEEP_CAP, LEAD_SEARCH_BUDGET, check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock, normalizeTier4Id, isTier4, fallbackTable, evaluateSeatLicence, tripRecallLicenceLatch, emitC4PortabilityShadow, emitEffortPolicyShadow, SHADOW_CONFIG, isTier2OffloadExemptRole, TIER2_OFFLOAD_EXEMPT_ROLES, RANK1_STEPUP_OFFLOAD, deliverPreToolMemory, buildHookSeatTuple, verifySpawnMemoryGuards };
+// Broad-prompt shadow flag (non-blocking, shadow mode n >= 10, 0 FP target).
+const BROAD_PROMPT_RE = /\b(?:make\s+all\s+tests?\s+pass|fix\s+(?:all|every)\s+(?:failing\s+)?tests?|resolve\s+#\d+|fix\s+everything)\b/i;
+const SCOPED_PROMPT_LABELS = ['file', 'symptom', 'expected'];
+function broadPromptFlag(prompt) {
+	const text = String(prompt == null ? '' : prompt);
+	if (!text.trim() || !BROAD_PROMPT_RE.test(text)) return null;
+	if (SCOPED_PROMPT_LABELS.every((label) => hasLine(text, label))) return null;
+	return 'broad-prompt shadow: unscoped request lacks File:/Symptom:/Expected: lines';
+}
+
+module.exports = { broadPromptFlag, effectiveTierOf, tierCeilingVerdict, sweepCapVerdict, leadSearchCount, leadSearchVerdict, baseConfigMode, RECALL_LICENCE_LATCH, SWEEP_CAP, LEAD_SEARCH_BUDGET, check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock, normalizeTier4Id, isTier4, fallbackTable, evaluateSeatLicence, tripRecallLicenceLatch, emitC4PortabilityShadow, emitEffortPolicyShadow, SHADOW_CONFIG, isTier2OffloadExemptRole, TIER2_OFFLOAD_EXEMPT_ROLES, RANK1_STEPUP_OFFLOAD, deliverPreToolMemory, buildHookSeatTuple, verifySpawnMemoryGuards };

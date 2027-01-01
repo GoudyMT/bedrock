@@ -3,15 +3,11 @@
 // The hook still loads kit.mjs on a prompt for the closeout cue and the rule cues.
 import fs from 'node:fs';
 import path from 'node:path';
+import { semverAbove } from './script-util-core.mjs';
 
 const STAMP_PROJECT = path.join('.kit', 'kit-version.json');
 const NOTICE = path.join('.kit', 'last-kit-notice.json');
 const skillCommand = (env) => (env.CLAUDE_PLUGIN_ROOT ? '/kit:methodology-kit' : '/methodology-kit');
-const semverAbove = (a, b) => {
-  const [x, y] = [a, b].map((v) => String(v).split('.').map(Number));
-  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
-  return false;
-};
 
 /**
  * Tells a running session that the kit has a newer release than the project's stamp, once per kit version.

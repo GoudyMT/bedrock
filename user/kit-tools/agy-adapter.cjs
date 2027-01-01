@@ -1217,9 +1217,58 @@ function preToolUse(input, opts) {
   return merged.notes.length ? { decision: baseDecision, reason: merged.notes.join(' | ') } : { decision: baseDecision };
 }
 
+function hasReadableCuesDir(dir) {
+  if (!dir || typeof dir !== 'string') return false;
+  const cuesFile = path.join(dir, 'rules', 'cues.json');
+  return fs.existsSync(cuesFile);
+}
+
+function resolveKitDirForCue(opts) {
+  if (opts && (opts.kitDir || opts.kit)) {
+    const explicit = String(opts.kitDir || opts.kit);
+    return hasReadableCuesDir(explicit) ? explicit : '';
+  }
+  if (opts && opts.claudeHome) {
+    try {
+      const stamp = path.join(opts.claudeHome, 'kit-install.json');
+      if (!hasLink(stamp) && fs.existsSync(stamp)) {
+        const parsed = JSON.parse(fs.readFileSync(stamp, 'utf8'));
+        if (parsed && typeof parsed.kitDir === 'string' && hasReadableCuesDir(parsed.kitDir)) return parsed.kitDir;
+      }
+    } catch { /* ignore */ }
+  }
+  const runtimeDir = path.join(__dirname, 'runtime');
+  if (hasReadableCuesDir(runtimeDir)) return runtimeDir;
+  return '';
+}
+
 // The cue: injected once per conversation and input (a repeat is not new), and never deduped without a valid id.
 function preInvocation(input, opts) {
-  const inject = { injectSteps: [{ systemMessage: { systemMessage: CUE_TEXT } }] };
+  const env = (opts && opts.env) || process.env;
+  if (env && env.KIT_RULE_CUES === 'off') return {};
+  let msg = CUE_TEXT;
+  const kitDir = resolveKitDirForCue(opts);
+  if (kitDir) {
+    try {
+      const router = require('./rule-router-core.mjs');
+      if (!router || typeof router.routeRules !== 'function') {
+        process.stderr.write('[kit-rule-router] warning: agy-adapter missing routeRules export\n');
+      } else {
+        const routed = router.routeRules({ kit: kitDir, prompt: String(input.lastUserInput ?? ''), env, host: 'agy' });
+        // P2-b: Preserve base AGY generic CUE_TEXT fallback when no rule matches (zero-regression parity).
+        if (routed) msg = routed;
+      }
+    } catch (e) {
+      try {
+        const router = require('./rule-router-core.mjs');
+        if (router && typeof router.logShadowCrash === 'function') {
+          router.logShadowCrash({ env, host: 'agy', promptBytes: 0, elapsedMs: 0 });
+        }
+      } catch { /* ignore */ }
+      process.stderr.write(`[kit-rule-router] warning: agy-adapter router load failed (${e && e.message ? e.message : e})\n`);
+    }
+  }
+  const inject = { injectSteps: [{ systemMessage: { systemMessage: msg } }] };
   const cid = String(input.conversationId || input.session_id || '');
   if (!CONVERSATION_ID.test(cid)) return inject;
   const stateDir = opts.stateDir || (opts.claudeHome ? path.join(opts.claudeHome, 'kit-agy', 'cues') : '');

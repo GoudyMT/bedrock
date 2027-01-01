@@ -27,6 +27,8 @@
 // (release-verify.mjs runs install and status).
 // Exit 0 every step done, 1 a step missing, 2 a usage error.
 import crypto from 'node:crypto';
+import { ensurePlainShadowDir, semverAtLeast, semverParts, writeShadowFile } from './pr-body-audit-core.mjs';
+export { writeShadowFile };
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -62,15 +64,6 @@ const CUTOVER_MAX_BYTES = 8192;
 const CUTOVER_LATCH_FILE = 'evt-0405-cutover-rollback.json';
 const CUTOVER_LATCH_MAX_BYTES = 4096;
 
-function semverParts(ver) {
-	const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(ver ?? ''));
-	return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
-}
-function semverAtLeast(ver, floor) {
-	const p = semverParts(ver);
-	if (!p) return false;
-	return p[0] > floor[0] || (p[0] === floor[0] && (p[1] > floor[1] || (p[1] === floor[1] && p[2] >= floor[2])));
-}
 function breakingCommit(commits) {
 	return commits.some((c) => {
 		const raw = String(c);
@@ -93,54 +86,6 @@ export function patchNotesDecision(rec, { commits = [], optIn = false, hookFault
 	for (const it of rec.items) if (!it || (it.kind !== 'fixed' && it.kind !== 'changed')) return no('kind');
 	if (breakingCommit(commits)) return no('breaking-commit');
 	return { skip: true, skipReason: 'minor-patch-policy', verdict: 'skip' };
-}
-function ensurePlainShadowDir(dir) {
-	const abs = path.resolve(dir);
-	const parsed = path.parse(abs);
-	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
-	let cur = parsed.root;
-	for (const part of parts) {
-		cur = path.join(cur, part);
-		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
-		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
-		if (st) {
-			if (st.isSymbolicLink() || !st.isDirectory()) return false;
-		} else {
-			try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
-			const post = fs.lstatSync(cur);
-			if (post.isSymbolicLink() || !post.isDirectory()) return false;
-		}
-	}
-	return true;
-}
-export function writeShadowFile(file, fields) {
-	let fd = null;
-	try {
-		if (!ensurePlainShadowDir(path.dirname(file))) { process.stderr.write('hookFault\n'); return; }
-		const pre = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
-		if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) { process.stderr.write('hookFault\n'); return; }
-		const clean = {};
-		for (const k of Object.keys(fields).sort()) clean[k] = fields[k];
-		const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(clean)).digest('hex');
-		const line = JSON.stringify({ ...fields, rowSha256 });
-		if (Buffer.byteLength(line) > 400 || /[^\x20-\x7e]/.test(line)) { process.stderr.write('hookFault\n'); return; }
-		const nof = fs.constants.O_NOFOLLOW || 0;
-		const flags = pre
-			? (fs.constants.O_APPEND | fs.constants.O_WRONLY | nof)
-			: (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | nof);
-		fd = fs.openSync(file, flags, 0o600);
-		const fst = fs.fstatSync(fd, { bigint: true });
-		if (!fst.isFile() || fst.nlink !== 1n) { process.stderr.write('hookFault\n'); return; }
-		if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) { process.stderr.write('hookFault\n'); return; }
-		if (!pre) {
-			const post = fs.lstatSync(file, { bigint: true });
-			if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) { process.stderr.write('hookFault\n'); return; }
-		}
-		fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
-		if (process.platform !== 'win32') { try { fs.chmodSync(file, 0o600); } catch { /* best-effort */ } }
-	} catch { process.stderr.write('hookFault\n'); } finally {
-		if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
-	}
 }
 function emitPatchShadow(env, fields, repoDir = process.cwd()) {
 	try {

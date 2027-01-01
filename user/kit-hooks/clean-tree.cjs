@@ -8,6 +8,8 @@ const os = require('os');
 const path = require('path');
 // Loaded inside the try at the bottom (K375 S1F3): a load crash answers by the tier, not as a bare exit 1.
 let safeSpawn = null;
+let shadowCore = null;
+let commonDirFs = () => null;
 
 // K375 (U10): a crash in this hook obeys its tier. hook-error.cjs decides (a deny under high, which a stop blocks too); with
 // the helper missing the call is refused and one row is written, found with fs reads only (no child process). `where` is
@@ -18,39 +20,8 @@ let where = process.cwd();
 // is still written, and a second block on every retry would trap the agent.
 let stopRetry = false;
 
-// The git common dir of `where`, from fs reads only: a folder's .git is the common dir; a "gitdir:" file names a worktree's
-// folder, whose commondir file names the common one. Null when `where` is in no repo.
-function commonDirFs(from) {
-	let dir = path.resolve(String(from));
-	for (;;) {
-		const dotGit = path.join(dir, '.git');
-		if (fs.existsSync(dotGit)) {
-			if (fs.statSync(dotGit).isDirectory()) return dotGit;
-			const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
-			if (!m) return null;
-			const gitdir = path.resolve(dir, m[1].trim());
-			try { return path.resolve(gitdir, fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim()); } catch { return gitdir; }
-		}
-		const up = path.dirname(dir);
-		if (up === dir) return null;
-		dir = up;
-	}
-}
-
 // The refusal for stderr when this hook's crash is a deny, or null when its tier lets the call through.
-function failed(error) {
-	let helper = null;
-	try { helper = require('./hook-error.cjs'); } catch { helper = null; }
-	if (helper) {
-		const answer = helper.onError(HOOK, error, where);
-		return answer ? answer.hookSpecificOutput.permissionDecisionReason : null;
-	}
-	try {
-		const dir = commonDirFs(where);
-		if (dir) fs.appendFileSync(path.join(dir, 'kit-guard-open.log'), `${JSON.stringify({ kind: 'hook-error', id: 'hook-error', hook: `${HOOK}.cjs`, error: `hook-error.cjs is missing: ${String((error && error.message) || error).split('\n')[0]}`, at: new Date().toISOString() })}\n`);
-	} catch { /* the refusal stands without its row */ }
-	return 'hook error: lead review: hook-error.cjs is missing';
-}
+const failed = (error) => (shadowCore ? shadowCore.failedHook(HOOK, error, where) : `${HOOK}.cjs crashed (${String((error && error.message) || error).split('\n')[0]}); refused fail-closed.`);
 
 // A worktree's state: the file list plus a hash of every change's content, so a second edit to a file that was
 // already changed still shows. Ignored files are left out: the unit tests a checker may run write caches there,
@@ -156,6 +127,8 @@ try {
 	const input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
 	where = input.cwd || where;
 	stopRetry = input.hook_event_name !== 'PreToolUse' && input.stop_hook_active === true;
+	shadowCore = require('./hook-shadow-core.cjs');
+	commonDirFs = shadowCore.commonDirFs;
 	safeSpawn = require('./safe-spawn.cjs');
 	process.exitCode = main(input);
 } catch (error) {

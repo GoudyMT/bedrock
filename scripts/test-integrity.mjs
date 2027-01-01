@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isMainModule } from './script-util-core.mjs';
 
 const TEST_DIRS = new Set(['test', 'tests', '__tests__', 'spec']);
 // A test path as the pre-push scan and unit-lock count it: case-insensitive.
@@ -884,17 +885,7 @@ function runStaged(msgFile) {
 
 export { maskJs, weakness, softer, casesOf, isTest, isRunner };
 
-function isMainModule() {
-	if (!process.argv[1]) return false;
-	const self = fileURLToPath(import.meta.url);
-	try {
-		return fs.realpathSync(process.argv[1]) === fs.realpathSync(self);
-	} catch {
-		return path.resolve(process.argv[1]) === path.resolve(self);
-	}
-}
-
-if (isMainModule()) try {
+if (isMainModule(import.meta.url)) try {
 	const args = process.argv.slice(2);
 	const stagedAt = args.indexOf('--staged');
 	const hookMode = args.includes('--hook');

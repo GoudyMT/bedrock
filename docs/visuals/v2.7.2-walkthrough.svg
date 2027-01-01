@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" role="img" aria-labelledby="title desc">
+  <title id="title">Bedrock 2.7.2 Release Walkthrough</title>
+  <desc id="desc">Four plain areas delivered in this release: smarter rule routing, zero duplicate helpers, live dashboard feeds, and tighter security checks.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f6f8fa; }
+      .panel { fill: #ffffff; stroke: #d0d7de; stroke-width: 1; }
+      .badge { fill: #eef4ff; stroke: #b6d0ff; stroke-width: 1; }
+      .badge-green { fill: #eefaf1; stroke: #a7e0b7; stroke-width: 1; }
+      .badge-amber { fill: #fff8e6; stroke: #f2d58a; stroke-width: 1; }
+      .badge-slate { fill: #f1f3f6; stroke: #cfd5dd; stroke-width: 1; }
+      .h1 { font-family: system-ui, -apple-system, sans-serif; font-size: 22px; font-weight: 700; fill: #1f2328; }
+      .sub { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; fill: #57606a; }
+      .card-title { font-family: system-ui, -apple-system, sans-serif; font-size: 15px; font-weight: 700; fill: #1f2328; }
+      .body { font-family: system-ui, -apple-system, sans-serif; font-size: 12px; fill: #424a53; }
+      .step { font-family: system-ui, -apple-system, sans-serif; font-size: 11px; font-weight: 700; fill: #1f2328; }
+      .arrow { stroke: #8c959f; stroke-width: 1.5; fill: none; }
+      .foot { font-family: system-ui, -apple-system, sans-serif; font-size: 11px; fill: #656d76; }
+    </style>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#8c959f"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="960" height="440" rx="12"/>
+
+  <text class="h1" x="36" y="48">Bedrock 2.7.2 Overview Walkthrough</text>
+  <text class="sub" x="36" y="72">Four connected upgrades keep guidance smaller, shared code clean, dashboards live, and reviews locked to scope.</text>
+
+  <rect class="panel" x="36" y="102" width="204" height="248" rx="10"/>
+  <rect class="badge" x="54" y="120" width="66" height="24" rx="6"/>
+  <text class="step" x="67" y="136">Step 1</text>
+  <text class="card-title" x="54" y="170">Rule Router</text>
+  <text class="body" x="54" y="196">Routes requests to the right</text>
+  <text class="body" x="54" y="214">short guidance quote while</text>
+  <text class="body" x="54" y="232">keeping core rules well under</text>
+  <text class="body" x="54" y="250">the size limit.</text>
+  <text class="body" x="54" y="286">Clean quotes: 47 of 47</text>
+  <text class="body" x="54" y="304">Cap headroom: 204 bytes</text>
+  <text class="body" x="54" y="322">Fail-closed recall checks</text>
+
+  <line class="arrow" x1="244" y1="226" x2="262" y2="226" marker-end="url(#arr)"/>
+
+  <rect class="panel" x="266" y="102" width="204" height="248" rx="10"/>
+  <rect class="badge-green" x="284" y="120" width="66" height="24" rx="6"/>
+  <text class="step" x="297" y="136">Step 2</text>
+  <text class="card-title" x="284" y="170">Zero Duplicate Code</text>
+  <text class="body" x="284" y="196">Moves repeated helper logic</text>
+  <text class="body" x="284" y="214">into shared cores across</text>
+  <text class="body" x="284" y="232">hooks, skills, checks, and</text>
+  <text class="body" x="284" y="250">build tools.</text>
+  <text class="body" x="284" y="286">Duplicate groups: 0</text>
+  <text class="body" x="284" y="304">Dead exports: 0</text>
+  <text class="body" x="284" y="322">Matching twin pairs: 26 of 26</text>
+
+  <line class="arrow" x1="474" y1="226" x2="492" y2="226" marker-end="url(#arr)"/>
+
+  <rect class="panel" x="496" y="102" width="204" height="248" rx="10"/>
+  <rect class="badge-amber" x="514" y="120" width="66" height="24" rx="6"/>
+  <text class="step" x="527" y="136">Step 3</text>
+  <text class="card-title" x="514" y="170">Live Dashboard Feeds</text>
+  <text class="body" x="514" y="196">Connects the last four live</text>
+  <text class="body" x="514" y="214">event sources so sweep,</text>
+  <text class="body" x="514" y="232">scorecard, memory, and usage</text>
+  <text class="body" x="514" y="250">views stay real.</text>
+  <text class="body" x="514" y="286">Read-only file safety</text>
+  <text class="body" x="514" y="304">Secret masking built in</text>
+  <text class="body" x="514" y="322">Live emitters: 49 of 49</text>
+
+  <line class="arrow" x1="704" y1="226" x2="722" y2="226" marker-end="url(#arr)"/>
+
+  <rect class="panel" x="726" y="102" width="198" height="248" rx="10"/>
+  <rect class="badge-slate" x="744" y="120" width="66" height="24" rx="6"/>
+  <text class="step" x="757" y="136">Step 4</text>
+  <text class="card-title" x="744" y="170">Security Hardening</text>
+  <text class="body" x="744" y="196">Locks follow-up reviews to</text>
+  <text class="body" x="744" y="214">patch-only scope, blocks</text>
+  <text class="body" x="744" y="232">silent finding drops, and</text>
+  <text class="body" x="744" y="250">checks visual quality early.</text>
+  <text class="body" x="744" y="286">Round limit enforced at 2</text>
+  <text class="body" x="744" y="304">Default effort policy active</text>
+  <text class="body" x="744" y="322">Craft checks run in pipeline</text>
+
+  <rect class="panel" x="36" y="370" width="888" height="44" rx="8"/>
+  <text class="foot" x="54" y="396">Outcome: smaller rulebook, zero duplicate helper groups, complete live dashboard feeds, and tighter follow-up verification with zero new packages.</text>
+</svg>

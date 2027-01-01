@@ -66,6 +66,8 @@ Full rules: [`AGENTS.md`](AGENTS.md). Tests come first, watched failing.
 
 - **<Decision>** - <one line> -> <ADR link>
 - **Domain hard boundaries:** <fill in, from rule:project-adapter A2>
+- **Design Principles:** <link to durable positive trade-off rules agents read before designing or deciding alone>
+- **Project & Subsystem Goals:** <link to living table measuring success for the overall project and each subsystem across releases>
 
 ---
 

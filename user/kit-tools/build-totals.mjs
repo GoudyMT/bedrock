@@ -439,14 +439,20 @@ export function computeTotals({ events, eventsFile, drift, build, ver, evRef, ts
 	const prior = Number.isInteger(priorStreak) && priorStreak > 0 ? priorStreak : 0;
 	const knee = numbers(ofKind('ctx-knee'), 'pct');
 	const auth = rows.map((r) => r.auth).filter((a) => typeof a === 'string').pop();
-	const repPct = mean(rows, 'repPct');
-	const elapsedVal = computeElapsedMs(rows, elapsedMs);
-	const firstPassVal = computeFirstPassPct(rows, { repPct, explicitPct: firstPassPct });
+	const repUsd = round(sum.repUsd || 0);
 	const apiUsd = sumOrNull(rows, 'apiUsd');
 	const subEqUsd = sumOrNull(rows, 'subEqUsd');
+	let repPct = mean(rows, 'repPct');
+	if (repPct === null) {
+		const totalUsd = (apiUsd ?? 0) + (subEqUsd ?? 0);
+		if (repUsd > 0 && totalUsd > 0) repPct = clampPct((repUsd / totalUsd) * 100);
+		else if ((sum.repN || 0) > 0 && stepEvents > 0) repPct = clampPct(((sum.repN || 0) / stepEvents) * 100);
+	}
+	const elapsedVal = computeElapsedMs(rows, elapsedMs);
+	const firstPassVal = computeFirstPassPct(rows, { repPct, explicitPct: firstPassPct });
 	const row = {
 		ver, build, ts, evRef, cleanRun: effectiveCleanRun, cleanChecksTotal: CLEAN_CHECKS, streak: effectiveCleanRun ? prior + 1 : 0,
-		repN: sum.repN || 0, repUsd: round(sum.repUsd || 0), repPct,
+		repN: sum.repN || 0, repUsd, repPct,
 		hookP50: percentile(numbers(ofKind('hook'), 'ms'), 50), hookP95: percentile(numbers(ofKind('hook'), 'ms'), 95),
 		contractFaults: ofKind('contract').length, stage: 'closeout', kneeMaxPct: knee.length ? Math.max(...knee) : null,
 		airbags: ofKind('auto-compact-airbag').length, handoffs: ofKind('phase-handoff').length,

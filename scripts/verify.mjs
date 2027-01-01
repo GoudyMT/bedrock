@@ -14,6 +14,8 @@
 //        CI's tracked-tree checks plus delta static parity (test-check --static-only, build-record, pr-body-audit)
 //   node scripts/verify.mjs --delta-parity [<base>] [--pr-body <file>] [--pr-title <t>] [--json]
 //        fast 0-exec delta static parity (test-check --static-only, rule-map, build-record, pr-body-audit)
+//   node scripts/verify.mjs --lane-parity [<base>] [--files <csv>] [--json]
+//        fast shift-left checks on changed files: ASCII, node --check, twin parity, and bounded test-check --files <= 2
 //   node scripts/verify.mjs --closure [--input <closure.json>] [--json]
 //        what a PR must have closed (scripts/pre-pr-closure.mjs)
 //   node scripts/verify.mjs --doc-freshness <base> [--mode shadow|enforce] [--cid id] [--json]
@@ -37,6 +39,7 @@ import {
 	validateTestCheckFlags,
 } from '../user/kit-tools/ci-fix-gates.mjs';
 import { buildSeatTuple, checkCommonDir, hasSymlinkAncestor, readRedRunKey, signMemoryRow, validateMemoryOutcomeRow, verifyMemoryRow } from '../user/kit-tools/contracts.mjs';
+import { appendEventBestEffort } from '../user/kit-tools/event-log.mjs';
 import { assertSafeRegularFile, formatDelivery, loadShelf, rankCards } from '../user/kit-tools/memory-core.mjs';
 import { isMemoryKilled } from '../user/kit-tools/memory-kill.mjs';
 import { rank } from '../user/kit-tools/model-table.mjs';
@@ -56,8 +59,8 @@ const MAX_BUFFER = 64 * 1024 * 1024;
 const TWINS = [
 	...['user/kit-hooks', 'user/kit-tools', 'user/kit-tools/audits'].map((d) => ['project/.claude/safe-spawn.cjs', `${d}/safe-spawn.cjs`]),
 	...['ci-digest.mjs', 'owner-yes.cjs', 'kit-temp.cjs', 'plan-graph.mjs'].map((f) => [`project/.claude/${f}`, `user/kit-tools/${f}`]),
-	...['pr-body-audit.mjs', 'pr-body-audit-lean.mjs', 'canary-phrase.mjs', 'name-check.mjs', 'no-attribution.mjs', 'version-bump-check.mjs', 'visuals.mjs'].map((f) => [`project/.claude/${f}`, `user/kit-tools/audits/${f}`]),
-	...['adr/audit.mjs', 'brainstorm/compile-record.mjs', 'brainstorm/sheet.mjs', 'closeout/answers.mjs', 'closeout/audit.mjs', 'pre-pr-sweep/approve.mjs', 'pre-pr-sweep/audit.mjs', 'pre-pr-sweep/slots.mjs', 'preview-test/audit.mjs', 'release-notes/audit.mjs'].map((f) => [`user/skills/${f}`, `project/.agents/skills/${f}`]),
+	...['pr-body-audit.mjs', 'pr-body-audit-lean.mjs', 'pr-body-audit-core.mjs', 'canary-phrase.mjs', 'name-check.mjs', 'no-attribution.mjs', 'version-bump-check.mjs', 'visuals.mjs'].map((f) => [`project/.claude/${f}`, `user/kit-tools/audits/${f}`]),
+	...['adr/audit.mjs', 'brainstorm/compile-record.mjs', 'brainstorm/sheet.mjs', 'closeout/answers.mjs', 'closeout/audit.mjs', 'pre-pr-sweep/approve.mjs', 'pre-pr-sweep/audit.mjs', 'pre-pr-sweep/slots.mjs', 'preview-test/audit.mjs', 'release-notes/audit.mjs', 'skill-path-core.mjs'].map((f) => [`user/skills/${f}`, `project/.agents/skills/${f}`]),
 ];
 
 // What counts as motion: declarations in style and markup files, animation calls and libraries in code.
@@ -112,7 +115,21 @@ function quick(root) {
 			if (!coherent) process.stderr.write(`${COHERENCE} failed (exit ${ran.status}):\n${ran.stdout || ''}${ran.stderr || ''}`);
 		}
 	}
-	return { ok: common.ok && coherent && twins.every((t) => t.same), commonDir: common.commonDir, twins };
+	const ok = common.ok && coherent && twins.every((t) => t.same);
+	try {
+		if (common.ok && common.commonDir) {
+			const twinFaults = twins.filter((t) => !t.same).length;
+			const faults = twinFaults + (coherent ? 0 : 1);
+			appendEventBestEffort(common.commonDir, {
+				kind: 'verify',
+				tool: 'verify-quick',
+				ok,
+				faults,
+				msg: ok ? `pass (${twins.length} twins)` : `fail (${faults} fault(s))`,
+			});
+		}
+	} catch { /* best-effort only */ }
+	return { ok, commonDir: common.commonDir, twins };
 }
 
 function commitOf(root, ref) {
@@ -926,6 +943,121 @@ export function verifyVendorIndex(root, { indexPath = null, vendorDir = null } =
 	};
 }
 
+const BINARY_EXT = /\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|tar|woff2?|ttf|eot|mp[34]|wav|wasm|exe|dll|so|dylib)$/i;
+const JS_SYNTAX_EXT = /\.(js|mjs|cjs)$/i;
+const LANE_TEST_FILE = /^tests\/.*\.test\.mjs$/;
+
+/**
+ * Fast shift-left lane parity checks (#256): pure-ASCII scan and node --check on changed files,
+ * twin byte-identity summary, and bounded test-check --static-only --files (at most 2 test files).
+ */
+export function laneParity(root, { base = null, files = null, runTestCheck = true } = {}) {
+	const absRoot = path.resolve(root);
+	let resolvedBase = null;
+	try { resolvedBase = base ? commitOf(absRoot, base) : commitOf(absRoot, 'HEAD'); } catch { resolvedBase = null; }
+	let changedFiles = [];
+	if (Array.isArray(files)) {
+		changedFiles = [...new Set(files.map((f) => String(f).trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '')).filter(Boolean))];
+	} else {
+		const seen = new Set();
+		const diffRef = resolvedBase || 'HEAD';
+		const tracked = read(absRoot, ['diff', '--name-only', '--no-renames', '--diff-filter=AM', diffRef]);
+		if (tracked.status === 0) {
+			for (const line of String(tracked.stdout || '').split(/\r?\n/)) {
+				const f = line.trim().replace(/\\/g, '/');
+				if (f) seen.add(f);
+			}
+		}
+		const untracked = read(absRoot, ['ls-files', '--others', '--exclude-standard']);
+		if (untracked.status === 0) {
+			for (const line of String(untracked.stdout || '').split(/\r?\n/)) {
+				const f = line.trim().replace(/\\/g, '/');
+				if (f && !f.startsWith('.t3/')) seen.add(f);
+			}
+		}
+		changedFiles = [...seen].sort();
+	}
+	const existing = changedFiles.filter((f) => {
+		const abs = path.join(absRoot, f);
+		try { return fs.lstatSync(abs).isFile(); } catch { return false; }
+	});
+	const checks = [];
+
+	// 1. Pure ASCII check on changed text files.
+	const asciiBad = [];
+	for (const rel of existing) {
+		if (BINARY_EXT.test(rel)) continue;
+		const buf = fs.readFileSync(path.join(absRoot, rel));
+		for (let i = 0; i < buf.length; i++) {
+			if (buf[i] > 0x7f) {
+				const line = buf.subarray(0, i).toString('latin1').split('\n').length;
+				asciiBad.push(`${rel}:${line} non-ASCII byte 0x${buf[i].toString(16)}`);
+				break;
+			}
+		}
+	}
+	checks.push({
+		id: 'ascii',
+		status: asciiBad.length ? 'fail' : 'pass',
+		output: asciiBad.join('\n'),
+	});
+
+	// 2. node --check syntax check on changed JS/MJS/CJS files.
+	const jsFiles = existing.filter((f) => JS_SYNTAX_EXT.test(f));
+	const syntaxBad = [];
+	for (const rel of jsFiles) {
+		const ran = spawnSync(process.execPath, ['--check', path.join(absRoot, rel)], { cwd: absRoot, encoding: 'utf8', timeout: 30000, windowsHide: true });
+		if (ran.status !== 0) {
+			syntaxBad.push(`${rel}: ${(ran.stderr || ran.stdout || `exit ${ran.status}`).trim()}`);
+		}
+	}
+	checks.push({
+		id: 'syntax',
+		status: syntaxBad.length ? 'fail' : (jsFiles.length ? 'pass' : 'skip'),
+		output: syntaxBad.join('\n'),
+	});
+
+	// 3. Twin byte-identity summary.
+	const twins = [];
+	for (const [source, copy] of TWINS) {
+		const a = bytesOf(path.join(absRoot, source));
+		const b = bytesOf(path.join(absRoot, copy));
+		if (!a && !b) continue;
+		twins.push({ source, copy, same: Boolean(a && b && a.equals(b)) });
+	}
+	const badTwins = twins.filter((t) => !t.same);
+	checks.push({
+		id: 'twins',
+		status: badTwins.length ? 'fail' : 'pass',
+		output: badTwins.map((t) => `${t.copy} differs from ${t.source}`).join('\n'),
+	});
+
+	// 4. Bounded test-check --static-only --files (at most 2 changed test files).
+	const testFiles = existing.filter((f) => LANE_TEST_FILE.test(f));
+	const tcScript = path.join(SELF_ROOT, 'scripts', 'test-check.mjs');
+	if (!runTestCheck || !testFiles.length || !resolvedBase || !fs.existsSync(tcScript)) {
+		checks.push({ id: 'test-check', status: 'skip', output: '' });
+	} else if (testFiles.length > 2) {
+		checks.push({ id: 'test-check', status: 'warn', output: `${testFiles.length} changed test files exceeds K150 local cap of 2; pass --files <1..2 files>` });
+	} else {
+		const ran = spawnSync(process.execPath, [tcScript, resolvedBase, '--static-only', '--strict', '--files', testFiles.join(',')], {
+			cwd: absRoot,
+			encoding: 'utf8',
+			timeout: 60000,
+			maxBuffer: MAX_BUFFER,
+			windowsHide: true,
+		});
+		checks.push({
+			id: 'test-check',
+			status: ran.status === 0 ? 'pass' : 'fail',
+			output: ran.status === 0 ? '' : `${ran.stdout || ''}${ran.stderr || ''}`.trim().slice(-4000),
+		});
+	}
+
+	const ok = checks.every((c) => c.status !== 'fail');
+	return { ok, base: resolvedBase, changedFiles: existing, checks };
+}
+
 function ciParity(root, given, asJson, opts = {}) {
 	// Only the kit's own tree has these checks: another project's same-named scripts are never run from here.
 	let results = [];
@@ -1313,6 +1445,23 @@ function main(args) {
 		else console.log(`verify --m4b-parity: ${res.ok ? 'pass' : 'FAIL'} (M4b=${res.m4b.code}, M8=${res.m8.code})`);
 		return res.ok ? 0 : 1;
 	}
+	if (args.includes('--lane-parity')) {
+		const given = opt('--lane-parity');
+		const baseArg = given && !given.startsWith('-') ? given : opt('--base');
+		const filesArg = opt('--files');
+		const filesList = filesArg && !filesArg.startsWith('-') ? filesArg.split(',').map((s) => s.trim()).filter(Boolean) : null;
+		const out = laneParity(root, { base: baseArg || null, files: filesList });
+		if (asJson) console.log(JSON.stringify(out));
+		else {
+			for (const c of out.checks) {
+				if (c.status === 'fail' || c.status === 'warn') console.log(`${c.status.toUpperCase()}  ${c.id}${c.output ? `\n${c.output}` : ''}`);
+			}
+			const passed = out.checks.filter((c) => c.status === 'pass').length;
+			const failed = out.checks.filter((c) => c.status === 'fail').length;
+			console.log(`verify --lane-parity: ${out.ok ? 'pass' : 'FAIL'} (${passed} passed, ${failed} failed, ${out.changedFiles.length} file(s))`);
+		}
+		return out.ok ? 0 : 1;
+	}
 	if (args.includes('--ci-parity')) {
 		const given = opt('--ci-parity');
 		return ciParity(root, given && !given.startsWith('-') ? given : undefined, asJson, {
@@ -1336,7 +1485,7 @@ function main(args) {
 		if (ran.status === null) throw new CannotRun(`the closure check did not finish: ${ran.error ? ran.error.message : ran.signal}`);
 		return ran.status;
 	}
-	throw new CannotRun('usage: verify.mjs --quick | --seat-tuple | --motion <base> | --base-parity <base> | --ci-parity [<base>] | --delta-parity [<base>] | --closure | --doc-freshness <base>');
+	throw new CannotRun('usage: verify.mjs --quick | --lane-parity [<base>] | --seat-tuple | --motion <base> | --base-parity <base> | --ci-parity [<base>] | --delta-parity [<base>] | --closure | --doc-freshness <base>');
 }
 
 if (isMain(import.meta.url, process.argv[1])) {

@@ -56,6 +56,7 @@ Reject any line height below 1.1, and above 1.6 on body text. Serif body text ta
 - **Tabular figures** (`font-variant-numeric: tabular-nums`) for counters, timers, prices that change, table
   columns and anything that lines up. Not for phone numbers, postcodes, version strings or static display
   numbers. Some faces change the look of "1" in tabular mode; check the face.
+- **Numeric columns and totals:** use `text-align: right` and uniform decimal places within each column so values stack cleanly. (Keep the hero-metric refusal in [craft-floor.md](craft-floor.md).)
 
 ## Choosing faces
 
@@ -75,5 +76,5 @@ Reject any line height below 1.1, and above 1.6 on body text. Serif body text ta
 - [ ] Primary content is 14px or 16px.
 - [ ] Three weights or fewer; no weight change on hover or selection.
 - [ ] Headings 1.1-1.25 line height; body 1.5-1.6.
-- [ ] Changing numbers use tabular figures.
+- [ ] Changing numbers use tabular figures; numeric columns and totals use `text-align: right` and uniform decimals.
 - [ ] Real-length text at the narrowest width (rule:visual-design-collaboration) wraps without overflow.

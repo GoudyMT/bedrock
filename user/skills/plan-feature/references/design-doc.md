@@ -17,11 +17,11 @@ to the owner. Short beats complete; every section earns its place.
 1. **Intent and why** - the problem in 2-3 sentences: who has it, how often, the cost of not solving it, and
    the evidence (a user report, a measurement, a support message), not opinion.
 2. **Goals** - 2-5 outcomes, not outputs ("a first-time user finds their timeline in under a minute", not
-   "build a wizard"). Each answers "how will we know it worked?"
+   "build a wizard"). Each answers "how will we know it worked?" and links to the living **Project & Subsystem Goals** table when it moves an overall or subsystem measure.
 3. **Non-goals** - 2-5 things it will not do, each with a one-line why (low value, too large, separate work,
    premature). **Anti-goals** - what would make it a failure even if it works (for example: any personal data
    leaving the device).
-4. **Constraints** - Tier 0 boundaries that apply (adapter A2-A5), stack, size budgets, delivery context
+4. **Constraints** - Tier 0 boundaries that apply (adapter A2-A5), durable **Project Design Principles** (positive trade-off rules), active skills that govern the area, stack, size budgets, delivery context
    (adapter A24), deadlines.
 5. **What the owner decided** - each lock, as they decided it, with its date.
 6. **The approach** - the chosen option and why; the rejected ones in one line each with the reason.

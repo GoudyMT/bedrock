@@ -217,7 +217,101 @@ export function recordDelegateCost(common, call) {
 	const c = call || {};
 	const prices = require('../kit-hooks/prices.cjs');
 	const usd = prices.dollars(c.usage, c.model);
-	return { ...applySpend(common, { head: c.head, usd, source: c.source, count: 0, run: typeof c.run === 'string' && c.run !== '' ? c.run : undefined }), usd };
+	const spent = applySpend(common, { head: c.head, usd, source: c.source, count: 0, run: typeof c.run === 'string' && c.run !== '' ? c.run : undefined });
+	const cache = computeCacheMetrics(c.usage);
+	if (cache.subHitPct !== null || cache.subCwTok !== null || usd > 0) {
+		const isSub = SUB_SOURCES.has(c.source);
+		emitScorecardMetrics(common, {
+			kind: 'handback',
+			role: c.role,
+			unit: c.unit,
+			buildKey: c.buildKey,
+			evRef: c.evRef,
+			subHitPct: cache.subHitPct,
+			subCwTok: cache.subCwTok,
+			...(usd > 0 ? (isSub ? { subEqUsd: Math.round(usd * 100) / 100 } : { apiUsd: Math.round(usd * 100) / 100 }) : {}),
+		}, { bestEffort: true });
+	}
+	return { ...spent, usd };
+}
+
+const cleanTokenCount = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+const round1 = (n) => Math.round(n * 10) / 10;
+const round2 = (n) => Math.round(n * 100) / 100;
+const clampPct = (n) => Math.max(0, Math.min(100, n));
+const METRIC_FIELDS = Object.freeze(['subHitPct', 'subCwTok', 'tokTurn', 'callTurn', 'shChars', 'repPct', 'repN', 'repUsd', 'apiUsd', 'subEqUsd']);
+
+/**
+ * Computes prompt-cache hit percentage and cache-write tokens from a Claude-style usage object.
+ * Returns { subHitPct, subCwTok } with nulls when no prompt tokens are present.
+ */
+export function computeCacheMetrics(usage) {
+	if (!usage || typeof usage !== 'object') return { subHitPct: null, subCwTok: null };
+	const input = cleanTokenCount(usage.input_tokens);
+	const cacheRead = cleanTokenCount(usage.cache_read_input_tokens);
+	const cacheCreation = cleanTokenCount(usage.cache_creation_input_tokens);
+	const denom = input + cacheRead + cacheCreation;
+	if (denom <= 0) return { subHitPct: null, subCwTok: null };
+	return {
+		subHitPct: round1((cacheRead / denom) * 100),
+		subCwTok: Math.round(cacheCreation),
+	};
+}
+
+function attachCommonMeta(row, input) {
+	if (typeof input.role === 'string' && input.role.trim() !== '') row.role = input.role.replace(/[\r\n]+/g, ' ').trim().slice(0, 32);
+	if (typeof input.unit === 'string' && input.unit.trim() !== '') row.unit = input.unit.replace(/[\r\n]+/g, ' ').trim().slice(0, 32);
+	if (typeof input.buildKey === 'string' && input.buildKey.trim() !== '') row.buildKey = input.buildKey.replace(/[\r\n]+/g, ' ').trim().slice(0, 64);
+	if (typeof input.evRef === 'string' && input.evRef.trim() !== '') row.evRef = input.evRef.replace(/[\r\n]+/g, ' ').trim().slice(0, 48);
+	if (typeof input.msg === 'string' && input.msg.trim() !== '') row.msg = input.msg.replace(/[\r\n]+/g, ' ').trim().slice(0, MSG_MAX);
+}
+
+/**
+ * Emits a contracts-valid ctx-knee event carrying .pct (plus tokens/limit when present).
+ */
+export function emitCtxKnee(common, input = {}, opts = {}) {
+	const tokens = typeof input.tokens === 'number' && Number.isFinite(input.tokens) ? Math.max(0, Math.trunc(input.tokens)) : 0;
+	const limit = typeof input.limit === 'number' && Number.isFinite(input.limit) ? Math.max(0, Math.trunc(input.limit)) : 0;
+	const pct = typeof input.pct === 'number' && Number.isFinite(input.pct)
+		? Math.trunc(clampPct(input.pct))
+		: (limit > 0 ? Math.trunc(clampPct(Math.floor((tokens * 100) / limit))) : null);
+	if (pct === null) return { ok: false, skipped: true, reason: 'no pct or limit provided' };
+	const row = {
+		kind: 'ctx-knee',
+		at: input.at !== undefined ? input.at : isoNow(),
+		tokens,
+		limit,
+		pct,
+	};
+	attachCommonMeta(row, input);
+	while (Buffer.byteLength(JSON.stringify(row)) > EVENT_MAX_BYTES && typeof row.msg === 'string' && row.msg.length > 0) {
+		row.msg = row.msg.slice(0, Math.max(0, row.msg.length - 8));
+	}
+	if (opts.bestEffort === true) return appendEventBestEffort(common, row, { env: opts.env, tries: opts.tries, _append: opts._append });
+	return { ok: true, row: appendEvent(common, row) };
+}
+
+/**
+ * Emits a compact contracts-valid event carrying whichever finite numeric Scorecard metrics are supplied
+ * (subHitPct, subCwTok, tokTurn, callTurn, shChars, repPct, repN, repUsd, apiUsd, subEqUsd).
+ */
+export function emitScorecardMetrics(common, metrics = {}, opts = {}) {
+	const m = metrics && typeof metrics === 'object' ? metrics : {};
+	const kind = typeof m.kind === 'string' && m.kind.trim() !== '' ? m.kind.trim() : 'handback';
+	const row = { kind, at: m.at !== undefined ? m.at : isoNow() };
+	attachCommonMeta(row, m);
+	let count = 0;
+	for (const key of METRIC_FIELDS) {
+		const raw = m[key];
+		if (typeof raw !== 'number' || !Number.isFinite(raw)) continue;
+		if (key === 'subHitPct' || key === 'repPct') row[key] = round1(clampPct(raw));
+		else if (key === 'tokTurn' || key === 'callTurn' || key === 'repUsd' || key === 'apiUsd' || key === 'subEqUsd') row[key] = round2(Math.max(0, raw));
+		else row[key] = Math.round(Math.max(0, raw));
+		count += 1;
+	}
+	if (count === 0) return { ok: false, skipped: true, reason: 'no metrics provided' };
+	if (opts.bestEffort === true) return appendEventBestEffort(common, row, { env: opts.env, tries: opts.tries, _append: opts._append });
+	return { ok: true, row: appendEvent(common, row) };
 }
 
 /**

@@ -16,6 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+const { hasInversion } = require('./kit-tools-util-core.mjs');
 
 const HOME = path.dirname(__dirname);
 const LAUNCHER = process.argv[2];
@@ -58,19 +59,6 @@ function budgetsFor(hostMs = 10000) {
 		try1: { outerMs: try1Outer, innerMs: try1Inner },
 		try2: { outerMs: try2Outer, innerMs: try2Inner },
 	};
-}
-
-function hasInversion(b) {
-	if (!b || typeof b !== 'object' || !b.try1 || !b.try2) return true;
-	const nums = [b.hostMs, b.totalMs, b.hostMarginMs, b.try1.outerMs, b.try1.innerMs, b.try2.outerMs, b.try2.innerMs];
-	if (!nums.every((n) => typeof n === 'number' && Number.isFinite(n))) return true;
-	if (b.hostMs <= 0 || b.totalMs <= 0 || b.hostMarginMs <= 0) return true;
-	if (b.totalMs + b.hostMarginMs > b.hostMs) return true;
-	if (b.try1.innerMs <= 0 || b.try2.innerMs <= 0) return true;
-	if (b.try1.innerMs >= b.try1.outerMs || b.try2.innerMs >= b.try2.outerMs) return true;
-	if (b.try2.innerMs > b.try1.innerMs || b.try2.outerMs > b.try1.outerMs) return true;
-	if (b.try1.outerMs + b.try2.outerMs > b.totalMs) return true;
-	return false;
 }
 
 function readStdin() {

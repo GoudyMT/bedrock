@@ -264,6 +264,7 @@ const TWINS = [
 	['project/.claude/ci-digest.mjs', 'user/kit-tools/ci-digest.mjs'],
 	['project/.claude/owner-yes.cjs', 'user/kit-tools/owner-yes.cjs'],
 	['project/.claude/pr-body-audit.mjs', 'user/kit-tools/audits/pr-body-audit.mjs'],
+	['project/.claude/pr-body-audit-core.mjs', 'user/kit-tools/audits/pr-body-audit-core.mjs'],
 	['project/.claude/pr-body-audit-lean.mjs', 'user/kit-tools/audits/pr-body-audit-lean.mjs'],
 	['project/.claude/kit-temp.cjs', 'user/kit-tools/kit-temp.cjs'],
 	['project/.claude/canary-phrase.mjs', 'user/kit-tools/audits/canary-phrase.mjs'],

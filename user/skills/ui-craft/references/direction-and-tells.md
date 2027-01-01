@@ -52,6 +52,7 @@ subject; each is allowed only when the owner's lock asks for it.
 | Blurred blobs or floating shapes behind content | Remove |
 | Neon glow on cards or inputs; hard sticker shadows | 1px border from the surface tokens |
 | Pastel pill around static facts (dates, authors, sizes) | Plain secondary text; chips only for filters people toggle |
+| Decorative colored icon-badge or tinted tile behind every row/stat | Plain monochrome icon in the text or muted token, or drop the tile; reserve color for real status |
 | Decorative icon in every input | Only search, clear and show-password marks |
 | One word in a headline set apart in italic, bold or color | One consistent headline treatment |
 | All-caps labels; tracked-out small caps used as decoration | Sentence case labels |

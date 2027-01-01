@@ -8,7 +8,7 @@
       "when": "\\bgit push\\b|\\bpush(?:es|ed|ing)?(?: \\w+){0,2} (?:branch|origin|remote|main|commits?|PRs?|pull requests?)\\b|\\bpush(?:es|ed|ing)?\\b[^.?!]{0,40}\\b(?:to|into) (?:the |its )?(?:origin|remote|main|branch)\\b|\\bopen(?:s|ing)? (?:the |its |a |my )?(?:PR|pull request)\\b",
       "quotes": [
         "It has four limits, and an answer about pushing or a PR names both acts and all four limits: never main, never a tag, never a force, never a delete.",
-        "is the push and the PR that need no yes: `git push [-u] origin <feature branch>`, then opening that branch's PR (`gh pr create`, on that repo); do them, then tell the owner."
+        "**The push bound** is the push and the PR that need no yes: `git push [-u] origin <feature branch>`, then opening that branch's PR (`gh pr create`, on that repo); do them, then tell the owner."
       ]
     },
     {
@@ -18,8 +18,7 @@
       "when": "\\b(swarm|fan-?out|sub-?agents?|review agents|agents at once|(two|three|four|five|six|seven|eight|nine|ten|several|many|\\d+) (?!user )(\\w+ )?agents)\\b",
       "quotes": [
         "Before any swarm (a sweep, a red-team, any fanout) write this table as a contract.",
-        "STOP: no agent runs until the contract is approved",
-        "run FIRST (APPROVED, the owner's standing approval: post its notice and go; orchestrated: field 11) or by the owner (ASK: show the table and reasons)."
+        "STOP: no agent runs until the contract is approved - by `approve.mjs` (its command is in the start-up line \"Kit tools this session\"), run FIRST (APPROVED, the owner's standing approval: post its notice and go; orchestrated: field 11) or by the owner (ASK: show the table and reasons)."
       ]
     },
     {
@@ -72,6 +71,7 @@
       "quotes": [
         "When a change would exceed one, the order is fixed:",
         "1. **Look for bloat first** in the over-budget bucket (dead guards, duplicated logic, values never read, eager code needed on demand), MEASURING each saving on the file it touches - even for a small overage.",
+        "2. **Prove each removal changes nothing** (the impact test): one trim per `perf:` commit through the full gate; a probe where no test can observe it; a breaking trim is reverted. **Security code is never a trim candidate:** the trim brief is an allow-list of files and functions, each trim commit diffed against it.",
         "3. **Only then request room** with the measured shortfall, what was ruled out, and the proposed number; the owner decides."
       ]
     },

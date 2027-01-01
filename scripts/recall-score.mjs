@@ -557,8 +557,17 @@ export function score(files, mapFile, label, kit = KIT, again = null) {
   const controlLine = `control: ${Math.ceil(r.controlMedian)}`;
   // Lower on one look, under the floor: named, though the floor already decides.
   const onceLine = !r.asked.length && r.lower.length ? [`lower once: ${r.lower.join(', ')}`] : [];
-  const modelLine = models.size && [...models][0] !== GATE_PIN ? [`model: ${[...models][0]}`] : [];
-  const lines = [...modelLine, `scorers: ${SCORERS}`, ...askedLine, ...onceLine, `worse: ${r.worse.join(', ') || 'none'}`, `tier0 worse: ${(r.tier0Worse || []).join(', ') || 'none'}`, controlLine, line, `release median: ${r.baseMedian}`];
+  // P2-4: Never default modelVal to Haiku when sealed map names no model (omit model: so checkGate fails closed).
+  const explicitModelsOf = (m) => Object.keys(m.map || {}).map((id) => m.model?.[id]).filter(Boolean);
+  const againMap = again ? JSON.parse(fs.readFileSync(again.mapFile, 'utf8')) : null;
+  const sealedExplicit = explicitModelsOf(sealed);
+  const againExplicit = againMap ? explicitModelsOf(againMap) : [];
+  const allNamed = sealedExplicit.length === Object.keys(sealed.map || {}).length
+    && (!againMap || againExplicit.length === Object.keys(againMap.map || {}).length);
+  const explicitSet = new Set([...sealedExplicit, ...againExplicit]);
+  const modelLine = allNamed && explicitSet.size === 1 ? [`model: ${[...explicitSet][0]}`] : [];
+  const candRuns = Object.values(sealed.map || {}).filter((run) => String(run).startsWith('cand-')).length || RUNS;
+  const lines = [`scorers: ${SCORERS}`, ...askedLine, ...onceLine, `worse: ${r.worse.join(', ') || 'none'}`, `tier0 worse: ${(r.tier0Worse || []).join(', ') || 'none'}`, controlLine, line, ...modelLine, `runs: ${candRuns}`, `release median: ${r.baseMedian}`];
   // K231 (S7): the user layer counts as measured only when every candidate and release run carried only its own CLAUDE.md.
   // Named by arm and reason, never by run, as the rest of the score is.
   const notOwn = {};

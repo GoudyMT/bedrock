@@ -21,6 +21,7 @@ import { randomBytes } from 'node:crypto';
 import { install, releaseState } from './kit.mjs';
 import { POOL_CONCURRENCY_MAX, agentMarkerIn, resolveAutoDefaultSeat, ROLLBACK_LATCH_FILE, RECALL_LICENCE_ROLLBACK_FILE, agyAuthFiles, seedAgyAuthFiles } from './recall.mjs';
 import { singleFlightRefreshCredentials, probeAgyLoginStatus } from './recall-auth.mjs';
+import { isLinkAt } from './script-util-core.mjs';
 export { agyAuthFiles, seedAgyAuthFiles };
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -171,21 +172,6 @@ const GOOGLE_SCRUB_PREFIXES = ['ANTIGRAVITY_', 'AGY_'];
 const GOOGLE_ISOLATED_ENV_KEYS = new Set(['USERPROFILE', 'HOME', 'HOMEDRIVE', 'HOMEPATH', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'APPDATA']);
 const PROTECTED_HOME_ENVS = new Set(['USERPROFILE', 'HOME']);
 const AGY_LOGIN_TIMEOUT_MS = 300000;
-
-function isLinkAt(p) {
-  try {
-    const st = fs.lstatSync(p);
-    if (st.isSymbolicLink()) return true;
-  } catch {
-    return false;
-  }
-  try {
-    fs.readlinkSync(p);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 function stripWinDevicePrefix(p) {
   if (/^\\\\[?.]\\UNC\\/i.test(p)) return `\\\\${p.slice(8)}`;

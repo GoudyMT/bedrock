@@ -1,7 +1,7 @@
 ---
 id: security
 load: on-demand
-when: At a design lock, before a commit, and for any code that touches data, auth or secrets.
+when: Design lock, before commit, or code touching data, auth, or secrets.
 tags:
   security-standards: security, secrets, privacy, owasp, keys, install from a repo, third-party plugin, prompt injection
   mid-design-red-team: red team, threat, attack, design review

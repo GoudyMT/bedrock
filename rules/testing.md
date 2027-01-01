@@ -5,7 +5,7 @@ paths:
   - "**/*.test.*"
   - "**/*.spec.*"
   - "tests/**"
-when: Before planning or writing tests, and when a test file is opened.
+when: Before planning/writing tests or opening test files.
 tags:
   tdd: test first, test-driven, red green, write tests
   ci-gate: ci, pipeline, checks, green, when to run tests, hook, full gate, verification gate, exit code

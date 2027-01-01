@@ -2,6 +2,7 @@
 // ready queue. Standalone on Node built-ins only, and every fault closes the gate rather than opening it.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileKey } from './kit-tools-util-core.mjs';
 
 const ROLLOVER_TOKEN_CAP = 75000;
 // Only these roles may carry a warm context forward; test reviewers and checkers must always start cold.
@@ -167,17 +168,6 @@ export function canRollover(state) {
 	return { ok: true };
 }
 
-// Plan paths normalize via POSIX rules and reject absolute or parent-escaping spellings, so one file cannot be locked twice.
-function fileKey(f) {
-	if (typeof f !== 'string') throw new Error('invalid file path');
-	const raw = f.trim().replace(/\\/g, '/');
-	if (!raw || raw.startsWith('/') || /^[a-zA-Z]:/.test(raw)) throw new Error('invalid file path');
-	const norm = path.posix.normalize(raw).replace(/\/+$/, '');
-	if (!norm || norm === '.' || norm === '..' || norm.startsWith('../') || norm.startsWith('/')) {
-		throw new Error('invalid file path');
-	}
-	return norm.toLowerCase();
-}
 const fileKeys = (files) => (files instanceof Set || Array.isArray(files) ? [...files].map(fileKey) : []);
 
 /**

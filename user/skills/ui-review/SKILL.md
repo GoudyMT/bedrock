@@ -25,14 +25,15 @@ Why: one review at the right moment beats three overlapping ones.
 ## Steps
 
 1. **Frame it.** Name the surface's job (operate, read, persuade - [craft-floor.md](../ui-craft/references/craft-floor.md)). List the screens and flows
-   in scope, the widths (the project's narrowest, from adapter A21, and a desktop width), the themes (light,
+   in scope, the widths (the project's narrowest, from adapter A21, 768px tablet, and 1280px desktop), the themes (light,
    dark, forced colors where state marks change), and the branch and commit. Find the last review of the same
    surface in the sweep folder (adapter A22) and copy its scores into the trend column.
    **Done when:** a scope block exists naming job, screens, widths, themes, commit and the prior review (or "first
    review").
 
 2. **Run it for real.** Serve the build with real data and real-length text (rule:visual-design-collaboration).
-   Take a screenshot of each screen at each width and theme. Never type a real secret; use the project's test
+   Take a screenshot of each screen at each width (narrowest, 768px tablet, 1280px desktop) and theme. Close a
+   `screenshot -> fix -> re-screenshot` loop after every visual fix (never code-only done). Never type a real secret; use the project's test
    values. Block any endpoint that sends a real message outside the project (rule:outward-acts).
    **Done when:** the shots exist and their paths are listed. No browser -> every visual or interactive row goes to
    "Unproven" in step 7, never to pass.
