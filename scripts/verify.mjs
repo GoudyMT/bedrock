@@ -679,7 +679,16 @@ export function ciStaticChecksRow(root, baseDir = null) {
 	const script = scriptFor(baseDir, root, 'scripts/ci-static-checks.mjs');
 	if (!script) return { id, status: 'skip', output: '' };
 	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$|^GIT_(DIR|WORK_TREE|INDEX_FILE)$/.test(k))), KIT_MAP_OFF: '1', KIT_CHECK_ROOT: root };
-	const ran = spawnSync(process.execPath, [script], { cwd: root, env, encoding: 'utf8', timeout: 180000, maxBuffer: MAX_BUFFER, windowsHide: true });
+	// Checked against HEAD's committed tree when root is a git repo (what a push actually sends),
+	// matching build-fresh so unstaged working-tree edits (e.g. hook test stubs) do not pollute parity.
+	const hasHead = fs.existsSync(path.join(root, '.git')) && read(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).status === 0;
+	const runIn = (targetRoot) => spawnSync(process.execPath, [script, '--root', targetRoot], { cwd: targetRoot, env, encoding: 'utf8', timeout: 180000, maxBuffer: MAX_BUFFER, windowsHide: true });
+	const ran = hasHead
+		? kitTemp.withTemp('kit-ci-static-', (headDir) => {
+			unpackBase(root, 'HEAD', headDir, ['scripts', 'project', 'user', 'tests', '.github']);
+			return runIn(headDir);
+		})
+		: runIn(root);
 	const ok = ran.status === 0;
 	return {
 		id,
