@@ -4090,6 +4090,7 @@ test('V273 U3: checkHeadCiGreenForRecall excludes human-signoff Owner label for 
 });
 
 // why: guards rule:instruments-and-evals - locks runArm classification in recall.mjs so released base arms never regress to cand and SECOND_SWEEP_LOCK / HEAD_BURN_CAP invariants hold
+// planted: {"file":"scripts/recall.mjs","was":"const runArm = noKit ? 'control' : (isReleasedBaseKit ? 'base' : 'cand');","to":"const runArm = noKit ? 'control' : 'cand';"}
 test('V273 U3: recall.mjs locks runArm = noKit ? control : (isReleasedBaseKit ? base : cand) and preserves SECOND_SWEEP_LOCK and HEAD_BURN_CAP invariants', async () => {
   const src = fs.readFileSync(path.join(KIT_DIR_U10, 'scripts', 'recall.mjs'), 'utf8');
   assert.match(

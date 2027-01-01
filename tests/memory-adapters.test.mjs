@@ -12,7 +12,8 @@ import { PROVIDER as CLAUDE_PROVIDER, runClaudeMemoryHook } from '../user/kit-to
 import { PROVIDER as CODEX_PROVIDER, runCodexMemoryHook } from '../user/kit-tools/memory-adapters/codex.mjs';
 import { PROVIDER as T3_PROVIDER, runT3MemoryHook } from '../user/kit-tools/memory-adapters/t3.mjs';
 import { PROVIDER as GENERIC_PROVIDER, runGenericMemoryHook } from '../user/kit-tools/memory-adapters/generic.mjs';
-import { computeSessionKey, verifyRotationSeal } from '../user/kit-tools/memory-hook-core.mjs';
+import * as memoryHookCore from '../user/kit-tools/memory-hook-core.mjs';
+const { computeSessionKey } = memoryHookCore;
 
 kitTemp.sessionRoot();
 
@@ -451,6 +452,7 @@ test('all 5 adapters accept conversation_id fallback and stay <= 150 LOC pure AS
 
 // why: guards rule:security-standards - PreCompact, post_edit Action Tap, and PreInvocation workspace-signal peek wiring across all 5 thin adapters
 test('all 5 adapters wire PreCompact Rotation Seal, post_edit Action Tap, and PreInvocation workspace-signal peek cleanly', () => {
+	assert.equal(typeof memoryHookCore.verifyRotationSeal, 'function', 'memory-hook-core.mjs must export verifyRotationSeal');
 	const { root, home, commonDir, key } = makeSandboxRepo({ memoryPromptRoute: 'enforce' });
 	const allFive = [
 		{ name: 'agy', fn: runAgyMemoryHook },
@@ -479,7 +481,7 @@ test('all 5 adapters wire PreCompact Rotation Seal, post_edit Action Tap, and Pr
 			assert.equal(res.bytes, 0, `${name} PreCompact must emit 0 B`);
 			assert.equal(res.exitCode, 0, `${name} PreCompact must exit 0`);
 			assert.equal(res.sealPersisted, true, `${name} PreCompact must persist seal`);
-			assert.equal(verifyRotationSeal(res.seal, { key, expectedSessionKey: res.sessionKey }).ok, true);
+			assert.equal(memoryHookCore.verifyRotationSeal(res.seal, { key, expectedSessionKey: res.sessionKey }).ok, true);
 			if (name === 'claude') assert.equal(res.output, null, 'claude PreCompact must emit no stdout');
 			if (name === 'agy') assert.deepEqual(res.output, {}, 'agy PreCompact must emit empty object');
 			if (name === 'codex' || name === 'generic' || name === 't3') {

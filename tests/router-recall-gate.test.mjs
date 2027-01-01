@@ -125,9 +125,12 @@ test('U7 F1-F4 fixes stay locked in evidence-and-failures.md, agents-head.md, co
   assert.match(dhSent1, /\btemporary\b/i, 'dual-horizon Sentence 1 promotes temporary');
   const efBody = efText.replace(/^---[\s\S]*?---\n+/, '');
   let projEfBody = readText('project/standards/evidence-and-failures.md');
-  for (let prev = ''; prev !== projEfBody; ) {
-    prev = projEfBody;
-    projEfBody = projEfBody.replace(/^<!--[^\n]*-->\n+/, '');
+  while (projEfBody.startsWith('<!--')) {
+    const nl = projEfBody.indexOf('\n');
+    if (nl < 0) { projEfBody = ''; break; }
+    let next = nl + 1;
+    while (next < projEfBody.length && projEfBody[next] === '\n') next++;
+    projEfBody = projEfBody.slice(next);
   }
   assert.equal(projEfBody, efBody, 'project/standards/evidence-and-failures.md body matches rules/evidence-and-failures.md');
 
@@ -241,6 +244,7 @@ test('closeoutCue emits build-stage event with stage release once per newest rel
 });
 
 // why: guards rule:size-budgets (project/AGENTS.md stays <= 19,820 B LF and <= 20,000 B cap; agents-head.md < 4,822 B LF)
+// planted: {"file":"project/AGENTS.md","was":"# AGENTS - <PROJECT NAME> (AI & Collaborators)","to":"# AGENTS - <PROJECT NAME> (AI & Collaborators) [extra-bytes-to-exceed-budget]"}
 test('project/AGENTS.md LF byte length is <= 19,820 and <= 20,000 cap, agents-head.md < 4,822 B LF', () => {
   const agentsLf = readText('project/AGENTS.md');
   const agentsLfBytes = Buffer.byteLength(agentsLf, 'utf8');

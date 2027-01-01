@@ -2615,6 +2615,8 @@ test('install user (v2.7.3 U8): resolves fnm_multishells node path to stable nod
   fs.symlinkSync(path.dirname(process.execPath), ephemeralShellDir, process.platform === 'win32' ? 'junction' : 'dir');
   const ephemeralNode = path.join(ephemeralShellDir, path.basename(process.execPath));
 
+  assert.equal(typeof launch.isEphemeralNodePath, 'function', 'kit-launch.cjs must export isEphemeralNodePath');
+  assert.equal(typeof launch.stableNodePath, 'function', 'kit-launch.cjs must export stableNodePath');
   assert.equal(launch.isEphemeralNodePath(ephemeralNode), true, 'ephemeral fnm_multishells path must be detected');
   const resolved = launch.stableNodePath(ephemeralNode);
   assert.equal(launch.isEphemeralNodePath(resolved), false, `stableNodePath must strip fnm_multishells: ${resolved}`);
