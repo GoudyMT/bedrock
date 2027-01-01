@@ -1501,6 +1501,7 @@ test('R6.4 install fills in where the user layer sits: the installed guard names
 // characters of the path's slug, a dash and a short hash once the slug is longer). A session whose shell stands
 // outside its project is found by its transcript's folder; for a long path that name never equalled the full slug,
 // so the project was not found and its guards did not run.
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"if (cuts.length === 1) return cuts[0];","to":"if (cuts.length === 1) return null;"}
 test('C13 a project with a long path is found by its transcript folder, the name Claude Code shortens', () => {
 	const home = kitTemp.makeTemp('c13-');
 	fs.mkdirSync(path.join(home, 'kit-tools'));

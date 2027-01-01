@@ -430,7 +430,7 @@ test('R3: the production hook call ignores a seam argument and the environment, 
 // why: guards rule:security-standards (R3: an installed copy has no test seam, and its hook call reads its own Claude folder only)
 test('R3: an installed copy exports no testing seam, and its hook call takes a real tap from its own folder whatever a caller passes', () => {
 	// Two Claude folders on the real clock, each with an installed copy and a real enrolled key; only the first holds a tap.
-	const mk = () => { const w = world({ deps: { now: undefined } }); fs.mkdirSync(path.join(w.home, 'kit-tools')); fs.copyFileSync(SRC, path.join(w.home, 'kit-tools', 'kit-approve.cjs')); if (fs.existsSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'))) fs.copyFileSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'), path.join(w.home, 'kit-tools', 'kit-tools-util-core.mjs')); return w; };
+	const mk = () => { const w = world({ deps: { now: undefined } }); fs.mkdirSync(path.join(w.home, 'kit-tools')); fs.copyFileSync(SRC, path.join(w.home, 'kit-tools', 'kit-approve.cjs')); return w; };
 	const tapped = mk();
 	assert.equal(approve(tapped, tapped.ask()).ok, true);
 	const bare = mk();
@@ -616,7 +616,6 @@ test('the installed copy reports its status, refuses a seam flag and keeps its f
 	fs.mkdirSync(path.join(home, 'kit-tools'));
 	const file = path.join(home, 'kit-tools', 'kit-approve.cjs');
 	fs.copyFileSync(SRC, file);
-	if (fs.existsSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'))) fs.copyFileSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'), path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 	const run = (...a) => spawnSync(process.execPath, [file, ...a], { encoding: 'utf8', env: { ...process.env, KIT_APPROVE_HOME: path.join(home, 'elsewhere'), KIT_CLAUDE_HOME: path.join(home, 'elsewhere') } });
 	const s = run('status');
 	assert.equal(s.status, 0, s.stderr);
@@ -633,7 +632,6 @@ test('enrollment requires a TTY on CLI and a one-time terminal code on POST /enr
 	fs.mkdirSync(path.join(home, 'kit-tools'));
 	const file = path.join(home, 'kit-tools', 'kit-approve.cjs');
 	fs.copyFileSync(SRC, file);
-	if (fs.existsSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'))) fs.copyFileSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'), path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 	const nonTty = spawnSync(process.execPath, [file, 'enroll'], { encoding: 'utf8', timeout: 5000 });
 	assert.equal(nonTty.status, 1, 'enroll refuses a non-TTY subprocess');
 	assert.match(nonTty.stdout, /TTY/i);
@@ -704,7 +702,6 @@ test('plugin-launch liftOwnerHold lifts only a lone main-session test-scope hold
 	fs.mkdirSync(path.join(w.home, 'kit-tools'), { recursive: true });
 	const installed = path.join(w.home, 'kit-tools', 'kit-approve.cjs');
 	fs.copyFileSync(SRC, installed);
-	if (fs.existsSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'))) fs.copyFileSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'), path.join(w.home, 'kit-tools', 'kit-tools-util-core.mjs'));
 	const hash = crypto.createHash('sha256').update(fs.readFileSync(installed)).digest('hex');
 	fs.writeFileSync(path.join(w.home, 'kit-install.json'), JSON.stringify({ files: { 'kit-tools/kit-approve.cjs': hash } }));
 	fs.mkdirSync(path.join(w.dir, 'tests'), { recursive: true });
