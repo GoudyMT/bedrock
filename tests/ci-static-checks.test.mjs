@@ -234,25 +234,32 @@ test('U1 checkWorkflowManifestParity catches ADV6 manifest tampering and validat
 	assert.equal(resDropped.ok, false, 'dropping $RUNNER_TEMP/base on a base-copy check must fail');
 	assert.ok(resDropped.findings.some((f) => f.kind === 'MANIFEST_BASE_COPY_DROPPED' && f.script === 'scripts/ui-craft-check.mjs'));
 
-	// Verify Owner-TTY patch applies cleanly in an isolated temp repo and preserves all CI security & order invariants.
-	if (fs.existsSync(PATCH_PATH)) {
+	// Verify Owner-TTY patch either is already applied to live ci.yml or applies cleanly in an isolated temp repo,
+	// and preserves all CI security & order invariants.
+	const assertPatchedCiInvariants = (targetCi, targetRoot, label) => {
+		assert.match(targetCi, /git show "\$BASE_SHA:\.github\/workflows\/ci\.yml" > "\$B\/\.github\/workflows\/ci\.yml"/);
+		assert.match(targetCi, /git show "\$BASE_SHA:scripts\/ci-static-checks\.mjs" > "\$B\/scripts\/ci-static-checks\.mjs"/);
+		assert.match(targetCi, /\$RUNNER_TEMP\/base\/scripts\/ci-static-checks\.mjs/);
+		assert.match(targetCi, /--base-manifest "\$RUNNER_TEMP\/base\/\.github\/workflows\/ci\.yml"/);
+
+		const par = checkWorkflowManifestParity(baseCi, targetCi);
+		assert.equal(par.ok, true, `${label} ci.yml must preserve all base checks: ${JSON.stringify(par.findings)}`);
+		const sec = verifySecurityContracts({ files: ['.github/workflows/ci.yml'], baseRoot: targetRoot });
+		assert.equal(sec.ok, true, `${label} ci.yml must pass security-contract-verify: ${sec.violations.join('; ')}`);
+		const ord = checkCiTrigger(targetRoot);
+		assert.equal(ord.ok, true, `${label} ci.yml must pass order-lint checkCiTrigger: ${ord.faults.join('; ')}`);
+	};
+
+	if (baseCi.includes('ci-static-checks.mjs')) {
+		assertPatchedCiInvariants(baseCi, REPO_ROOT, 'live');
+	} else if (fs.existsSync(PATCH_PATH)) {
 		withTempDir('ci-static-patch-', (tmp) => {
 			writeFiles(tmp, { '.github/workflows/ci.yml': baseCi });
 			cp.execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: tmp, windowsHide: true });
 			const applyRes = cp.spawnSync('git', ['apply', PATCH_PATH], { cwd: tmp, encoding: 'utf8', windowsHide: true });
 			assert.equal(applyRes.status, 0, `U1-ci.yml.patch must apply cleanly: ${applyRes.stderr}`);
 			const patchedCi = fs.readFileSync(path.join(tmp, '.github', 'workflows', 'ci.yml'), 'utf8');
-			assert.match(patchedCi, /git show "\$BASE_SHA:\.github\/workflows\/ci\.yml" > "\$B\/\.github\/workflows\/ci\.yml"/);
-			assert.match(patchedCi, /git show "\$BASE_SHA:scripts\/ci-static-checks\.mjs" > "\$B\/scripts\/ci-static-checks\.mjs"/);
-			assert.match(patchedCi, /\$RUNNER_TEMP\/base\/scripts\/ci-static-checks\.mjs/);
-			assert.match(patchedCi, /--base-manifest "\$RUNNER_TEMP\/base\/\.github\/workflows\/ci\.yml"/);
-
-			const par = checkWorkflowManifestParity(baseCi, patchedCi);
-			assert.equal(par.ok, true, `patched ci.yml must preserve all base checks: ${JSON.stringify(par.findings)}`);
-			const sec = verifySecurityContracts({ files: ['.github/workflows/ci.yml'], baseRoot: tmp });
-			assert.equal(sec.ok, true, `patched ci.yml must pass security-contract-verify: ${sec.violations.join('; ')}`);
-			const ord = checkCiTrigger(tmp);
-			assert.equal(ord.ok, true, `patched ci.yml must pass order-lint checkCiTrigger: ${ord.faults.join('; ')}`);
+			assertPatchedCiInvariants(patchedCi, tmp, 'patched');
 		});
 	}
 });

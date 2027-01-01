@@ -124,7 +124,11 @@ test('U7 F1-F4 fixes stay locked in evidence-and-failures.md, agents-head.md, co
   assert.match(dhSent1, /\*\*accepted debt\*\*/, 'dual-horizon Sentence 1 preserves accepted debt');
   assert.match(dhSent1, /\btemporary\b/i, 'dual-horizon Sentence 1 promotes temporary');
   const efBody = efText.replace(/^---[\s\S]*?---\n+/, '');
-  const projEfBody = readText('project/standards/evidence-and-failures.md').replace(/^<!--[^\n]*-->\n+/, '');
+  let projEfBody = readText('project/standards/evidence-and-failures.md');
+  for (let prev = ''; prev !== projEfBody; ) {
+    prev = projEfBody;
+    projEfBody = projEfBody.replace(/^<!--[^\n]*-->\n+/, '');
+  }
   assert.equal(projEfBody, efBody, 'project/standards/evidence-and-failures.md body matches rules/evidence-and-failures.md');
 
   for (const rel of ['rules/_parts/agents-head.md', 'project/AGENTS.md']) {

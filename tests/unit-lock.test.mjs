@@ -2,16 +2,18 @@
 import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { emitUnitEvent, planDeterministicShards } from '../user/kit-tools/unit-lock.mjs';
 import { validateEvent } from '../user/kit-tools/contracts.mjs';
 
+const req = createRequire(import.meta.url);
+const kitTemp = req('../project/.claude/kit-temp.cjs');
 const UNIT_LOCK = path.resolve('user/kit-tools/unit-lock.mjs');
 
 function makeTempDir(prefix) {
-	return fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+	return fs.realpathSync.native(kitTemp.makeTemp(prefix));
 }
 
 function gitIn(dir, args) {
