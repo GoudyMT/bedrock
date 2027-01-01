@@ -22,16 +22,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, GATE_PIN, PROVIDER_ADAPTERS, resolveGateSeat, checkRecallModelPolicy, evaluateProviderSpendCap, readTodayProviderSpendUsd, estimatePlannedRunUsd, armHome, scrubRecallEnv, agyAuthFiles, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, recordQuotaSpawn, assertAgyRoSettings, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, PREFLIGHT_SCHEMA, preflightQuotaCheck, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError, emitAgyShellParityRow } from './recall.mjs';
 import { probeAgyLoginStatus } from './recall-auth.mjs';
+import { gitCommonDir } from './script-util-core.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE = path.join(KIT, 'docs', 'evals', 'behaviour-scenarios.json');
 const OUT_DIR = path.join(KIT, 'reports', 'evals');
-// The git common folder of a checkout (every worktree shares it), or null outside one: the quota ledger and the latch sit there.
-function gitCommonDir(cwd) {
-	const r = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd, encoding: 'utf8' });
-	const out = (r.stdout || '').trim();
-	return r.status === 0 && out ? path.resolve(cwd, out) : null;
-}
 // K428 pin matches GATE_PIN (Haiku 5.5 in v2.5.0); Opus, Carbon, and Claude 5.6 are banned in recall*.
 const MODEL = GATE_PIN;
 const EFFORT = 'medium';
@@ -1347,7 +1342,7 @@ export function behaviourLine({ label, cand, base, control, candAgain = null, ba
 	const passes = (runs, id) => runs.filter((r) => r.rows.some((x) => x.id === id && x.passed)).length;
 	const ids = [...new Set([...c, ...b].flatMap((r) => r.rows.map((x) => x.id)))];
 	const lower = ids.filter((id) => passes(c, id) < passes(b, id));
-	const named = [...models][0] === MODEL ? '' : `\nbehaviour model: ${[...models][0]}`;
+	const named = `\nbehaviour model: ${[...models][0]}\nbehaviour runs: ${c.length}`;
 	const head = `behaviour: ${label} median ${median(c.map((r) => r.total))} baseline ${median(b.map((r) => r.total))} suite v${[...suites][0]} control ${median(k.map((r) => r.total))}${named}`;
 	const tier0Worse = [];
 	// Suite v3 and later always judge every tier-0 id. Older synthetic fixtures omit them.

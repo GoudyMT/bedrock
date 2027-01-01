@@ -37,8 +37,8 @@ export function copyKitCli(kit) {
   fs.mkdirSync(path.join(kit, 'user/kit-tools'), { recursive: true });
   fs.copyFileSync(path.resolve('user/kit-tools/kit-launch.cjs'), path.join(kit, 'user/kit-tools/kit-launch.cjs'));
   // The merge-on-green steps install prints (K61), which read row A27 as the merge gate does.
-  for (const f of ['merge-on-green.mjs', 'safe-git.mjs']) fs.copyFileSync(path.resolve('scripts', f), path.join(kit, 'scripts', f));
-  for (const f of ['merge-gate.mjs', 'kit-temp.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(kit, 'user/kit-tools', f));
+  for (const f of ['merge-on-green.mjs', 'safe-git.mjs', 'script-util-core.mjs']) if (fs.existsSync(path.resolve('scripts', f))) fs.copyFileSync(path.resolve('scripts', f), path.join(kit, 'scripts', f));
+  for (const f of ['merge-gate.mjs', 'kit-temp.cjs', 'rule-router-core.mjs', 'kit-tools-util-core.mjs']) if (fs.existsSync(path.resolve('user/kit-tools', f))) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(kit, 'user/kit-tools', f));
   // The slot list module (K315, build 24): copied only where it exists, so the other fixtures still install before it is built.
   if (fs.existsSync(path.resolve('user/skills/pre-pr-sweep/slots.mjs'))) {
     fs.mkdirSync(path.join(kit, 'user/skills/pre-pr-sweep'), { recursive: true });
@@ -992,6 +992,7 @@ export function gateRepo({ keys = 'Current version: v4\n\n<!-- recall v4 -->\nPa
   const put = (rel, body) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), body); };
   git('init', '-q', '-b', 'main');
   put('scripts/recall.mjs', read(RECALL));
+  if (fs.existsSync(path.resolve('scripts/script-util-core.mjs'))) put('scripts/script-util-core.mjs', read(path.resolve('scripts/script-util-core.mjs')));
   put('docs/evals/recall-scorer-brief.md', 'Current version: v1\n');
   put('docs/evals/recall-questions.md', keys);
   put('docs/evals/results/recall-scores.md', scores);

@@ -49,8 +49,8 @@ test('codeLines on multiline division, `if (x) /re/` and `a++ / 1` -> the test c
 	assert.equal(incr[0].includes('q'), false, 'the regex literal after a++ stays blanked');
 });
 
-// why: pin: TWINS holds 14 pairs and GRADED_FILES matches scripts/recall.mjs GRADED (U1 parity)
-test('TWINS has 14 pairs incl canary-phrase, no-attribution, version-bump-check, visuals; GRADED_FILES equals scripts/recall.mjs GRADED', () => {
+// why: pin: TWINS holds 15 pairs and GRADED_FILES matches scripts/recall.mjs GRADED (U1 parity)
+test('TWINS has 15 pairs incl canary-phrase, no-attribution, version-bump-check, visuals, pr-body-audit-core; GRADED_FILES equals scripts/recall.mjs GRADED', () => {
 	assert.ok(Array.isArray(wr.TWINS), 'why-rule.cjs does not export TWINS');
 	assert.ok(wr.GRADED_FILES instanceof RegExp, 'why-rule.cjs does not export GRADED_FILES');
 	const zero = fs.readFileSync(path.resolve('scripts/round-zero.mjs'), 'utf8');
@@ -61,11 +61,11 @@ test('TWINS has 14 pairs incl canary-phrase, no-attribution, version-bump-check,
 		const files = [...(/\['[^']+', \[(.*)\]\]/.exec(line) || ['', ''])[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
 		for (const other of files.slice(1)) want.push([files[0], other].sort().join(' '));
 	}
-	assert.equal(want.length, 14, 'round-zero lists 14 twin pairs');
-	assert.equal(wr.TWINS.length, 14);
+	assert.equal(want.length, 15, 'round-zero lists 15 twin pairs');
+	assert.equal(wr.TWINS.length, 15);
 	assert.deepEqual(wr.TWINS.map((p) => [...p].sort().join(' ')).sort(), want.sort());
 	const flat = wr.TWINS.flat().join('\n');
-	for (const name of ['canary-phrase', 'no-attribution', 'version-bump-check', 'visuals']) assert.ok(flat.includes(`${name}.mjs`), `${name} twin is missing`);
+	for (const name of ['canary-phrase', 'no-attribution', 'version-bump-check', 'visuals', 'pr-body-audit-core']) assert.ok(flat.includes(`${name}.mjs`), `${name} twin is missing`);
 	const recall = fs.readFileSync(path.resolve('scripts/recall.mjs'), 'utf8');
 	const m = /^const GRADED = \/(.+)\/([a-z]*);$/m.exec(recall);
 	assert.ok(m, 'scripts/recall.mjs has no GRADED pattern');

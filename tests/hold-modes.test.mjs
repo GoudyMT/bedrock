@@ -90,11 +90,12 @@ const modeOf = (dir) => require(path.join(dir, 'hold-mode.cjs')).mode;
 // renamed from: holds.json lists the agent-model and handoff-gate holds, both in log mode
 // renamed from: holds.json lists the agent-model hold in log mode and the handoff-gate hold in enforce mode
 // renamed from: holds.json lists the agent-model, spend-breaker and handoff-gate holds in enforce mode
-test('holds.json lists agent-model in log mode and spend-breaker and handoff-gate in enforce mode', () => {
+test('holds.json lists agent-model in log mode and effort-policy, spend-breaker and handoff-gate in enforce mode', () => {
 	let holds;
 	assert.doesNotThrow(() => { holds = JSON.parse(fs.readFileSync(REAL_HOLDS, 'utf8')).holds; }, 'user/kit-hooks/holds.json reads as JSON with a holds list');
 	const byId = Object.fromEntries(holds.map((h) => [h.id, h]));
 	assert.deepEqual(byId['agent-model'] && { hook: byId['agent-model'].hook, mode: byId['agent-model'].mode }, { hook: 'agent-model.cjs', mode: 'log' });
+	assert.deepEqual(byId['effort-policy'] && { hook: byId['effort-policy'].hook, mode: byId['effort-policy'].mode, tier: byId['effort-policy'].tier }, { hook: 'agent-model.cjs', mode: 'enforce', tier: 'high' });
 	assert.deepEqual(byId['spend-breaker'] && { hook: byId['spend-breaker'].hook, mode: byId['spend-breaker'].mode, tier: byId['spend-breaker'].tier }, { hook: 'agent-model.cjs', mode: 'enforce', tier: 'high' });
 	// H5 (the owner's yes to enforce, 2026-11-23): the hand-back gate enforces, high tier
 	assert.deepEqual(byId['handoff-gate'] && { hook: byId['handoff-gate'].hook, mode: byId['handoff-gate'].mode, tier: byId['handoff-gate'].tier }, { hook: 'handoff-gate.cjs', mode: 'enforce', tier: 'high' });
@@ -145,6 +146,8 @@ test('hold-mode returns enforce and does not throw for holds.json of the wrong s
 
 // Runs agent-model.cjs from hookDir once per call in calls, in dir's repo; one result per call, null when it decides nothing.
 function checkCalls(hookDir, dir, calls, extraEnv = {}) {
+	const coreDest = path.join(hookDir, 'hook-shadow-core.cjs');
+	if (!fs.existsSync(coreDest) && fs.existsSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'))) fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), coreDest);
 	const script = "const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.hookDir, 'agent-model.cjs')); process.stdout.write(JSON.stringify(a.calls.map((c) => m.check({ tool_name: 'Agent', tool_input: c, cwd: a.dir }))));";
 	const args = JSON.stringify({ hookDir, calls, dir });
 	return spawnSync(process.execPath, ['-e', `const path = require('node:path'); ${script}`], { env: isolatedEnv({ ...extraEnv, KIT_TEST_ARGS: args }), encoding: 'utf8' });
@@ -406,6 +409,7 @@ test('agent-model refuses a model-mismatch call when its hold reads enforce, and
 	assert.ok(fs.existsSync(HOLD_MODE), 'user/kit-hooks/hold-mode.cjs is missing');
 	const hookDir = kitTemp.makeTemp('agent-model-modes-');
 	fs.copyFileSync(AGENT_MODEL, path.join(hookDir, 'agent-model.cjs'));
+	if (fs.existsSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'))) fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(hookDir, 'hook-shadow-core.cjs'));
 	fs.copyFileSync(HOLD_MODE, path.join(hookDir, 'hold-mode.cjs'));
 	const config = roleConfig({ 'opus-role': 'opus' });
 	const env = { KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config };
@@ -534,6 +538,7 @@ test('agent-model denies a full or capitalised model name of another family, pas
 	assert.ok(fs.existsSync(HOLD_MODE), 'user/kit-hooks/hold-mode.cjs is missing');
 	const hookDir = kitTemp.makeTemp('agent-model-bypass-');
 	fs.copyFileSync(AGENT_MODEL, path.join(hookDir, 'agent-model.cjs'));
+	if (fs.existsSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'))) fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(hookDir, 'hook-shadow-core.cjs'));
 	fs.copyFileSync(HOLD_MODE, path.join(hookDir, 'hold-mode.cjs'));
 	fs.writeFileSync(path.join(hookDir, 'holds.json'), holdsText([{ id: 'agent-model', hook: 'agent-model.cjs', mode: 'enforce' }]));
 	const config = roleConfig({ 'opus-role': 'opus' });
@@ -612,6 +617,7 @@ test('agent-model reads a plugin role name as its bare role file, refusing a mis
 	assert.ok(fs.existsSync(HOLD_MODE), 'user/kit-hooks/hold-mode.cjs is missing');
 	const hookDir = kitTemp.makeTemp('agent-model-plugin-');
 	fs.copyFileSync(AGENT_MODEL, path.join(hookDir, 'agent-model.cjs'));
+	if (fs.existsSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'))) fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(hookDir, 'hook-shadow-core.cjs'));
 	fs.copyFileSync(HOLD_MODE, path.join(hookDir, 'hold-mode.cjs'));
 	fs.writeFileSync(path.join(hookDir, 'holds.json'), holdsText([{ id: 'agent-model', hook: 'agent-model.cjs', mode: 'enforce' }]));
 	const config = roleConfig({ checker: 'opus' });
@@ -1302,13 +1308,14 @@ test('EVT-0485 C2 agent-model shadow emitters refuse symlink, junction, and hard
 	}
 });
 
-// why: catches c4-portability-shadow telemetry so Tier-0 denials in log mode stay ok:true and child test runs never pollute live scratch
+// why: guards rule:agent-role-table catches c4-portability-shadow telemetry so Tier-0 denials in log mode stay ok:true and child test runs never pollute live scratch
 test('c4-portability-shadow keeps ok:true on TIER2_OFFLOAD_EXEMPT deny and isolates child test runs', () => {
 	const dir = repo();
 	const cfg = kitTemp.makeTemp('c4-iso-cfg-');
 	const hookDir = path.join(cfg, 'kit-hooks');
 	fs.mkdirSync(hookDir, { recursive: true });
 	fs.copyFileSync(AGENT_MODEL, path.join(hookDir, 'agent-model.cjs'));
+	if (fs.existsSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'))) fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(hookDir, 'hook-shadow-core.cjs'));
 	fs.copyFileSync(HOLD_MODE, path.join(hookDir, 'hold-mode.cjs'));
 	fs.copyFileSync(REAL_HOLDS, path.join(hookDir, 'holds.json'));
 	fs.mkdirSync(path.join(cfg, 'kit-tools'), { recursive: true });

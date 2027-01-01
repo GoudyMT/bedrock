@@ -1,7 +1,7 @@
 ---
 id: reviews-and-findings
 load: on-demand
-when: Before a sweep, a review or a PR, and when handling a finding.
+when: Before a sweep, review, PR, or handling findings.
 tags:
   finding-pipeline: findings, review results, fix findings, triage
   features-first: fix-only pr, findings in the pr
@@ -25,6 +25,8 @@ tags:
 - **G6 Fix** - TDD, **one ROOT per commit.**
 
 **Hard rules:** batch at G3 (triage and diagnose everything, then fix roots). **One sweep** per branch; a high, critical, security or owner-rule fix ships with a failing-first test, a low or medium only if a real input shows it (else `no test: no real input`; rule:test-value); CI runs the full suite and auto-fix handles red. **The fix check** is that test, failing on the code before its fix, and CI's test check stating its verdict; no agent re-reviews the fixes, and there is no re-sweep. A second sweep is the owner's call; escapes are measured next build. Findings are fixed in the build that finds them. A low or medium that cannot be finished carries only on the owner's yes, first next build. A high or critical never carries: it is fixed before the PR (found after it: on its PR), or the owner accepts it.
+
+**Patch-only R2+ re-verification:** When a second verification pass runs, it verifies only the sealed R1 manifest fixes over the real `git diff` delta (`baseSha..HEAD`) using `kit-tools/reverify-gate.mjs`. Out-of-scope hunts are quarantined into `deferred[]` so clean R1 fixes still pass instead of restarting open-ended sweeps. Dropped findings are recorded in `dropped[]` with an explicit `reason` and `round` and are never silently erased across rounds. At most 2 `PATCH_REGRESSION` items are allowed per round (tier0/critical, `FAIL`, real diff file, `file:line`, and `reproCmd`). `MAX_ROUNDS` is 2; R3+ fails closed unless an `owner-grant.cjs` grant, `--pattern-break`, and `--hard-stop` are supplied.
 
 ### Features First; Findings Ride Inside the PR {#features-first}
 

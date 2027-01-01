@@ -6,6 +6,7 @@ import { carriesPhrase } from './canary-phrase.mjs';
 import { versionBumpCheck, resolveAuditBase, hotfixVisualsExemptCheck } from './version-bump-check.mjs';
 import { attributionFaults, entities } from './no-attribution.mjs';
 import { BESPOKE_FROM, checkSection, locateAll, claimedMoves, CHART_LINE, SHOT_LINE, SCREEN_LINE, PRIVATE, repoOf } from './visuals.mjs';
+import { CLOSER, closes, semverAtLeast, semverParts, shownLines, writeShadowFile } from './pr-body-audit-core.mjs';
 
 const SECRET_VALUE_RE = String.raw`[^\s"'$<{]`;
 const SECRET_VALUE = [
@@ -37,25 +38,6 @@ const SECRET_VALUE = [
 	['assigned secret', /(api[_-]?key|secret|token|passw(or)?d|access[_-]?key)\w*\s*[:=]\s*(?![A-Za-z_]\w*(\.\w+)+\b)(?=[A-Za-z0-9+/=_.~-]*\d)[A-Za-z0-9+/=_.~-]{16,}(?![^\s;,])/i],
 ];
 
-function ensurePlainShadowDir(dir) {
-	const abs = path.resolve(dir);
-	const parsed = path.parse(abs);
-	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
-	let cur = parsed.root;
-	for (const part of parts) {
-		cur = path.join(cur, part);
-		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
-		const st = lstatSync(cur, { throwIfNoEntry: false });
-		if (st) {
-			if (st.isSymbolicLink() || !st.isDirectory()) return false;
-		} else {
-			try { mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
-			const post = lstatSync(cur);
-			if (post.isSymbolicLink() || !post.isDirectory()) return false;
-		}
-	}
-	return true;
-}
 // A plain, single-link regular file, read through O_NOFOLLOW and compared with its lstat. Throws (code ENOENT when
 // absent, EUNSAFE for a link, a multi-link file, a non-file or one over the cap) so the caller can fail closed.
 function readPlainFile(file, maxBytes) {
@@ -79,35 +61,6 @@ function readPlainFile(file, maxBytes) {
 		return buf.subarray(0, off).toString('utf8');
 	} finally {
 		if (fd !== null) closeSync(fd);
-	}
-}
-function writeShadowFile(file, fields) {
-	let fd = null;
-	try {
-		if (!ensurePlainShadowDir(path.dirname(file))) { process.stderr.write('hookFault\n'); return; }
-		const pre = lstatSync(file, { throwIfNoEntry: false, bigint: true });
-		if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) { process.stderr.write('hookFault\n'); return; }
-		const clean = {};
-		for (const k of Object.keys(fields).sort()) clean[k] = fields[k];
-		const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(clean)).digest('hex');
-		const line = JSON.stringify({ ...fields, rowSha256 });
-		if (Buffer.byteLength(line) > 400 || /[^\x20-\x7e]/.test(line)) { process.stderr.write('hookFault\n'); return; }
-		const nof = fsConstants.O_NOFOLLOW || 0;
-		const flags = pre
-			? (fsConstants.O_APPEND | fsConstants.O_WRONLY | nof)
-			: (fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_APPEND | fsConstants.O_WRONLY | nof);
-		fd = openSync(file, flags, 0o600);
-		const fst = fstatSync(fd, { bigint: true });
-		if (!fst.isFile() || fst.nlink !== 1n) { process.stderr.write('hookFault\n'); return; }
-		if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) { process.stderr.write('hookFault\n'); return; }
-		if (!pre) {
-			const post = lstatSync(file, { bigint: true });
-			if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) { process.stderr.write('hookFault\n'); return; }
-		}
-		writeSync(fd, `${line}\n`, undefined, 'utf8');
-		if (process.platform !== 'win32') { try { chmodSync(file, 0o600); } catch { /* Windows */ } }
-	} catch { process.stderr.write('hookFault\n'); } finally {
-		if (fd !== null) { try { closeSync(fd); } catch { /* ignore */ } }
 	}
 }
 function emitEvt0452(env, fields) {
@@ -147,15 +100,6 @@ const INTERNAL_ID_PATTERNS = [
 const HOLLOW_WHY_RE = /^(?:because\s+(?:it\s+is\s+)?(?:needed|required|better)|per\s+spec|see\s+above|fixes?\s+(?:the\s+)?issue|improves?\s+things?|tbd|todo)\.?$/i;
 const SCRIPT_PATH_RE = /(?:scripts|project\/\.claude|user\/kit-tools|user\/kit-hooks|user\/skills)\/[\w./-]+\.(?:mjs|cjs|js)\b|\b[\w-]+\.(?:mjs|cjs)\b/i;
 
-function semverParts(ver) {
-	const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(ver ?? ''));
-	return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
-}
-function semverAtLeast(ver, floor) {
-	const p = semverParts(ver);
-	if (!p) return false;
-	return p[0] > floor[0] || (p[0] === floor[0] && (p[1] > floor[1] || (p[1] === floor[1] && p[2] >= floor[2])));
-}
 function isPatchSemver(ver) {
 	const p = semverParts(ver);
 	return Boolean(p && p[2] > 0);
@@ -247,111 +191,6 @@ const flowersRow = (name, ok, detail) => rows.push({ name, ok: ok || !flowersEnf
 // any <!-- --> comment is stripped, so a comment marker inside a fence cannot hide the text after it. An indented line
 // that follows text is a paragraph's own line and stays. A fence that never closes swallows the rest of the page, so it
 // fails the audit (K470). Known CommonMark gap, accepted: a 4-space line inside a list item after a blank line is read as code, though GitHub shows it as prose.
-// One raw line with its HTML comments cut out; a marker inside a code span is text, and a span runs over the soft
-// breaks of its paragraph. Only a line-start `<!--` (an HTML
-// block), or an inline one that closes later in the same paragraph, holds comment state over the lines after it; an
-// inline one that never closes is text.
-function cutComments(l, st, restOf) {
-	let text = '';
-	let i = 0;
-	while (i < l.length) {
-		if (st.comment) {
-			const end = l.indexOf('-->', i);
-			if (end < 0) return text;
-			i = end + 3;
-			st.comment = false;
-			continue;
-		}
-		if (st.span) {
-			const end = l.indexOf(st.span, i);
-			if (end < 0) return text + l.slice(i);
-			text += l.slice(i, end + st.span.length);
-			i = end + st.span.length;
-			st.span = '';
-			continue;
-		}
-		const ticks = /^`+/.exec(l.slice(i));
-		if (ticks) {
-			const close = l.indexOf(ticks[0], i + ticks[0].length);
-			if (close < 0 && restOf().some((r) => r.includes(ticks[0]))) {
-				st.span = ticks[0];
-				return text + l.slice(i);
-			}
-			const stop = close < 0 ? i + ticks[0].length : close + ticks[0].length;
-			text += l.slice(i, stop);
-			i = stop;
-		} else if (l.startsWith('<!--', i)) {
-			if (l.indexOf('-->', i + 4) >= 0 || /^ {0,3}$/.test(l.slice(0, i)) || restOf().some((r) => r.includes('-->'))) st.comment = true;
-			else text += '<!--';
-			i += 4;
-		} else {
-			text += l[i++];
-		}
-	}
-	return text;
-}
-// The raw lines that follow in the same paragraph: up to a blank line or a fence opener.
-function paragraphRest(all, i) {
-	const rest = [];
-	for (let j = i + 1; j < all.length && all[j].trim() !== '' && !/^ {0,3}(`{3,}|~{3,})/.test(all[j]); j++) rest.push(all[j]);
-	return rest;
-}
-// A reference definition is a whole line: a destination (in <> or bare; a bare one does not start with < and its
-// parentheses balance) and an optional title.
-function isDefinition(l) {
-	const m = /^ {0,3}\[(?!\^)[^\]]+\]:[ \t]*(<[^<>]*>|[^\s<]\S*)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*$/.exec(l);
-	if (!m) return false;
-	if (m[1][0] === '<') return true;
-	let depth = 0;
-	for (const c of m[1]) {
-		if (c === '(') depth++;
-		else if (c === ')' && --depth < 0) return false;
-	}
-	return depth === 0;
-}
-function shownLines(all) {
-	let fence = null;
-	let code = false;
-	let prevBlank = true;
-	let prevDef = false;
-	const st = { comment: false, span: '' };
-	const page = [];
-	const out = all.map((l, i) => {
-		const blank = l.trim() === '';
-		let keep = l;
-		let isDef = false;
-		// A line that starts inside an HTML comment is comment text: a fence marker there opens or closes nothing.
-		if (st.comment) {
-			code = false;
-		} else if (fence) {
-			if (new RegExp(`^ {0,3}${fence.ch}{${fence.len},}[ \\t]*$`).test(l)) fence = null;
-			keep = '';
-		} else {
-			const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(l);
-			if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
-				fence = { ch: open[1][0], len: open[1].length, line: i + 1 };
-				code = false;
-				keep = '';
-			} else if (!blank && /^(    |\t)/.test(l) && (prevBlank || code)) {
-				code = true;
-				keep = '';
-			} else if (!blank) {
-				code = false;
-				// A definition cannot interrupt a paragraph, and [^n]: is a footnote GitHub shows. Only a whole line (a
-				// destination and an optional title) is a definition; words after the destination make a paragraph.
-				if (isDefinition(l) && (prevBlank || prevDef)) { keep = ''; isDef = true; }
-			}
-		}
-		prevBlank = blank;
-		prevDef = isDef;
-		if (keep === '') page.push('');
-		else {
-			page.push(cutComments(l, st, () => paragraphRest(all, i)));
-		}
-		return keep;
-	});
-	return { out, page, unclosed: fence ? fence.line : 0 };
-}
 // Fences, indents and definitions are read on the raw text, as GitHub reads them; an entity such as &#96; is no fence
 // mark. Each line that stays is then decoded, as the page shows it.
 const shownBody = shownLines(written.split('\n'));
@@ -654,6 +493,31 @@ if (DUAL) {
 	const visualsFaults = checkSection(body.replace(/\r\n/g, '\n'), '###', { repo: originRepo, record });
 	row('Visuals: numbers, chart and why lines check out', visualsFaults.length === 0, visualsFaults.join('; ') || (visualsSections.length ? 'checked' : 'no section'));
 }
+// Visual PR Standing Standard: block mockup-only .svg embeds when live built .png captures exist or UI files changed.
+if (visualsSections.length > 0) {
+	const visText = visualsSections.map((s) => s.body).join('\n');
+	const hasSvgEmbed = /!\[[^\]\n]*\]\([^)\n]*\.svg(?:[?#][^)\n]*)?\)|<img\b[^>]*\.svg\b/i.test(visText);
+	const hasPngEmbed = /!\[[^\]\n]*\]\([^)\n]*\.png(?:[?#][^)\n]*)?\)|<img\b[^>]*\.png\b/i.test(visText);
+	const uiDiffBase = auditBase.ok ? auditBase.base : base;
+	let uiChanged = false;
+	if (auditBase.inGit && uiDiffBase) {
+		const uiDiff = safeSpawn.gitRead(root, ['diff', '--name-only', `${uiDiffBase}...HEAD`], { encoding: 'utf8' });
+		if (uiDiff.status === 0 && uiDiff.stdout) {
+			const uiPathRe = /\.(?:html|css|tsx|jsx)$|(?:^|\/)(?:workbench|dashboard|panel|renderer)(?:[-_.]|$)|scripts\/build-readme-visuals\.mjs$/i;
+			uiChanged = uiDiff.stdout.split(/\r?\n/).some((f) => uiPathRe.test(f.trim()));
+		}
+	}
+	let livePngForVer = false;
+	if (repoVersion && auditBase.inGit) {
+		const lsPng = safeSpawn.gitRead(root, ['ls-files', '--', `docs/visuals/v${repoVersion}-*.png`], { encoding: 'utf8' });
+		livePngForVer = Boolean(lsPng && lsPng.status === 0 && lsPng.stdout.trim());
+	}
+	const mockupOnly = hasSvgEmbed && !hasPngEmbed && (uiChanged || livePngForVer);
+	row('Visuals: live PNG parity when UI changed or PNGs exist', !mockupOnly,
+		mockupOnly
+			? `mockup-only .svg embed found without live .png proof (${uiChanged ? 'UI files changed' : `live v${repoVersion} .png exists`})`
+			: 'ok');
+}
 // R1-F2: a Visuals section ends at a fold (Design decisions, Verification or Review) only in the Value Card order, and
 // the text outside it is read whole for private data and images, so nothing hides in a fold the section check never reaches.
 const flatBody = body.replace(/\r\n/g, '\n');
@@ -715,11 +579,11 @@ const missingClean = CLEAN.filter((p) => !norm(review).toLowerCase().includes(p.
 row('Review names secrets and the project lines', missingClean.length === 0, missingClean.length ? `missing: ${missingClean.join(' | ')}` : `all ${CLEAN.length}`);
 
 const opens = (body.match(/<details>/g) ?? []).length;
-const closes = (body.match(/<\/details>/g) ?? []).length;
+const closeCount = (body.match(/<\/details>/g) ?? []).length;
 const summaries = (body.match(/<summary>.+<\/summary>/g) ?? []).length;
 // GitHub renders markdown inside a fold only after a blank line below its summary.
 const blankAfter = lines.every((l, i) => !/<\/summary>$/.test(l.trim()) || lines[i + 1] === '');
-row('every fold closes, has a summary and a blank line', opens === closes && opens === summaries && blankAfter, `${opens} open, ${closes} close, ${summaries} summaries`);
+row('every fold closes, has a summary and a blank line', opens === closeCount && opens === summaries && blankAfter, `${opens} open, ${closeCount} close, ${summaries} summaries`);
 
 // Inline code (`node --flag`) and fenced code blocks are code, not a prose dash.
 const inFence = lines.map(((open) => (l) => { if (/^\s*```/.test(l)) { open = !open; return true; } return open; })(false));
@@ -795,13 +659,6 @@ if (/accepted risks:?\s*:?\s*(?:none|nothing)\b|every finding above low (?:is |a
 			const texts = readFileSync(next, 'utf8').split('\n').filter((l) => l.trim()).map((l) => String(JSON.parse(l).text ?? ''));
 			// A closing row is never an open finding itself, and it settles one only by its text: equal after the prefix, or one
 			// holds the other and the shorter is at least 12 characters, so "fixed a" or "closed:" settle nothing.
-			const CLOSER = /^(?:closed|fixed|resolved)\b[: -]*(.*)$/i;
-			const closes = (c, t) => {
-				const rest = (CLOSER.exec(c.trim()) || [, ''])[1].trim();
-				const mine = t.trim();
-				const [short, long] = rest.length <= mine.length ? [rest, mine] : [mine, rest];
-				return rest === mine || (short.length >= 12 && long.includes(short));
-			};
 			const open = texts.filter((t, i) => !CLOSER.test(t.trim()) && /\b(high|medium|critical)\b/i.test(t)
 				&& !texts.slice(i + 1).some((c) => CLOSER.test(c.trim()) && closes(c, t)));
 			if (open.length) row('no open above-low finding behind "no risk" claims', false, `${open.length} open in ${name}: ${open[0].slice(0, 60)}`);

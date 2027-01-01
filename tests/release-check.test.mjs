@@ -157,6 +157,9 @@ test('the live notes run the installed release-notes audit, in a temp folder tha
 	const home = kitTemp.makeTemp('rc-home-');
 	fs.mkdirSync(path.join(home, 'skills', 'release-notes'), { recursive: true });
 	fs.copyFileSync(path.resolve('user/skills/release-notes/audit.mjs'), path.join(home, 'skills', 'release-notes', 'audit.mjs'));
+	if (fs.existsSync(path.resolve('user/skills/skill-path-core.mjs'))) {
+		fs.copyFileSync(path.resolve('user/skills/skill-path-core.mjs'), path.join(home, 'skills', 'skill-path-core.mjs'));
+	}
 	// The audit starts git through the helper install lays beside the PR audits (build 23); missing only on a base from before it.
 	if (fs.existsSync(path.resolve('user/kit-tools/audits/safe-spawn.cjs'))) {
 		fs.mkdirSync(path.join(home, 'kit-tools', 'audits'), { recursive: true });

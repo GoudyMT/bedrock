@@ -893,15 +893,26 @@ function writeTelemetry(file, data) {
 }
 
 // The run's counters, read from the stream: the last turn's context size, the turns after the first that read nothing
-// from the cache, and the API retries.
-function meter() {
+// from the cache, the API retries, and actualModel / modelUsage when present.
+export function meter() {
 	const seen = new Set();
 	let liveTokens = 0;
 	let coldMisses = 0;
 	let retryCount = 0;
+	let actualModel = null;
+	let modelUsage = null;
 	return {
 		feed(e) {
 			if (e?.type === 'system' && e.subtype === 'api_retry') retryCount++;
+			if (e?.type === 'system' && e.subtype === 'init' && typeof e.model === 'string' && e.model) {
+				if (!actualModel) actualModel = e.model;
+			}
+			if (e?.type === 'assistant' && typeof e.message?.model === 'string' && e.message.model) {
+				actualModel = e.message.model;
+			}
+			if (e?.type === 'result' && e.modelUsage && typeof e.modelUsage === 'object' && !Array.isArray(e.modelUsage)) {
+				modelUsage = e.modelUsage;
+			}
 			const u = e?.type === 'assistant' ? e.message?.usage : null;
 			if (!u) return;
 			const read = u.cache_read_input_tokens || 0;
@@ -912,7 +923,13 @@ function meter() {
 			if (seen.size && !read && size) coldMisses++;
 			seen.add(id);
 		},
-		totals: () => ({ liveTokens, coldMisses, retryCount }),
+		totals: () => ({
+			liveTokens,
+			coldMisses,
+			retryCount,
+			...(actualModel ? { actualModel } : {}),
+			...(modelUsage ? { modelUsage } : {}),
+		}),
 	};
 }
 
@@ -1118,7 +1135,20 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 	}
 	if (telemetry) {
 		// A write that fails is reported on stderr only: the run's result and stdout stay what they were.
-		try { writeTelemetry(telemetry, { exitCode, ...touched(run, tree, startSha), costUsd: outcome?.total_cost_usd ?? null, ...(envFault.present && envFault.ok ? { envFault: envFault.fault } : {}), ...counts.totals() }); } catch (e) { console.error(`telemetry not written: ${e.message}`); }
+		try {
+			const totals = counts.totals();
+			const modelUsage = outcome?.modelUsage && typeof outcome.modelUsage === 'object' && !Array.isArray(outcome.modelUsage)
+				? outcome.modelUsage
+				: totals.modelUsage;
+			writeTelemetry(telemetry, {
+				exitCode,
+				...touched(run, tree, startSha),
+				costUsd: outcome?.total_cost_usd ?? null,
+				...(envFault.present && envFault.ok ? { envFault: envFault.fault } : {}),
+				...totals,
+				...(modelUsage ? { modelUsage } : {}),
+			});
+		} catch (e) { console.error(`telemetry not written: ${e.message}`); }
 	}
 	try {
 		emitHarnessSignalsShadow({

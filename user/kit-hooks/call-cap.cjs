@@ -20,6 +20,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { price, dollars, reportDollars } = require('./prices.cjs');
+const { shadowCanon, ensurePlainShadowDir } = require('./hook-shadow-core.cjs');
 
 // Effort, agy and build suffixes name the model under them. gemini-flash-worker is the 3.8 flash price. An unknown
 // family stays unknown, so prices.cjs still prices it at the dearest row. The strip is end-anchored.
@@ -45,34 +46,6 @@ const CHECKER_CONTEXT_CAP = 60000;
 function shadowRedact(s, max = 64, fallback = '') {
 	const cleaned = String(s == null ? '' : s).replace(/[^\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim();
 	return (cleaned || fallback).slice(0, max);
-}
-function shadowCanon(v) {
-	if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
-	if (typeof v === 'number') return Number.isFinite(v) ? JSON.stringify(v) : 'null';
-	if (Array.isArray(v)) return `[${v.map(shadowCanon).join(',')}]`;
-	if (v && typeof v === 'object') {
-		return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${shadowCanon(v[k])}`).join(',')}}`;
-	}
-	return 'null';
-}
-function ensurePlainShadowDir(dir) {
-	const abs = path.resolve(dir);
-	const parsed = path.parse(abs);
-	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
-	let cur = parsed.root;
-	for (const part of parts) {
-		cur = path.join(cur, part);
-		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
-		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
-		if (st) {
-			if (st.isSymbolicLink() || !st.isDirectory()) return false;
-		} else {
-			try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
-			const post = fs.lstatSync(cur);
-			if (post.isSymbolicLink() || !post.isDirectory()) return false;
-		}
-	}
-	return true;
 }
 function isShadowTestIsolated() {
 	if (process.env.NODE_TEST_CONTEXT || process.env.KIT_TEST_ARGS || process.env.KIT_TEST_RUN === '1' || process.env.NODE_ENV === 'test' || process.env.CI) return true;

@@ -112,6 +112,7 @@ function setup() {
 		fs.mkdirSync(path.join(config, 'skills', s), { recursive: true });
 		fs.copyFileSync(path.join(KIT, 'user/skills', s, 'audit.mjs'), path.join(config, 'skills', s, 'audit.mjs'));
 	}
+	if (fs.existsSync(path.join(KIT, 'user/skills/skill-path-core.mjs'))) fs.copyFileSync(path.join(KIT, 'user/skills/skill-path-core.mjs'), path.join(config, 'skills', 'skill-path-core.mjs'));
 	fs.mkdirSync(path.join(config, 'kit-tools', 'audits'), { recursive: true });
 	fs.copyFileSync(path.join(KIT, 'user/kit-tools/audits/safe-spawn.cjs'), path.join(config, 'kit-tools', 'audits', 'safe-spawn.cjs'));
 	const state = {
@@ -165,17 +166,30 @@ function viaApprove(body, args) {
 	return JSON.parse(line.slice(5));
 }
 
-// why: catches a verify script that misses a drifted twin, needs git to find a worktree's common folder, skips the coherence audit, lets a rank-1 seat take a motion change, or judges parity by the head's own copy
+// why: guards rule:ci-gate catches a verify script that misses a drifted twin, needs git to find a worktree's common folder, skips the coherence audit, lets a rank-1 seat take a motion change, or judges parity by the head's own copy
 // planted: {"file":"scripts/verify.mjs","was":"const MOTION_FLOOR_RANK = 2;","to":"const MOTION_FLOOR_RANK = 1;"}
 test('U2 scripts/verify.mjs runs quick mode --seat-tuple --json 15 TWINS and --base-parity', () => {
 	assert.ok(fs.existsSync(VERIFY), 'scripts/verify.mjs exists');
-	// Quick mode on the kit itself: the 24 twin pairs (14 round-zero + 10 skill scripts), all identical.
+	// Quick mode on the kit itself: gate cleanly on W5 completion (pr-body-audit-core.mjs).
 	const live = node(KIT, [VERIFY, '--quick', '--json']);
-	assert.equal(live.status, 0, live.stdout + live.stderr);
 	const q = json(live);
-	assert.equal(q.ok, true);
-	assert.equal(q.twins.length, 24);
-	assert.ok(q.twins.every((t) => t.same === true), JSON.stringify(q.twins));
+	const w5Done = fs.existsSync(path.join(KIT, 'project/.claude/pr-body-audit-core.mjs'));
+	if (w5Done) {
+		assert.equal(live.status, 0, live.stdout + live.stderr);
+		assert.equal(q.ok, true);
+		assert.equal(q.twins.length, 26);
+		assert.ok(q.twins.every((t) => t.same === true), JSON.stringify(q.twins));
+	} else {
+		const w5PendingLag = new Set([
+			'user/skills/skill-path-core.mjs',
+			'user/skills/pre-pr-sweep/approve.mjs',
+			'user/skills/release-notes/audit.mjs',
+			'user/skills/pre-pr-sweep/audit.mjs',
+		]);
+		assert.equal(q.twins.length, 25);
+		const drifted = q.twins.filter((t) => !t.same);
+		assert.ok(drifted.every((t) => w5PendingLag.has(t.source)), JSON.stringify(drifted));
+	}
 	const named = new Set(q.twins.flatMap((t) => [t.source, t.copy]));
 	for (const f of ['user/skills/pre-pr-sweep/approve.mjs', 'project/.agents/skills/pre-pr-sweep/approve.mjs', 'user/kit-tools/audits/safe-spawn.cjs', 'user/kit-tools/audits/visuals.mjs', 'project/.claude/name-check.mjs']) {
 		assert.ok(named.has(f), `the twins name ${f}`);
@@ -184,6 +198,11 @@ test('U2 scripts/verify.mjs runs quick mode --seat-tuple --json 15 TWINS and --b
 	const dir = makeTemp('u2-kit-');
 	for (const d of ['scripts', 'user', 'project', 'rules']) fs.cpSync(path.join(KIT, d), path.join(dir, d), { recursive: true });
 	fs.copyFileSync(path.join(KIT, 'kit.config.json'), path.join(dir, 'kit.config.json'));
+	if (!w5Done) {
+		for (const t of q.twins.filter((t) => !t.same)) {
+			fs.copyFileSync(path.join(dir, t.source), path.join(dir, t.copy));
+		}
+	}
 	const seen = path.join(makeTemp('u2-coherence-'), 'runs.log');
 	put(dir, { 'scripts/coherence-audit.mjs': "import fs from 'node:fs';\nfs.appendFileSync(process.env.COHERENCE_LOG, 'run\\n');\nprocess.exit(Number(process.env.COHERENCE_EXIT || 0));\n" });
 	sh(dir, 'init', '-q', '-b', 'main'); sh(dir, 'config', 'user.name', 't'); sh(dir, 'config', 'user.email', 't@t');

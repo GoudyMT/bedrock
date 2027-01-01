@@ -278,6 +278,7 @@ test('self-host fail closed: plan-check and both approve.mjs shapes stop when tr
 	// approve.mjs, plain shape: kitPath is <kit>/kit-tools and the import has no catch.
 	const kit = kitTemp.makeTemp('skew-plain-');
 	for (const [from, to] of [['user/kit-tools', 'kit-tools'], ['user/kit-hooks', 'kit-hooks'], ['user/skills/pre-pr-sweep', 'skills/pre-pr-sweep']]) fs.cpSync(path.resolve(from), path.join(kit, to), { recursive: true });
+	if (fs.existsSync(path.resolve('user/skills/skill-path-core.mjs'))) fs.copyFileSync(path.resolve('user/skills/skill-path-core.mjs'), path.join(kit, 'skills', 'skill-path-core.mjs'));
 	const plain = pathToFileURL(path.join(kit, 'skills', 'pre-pr-sweep', 'approve.mjs')).href;
 	const load = (url, extra = {}) => spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(url)});`], { cwd: gitTree(), encoding: 'utf8', env: { PATH: process.env.PATH, KIT_NO_DASHBOARD: '1', ...extra } });
 	const plainOk = load(plain);
@@ -296,6 +297,7 @@ test('self-host fail closed: plan-check and both approve.mjs shapes stop when tr
 	write(home, 'kit-install.json', JSON.stringify({ version: '9.9.9' }));
 	const repo = gitTree();
 	write(repo, '.agents/skills/pre-pr-sweep/approve.mjs', fs.readFileSync(TWIN, 'utf8'));
+	if (fs.existsSync(path.resolve('project/.agents/skills/skill-path-core.mjs'))) write(repo, '.agents/skills/skill-path-core.mjs', fs.readFileSync(path.resolve('project/.agents/skills/skill-path-core.mjs'), 'utf8'));
 	const mirror = pathToFileURL(path.join(repo, '.agents', 'skills', 'pre-pr-sweep', 'approve.mjs')).href;
 	const env = { CLAUDE_CONFIG_DIR: home };
 	const mirrorOk = load(mirror, env);

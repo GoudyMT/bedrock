@@ -16,6 +16,8 @@ Why: a predictable rhythm reads as calm, and a layout that never jumps reads as 
   When unsure, add space between sections, not between items inside one.
 - **A shared container makes a group obvious;** use it when distance alone is not enough. A container is not
   decoration: rule:visual-design-collaboration refuses cards inside cards.
+- **Minimum inner padding:** cards and panels use at least `12-16px` padding on the 4/8 grid; SVG and diagram frames use at least `8px`. Text never sits flush against a border or frame edge.
+- **Separate rhythm from dead voids:** whitespace between groups is intentional, but an empty container or large unexplained dead void inside a card reads as broken; shrink the container or group by meaning.
 - **Prose sits in a capped column** (`max-width` in `ch`); wide screens get a narrower inner column, never
   edge-to-edge body text.
 
@@ -72,6 +74,7 @@ Nothing a person did not move may move.
 ## Check
 
 - [ ] Every gap and padding is on the 4/8 grid, or is a documented optical fix.
+- [ ] Cards/panels keep 12-16px minimum inner padding, SVG frames 8px; no flush text and no dead voids.
 - [ ] Nested radii are concentric.
 - [ ] Icons beside text are cap-height aligned.
 - [ ] Loading, editing and toggling move no neighbour (measured).

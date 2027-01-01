@@ -416,6 +416,132 @@ function findMissingNodeScript(cmd, initialCwd, isPowerShell = false) {
 	return null;
 }
 
+// Strip comments, heredoc bodies, PS here-strings, and quoted string contents so shadow scans ignore prose/URLs.
+function stripQuotedAndComments(cmd, isPowerShell) {
+	const src = isPowerShell ? cmd : stripHeredocBodies(cmd);
+	let out = '';
+	let quote = '';
+	let ansiC = false;
+	let atWordStart = true;
+
+	for (let i = 0; i < src.length; i++) {
+		const ch = src[i];
+		const next = src[i + 1];
+
+		if (isPowerShell && !quote && ch === '@' && (next === "'" || next === '"')) {
+			const nl = src.indexOf('\n', i + 2);
+			const rest = nl < 0 ? src.slice(i + 2) : src.slice(i + 2, nl);
+			if (/^[ \t]*\r?$/.test(rest) && nl >= 0) {
+				const closeMark = `${next}@`;
+				let pos = nl + 1;
+				while (pos <= src.length) {
+					const endNl = src.indexOf('\n', pos);
+					const end = endNl < 0 ? src.length : endNl;
+					const line = src.slice(pos, end).replace(/\r$/, '');
+					if (line.startsWith(closeMark)) {
+						i = pos + closeMark.length - 1;
+						break;
+					}
+					if (endNl < 0) { i = src.length; break; }
+					pos = endNl + 1;
+				}
+				out += '""';
+				atWordStart = false;
+				continue;
+			}
+		}
+
+		if (isPowerShell && !quote && ch === '<' && next === '#') {
+			const close = src.indexOf('#>', i + 2);
+			if (close < 0) break;
+			i = close + 1;
+			atWordStart = true;
+			continue;
+		}
+
+		if (!quote && ch === '#' && atWordStart) {
+			const nl = src.indexOf('\n', i + 1);
+			if (nl < 0) break;
+			out += '\n';
+			i = nl;
+			atWordStart = true;
+			continue;
+		}
+
+		if (quote === "'") {
+			if (ansiC && ch === '\\' && i + 1 < src.length) { i++; continue; }
+			if (isPowerShell && ch === "'" && next === "'") { i++; continue; }
+			if (ch === "'") { quote = ''; ansiC = false; out += "'"; }
+			continue;
+		}
+
+		if (quote === '"') {
+			if (isPowerShell && ch === '`' && i + 1 < src.length) { i++; continue; }
+			if (!isPowerShell && ch === '\\' && i + 1 < src.length) { i++; continue; }
+			if (ch === '"') { quote = ''; out += '"'; }
+			continue;
+		}
+
+		if (!isPowerShell && ch === '\\' && i + 1 < src.length) {
+			i++;
+			out += ' ';
+			atWordStart = false;
+			continue;
+		}
+		if (isPowerShell && ch === '`' && i + 1 < src.length) {
+			i++;
+			out += ' ';
+			atWordStart = false;
+			continue;
+		}
+
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			ansiC = !isPowerShell && ch === "'" && src[i - 1] === '$';
+			out += ch;
+			atWordStart = false;
+			continue;
+		}
+
+		out += ch;
+		atWordStart = /[\s;&|\n({]/.test(ch) && !(ch === '{' && src[i - 1] === '$');
+	}
+	return out;
+}
+
+// Detect sleep/poll loops and unmanaged nohup / & background jobs (shadow-mode only).
+function findBgOrPollIssue(cmd, isPowerShell = false) {
+	if (!cmd || typeof cmd !== 'string') return null;
+	const clean = stripQuotedAndComments(cmd, isPowerShell);
+
+	if (isPowerShell) {
+		if (/\b(?:while|for|foreach|do)\b[\s\S]*?\b(?:start-sleep|sleep)\b/i.test(clean)) {
+			return { issue: 'sleep/poll loop detected', alt: 'use reactive wake or event wait' };
+		}
+		return null;
+	}
+
+	if (/\b(?:while|until|for)\b[\s\S]*?\bsleep\b/i.test(clean)) {
+		return { issue: 'sleep/poll loop detected', alt: 'use reactive wake or event wait' };
+	}
+
+	if (/(?:^|[;&|\n(])\s*nohup\b/i.test(clean)) {
+		return { issue: 'unmanaged nohup background job', alt: 'use managed background task' };
+	}
+
+	for (let i = 0; i < clean.length; i++) {
+		if (clean[i] !== '&') continue;
+		const prev = clean[i - 1] || '';
+		const next = clean[i + 1] || '';
+		if (next === '&' || prev === '&') { i++; continue; }
+		if (prev === '>' || prev === '<') continue;
+		if (next === '>') continue;
+		return { issue: 'unmanaged background job (&)', alt: 'use managed background task' };
+	}
+
+	return null;
+}
+
 function check(input) {
 	if (!input || typeof input !== 'object') return null;
 	const tool = String(input.tool_name || '');
@@ -424,7 +550,11 @@ function check(input) {
 	if (!cmd) return null;
 	const isPowerShell = tool === 'PowerShell';
 	const finding = findSyntaxIssue(cmd, isPowerShell) || findMissingNodeScript(cmd, input.cwd || process.cwd(), isPowerShell);
-	if (!finding) return null;
+	if (!finding) {
+		const shadow = findBgOrPollIssue(cmd, isPowerShell);
+		if (shadow) logFinding(input.cwd || process.cwd(), denyMessage(shadow.issue, shadow.alt));
+		return null;
+	}
 	const reason = denyMessage(finding.issue, finding.alt);
 	if (readMode() === 'log') {
 		logFinding(input.cwd || process.cwd(), reason);
@@ -465,4 +595,4 @@ if (require.main === module) {
 	if (out) process.stdout.write(JSON.stringify(out));
 }
 
-module.exports = { check, findSyntaxIssue, findMissingNodeScript, validateShadowRow, denyMessage };
+module.exports = { check, findSyntaxIssue, findMissingNodeScript, findBgOrPollIssue, validateShadowRow, denyMessage };

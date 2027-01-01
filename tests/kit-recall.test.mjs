@@ -16,7 +16,7 @@ import { GOOD_ENTRY, HEX6, RECALL, g, gateFacts, gateRepo, makeKit, makeTemp, pr
 // K198 (1.48.0): the lines the fixed gate reads beside a gate line - two blind scorers, and no question worse than the
 // same-day release - and a record that passes the gate command's floor of 14.
 const K198_LINES = 'scorers: 2\nworse: none\ntier0 worse: none';
-const PASS_GATE = `${K198_LINES}\ngate: a median 14 baseline 9 brief v1 keys v4 control 0`;
+const PASS_GATE = `${K198_LINES}\ngate: a median 14 baseline 9 brief v1 keys v4 control 0\nmodel: claude-haiku-5-5\nruns: 5`;
 // why: a declared count under 14 has no floor, so these gate fixtures use the smallest set the floor can judge
 const JUDGED_KEYS = 'Current version: v4\n\n<!-- recall v4 -->\nPass: median 9 of 14.\n\n';
 const openGateRepo = gateRepo;
@@ -304,6 +304,7 @@ test('the gate holds a PR to the bar of its own keys, not the base\'s', () => {
   const version = (n, median) => '<!-- recall v' + n + ' -->\nPass: median ' + median + ' of 14.\n\n';
   git('init', '-q', '-b', 'main');
   put('scripts/recall.mjs', read(RECALL));
+  if (fs.existsSync(path.resolve('scripts/script-util-core.mjs'))) put('scripts/script-util-core.mjs', read(path.resolve('scripts/script-util-core.mjs')));
   put('docs/evals/recall-scorer-brief.md', 'Current version: v1\n');
   put(KEYS, 'Current version: v3\n\n' + version(3, 5));
   put(SCORES, '# Scores\n');
@@ -380,7 +381,7 @@ test('a typed-low gate line fails on the floor, not on the last recorded baselin
   assert.match(r.detail, /median 0 is under the floor of 14/);
   assert.doesNotMatch(r.detail, /last recorded baseline/);
   assert.equal(checkGate(gateFacts({ ...low, added: ['scorers: 2', 'worse: none', 'gate: a median 0 baseline 0 brief v1 keys v2 owner-accepted'] })).ok, false);
-  assert.equal(checkGate(gateFacts({ ...low, added: ['scorers: 2', 'worse: none', 'tier0 worse: none', 'gate: a median 14 baseline 9 brief v1 keys v2'] })).ok, true);
+  assert.equal(checkGate(gateFacts({ ...low, added: ['scorers: 2', 'worse: none', 'tier0 worse: none', 'gate: a median 14 baseline 9 brief v1 keys v2', 'model: claude-haiku-5-5', 'runs: 5'] })).ok, true);
 });
 
 // why: guards rule:ci-gate
@@ -399,7 +400,7 @@ test('a PR that moves the ruler it is graded on fails, and no marker passes it (
   // The owner's plan yes (2026-11-24 19:40Z): a PR that changes only the test set passes when both sides reach the new
   // set's top score, the control scores 0 and two blind scorers read it. No rule text beside it, no edit at one version.
   const SET = ['docs/evals/recall-questions.md', 'docs/evals/recall-scorer-brief.md', 'docs/evals/behaviour-scenarios.json', 'scripts/recall-behave.mjs', 'docs/evals/results/recall-scores.md'];
-  const lines = (m, b, c, bm = 16, bb = 16, bc = 0) => ['scorers: 2', 'worse: none', 'tier0 worse: none', `control: ${c}`, `gate: a median ${m} baseline ${b} brief v2 keys v13`, `behaviour: a median ${bm} baseline ${bb} suite v3 control ${bc}`, 'behaviour worse: none', 'behaviour tier0 worse: none', `release median: ${b}`];
+  const lines = (m, b, c, bm = 16, bb = 16, bc = 0) => ['scorers: 2', 'worse: none', 'tier0 worse: none', `control: ${c}`, `gate: a median ${m} baseline ${b} brief v2 keys v13`, 'model: claude-haiku-5-5', 'runs: 5', `behaviour: a median ${bm} baseline ${bb} suite v3 control ${bc}`, 'behaviour model: claude-haiku-5-5', 'behaviour runs: 5', 'behaviour worse: none', 'behaviour tier0 worse: none', `release median: ${b}`];
   const set = (over = {}) => checkGate({ changed: SET, added: lines(29, 29, 0), brief: 2, keys: 13, floor: 14, count: 29, bar: 13, behaviour: { suite: 3, base: 2, baseCount: 14, bar: 12, count: 16 }, was: { brief: 2, keys: 12, count: 14 }, ...over });
   assert.equal(set().ok, true, set().detail);
   // Exact floorOf edges stay passes: wording median 28 of 29, behaviour baseline 15 of 16, release median 28.
@@ -423,9 +424,9 @@ test('a PR that moves the ruler it is graded on fails, and no marker passes it (
     ['a set moved back a version', { was: { brief: 2, keys: 14 } }, /changes the ruler/],
     ['a suite moved back a version', { behaviour: { suite: 3, base: 4, bar: 12, count: 16 } }, /changes the behaviour suite/],
     ['a set of fewer questions than the floor', { count: 10, bar: 5, added: lines(10, 10, 0) }, /never shrinks under it/],
-    ['no behaviour line', { added: lines(29, 29, 0).slice(0, 5) }, /records no behaviour line/],
+    ['no behaviour line', { added: lines(29, 29, 0).slice(0, 7) }, /records no behaviour line/],
     ['a release half a point under the floor', { added: lines(29, 29, 0).map((l) => l.replace('release median: 29', 'release median: 27.5')) }, /release median 27.5 is under the floor of 28/],
-    ['no exact release median', { added: lines(29, 29, 0).slice(0, 8) }, /release median is not recorded/],
+    ['no exact release median', { added: lines(29, 29, 0).slice(0, 12) }, /release median is not recorded/],
     ['fewer questions than the base', { was: { brief: 2, keys: 12, count: 30 } }, /never shrinks under the base's 30/],
     ['fewer scenarios than the base', { behaviour: { suite: 3, base: 2, baseCount: 17, bar: 12, count: 16 } }, /never shrinks under the base's 17/],
     ['a lower pass bar than the base', { was: { brief: 2, keys: 12, count: 14, bar: 20 } }, /pass bar/],
@@ -585,7 +586,7 @@ test('CI runs the recall gate on the PR\'s real diff', async () => {
   assert.equal(noScore.status, 1, noScore.stdout + noScore.stderr);
   const keys = read(path.resolve('docs/evals/recall-questions.md')).match(/^Current version: v(\d+)$/m)[1];
   const brief = read(path.resolve('docs/evals/recall-scorer-brief.md')).match(/^Current version: v(\d+)$/m)[1];
-  put('docs/evals/results/recall-scores.md', `# Scores\n\ngate: old median 1 baseline 9 brief v1 keys v1\n\n## New\n\n${K198_LINES}\ngate: new median ${bar} baseline 8 brief v${brief} keys v${keys} control 0\nscored: ${headSha()}\n`);
+  put('docs/evals/results/recall-scores.md', `# Scores\n\ngate: old median 1 baseline 9 brief v1 keys v1\n\n## New\n\n${K198_LINES}\ngate: new median ${bar} baseline 8 brief v${brief} keys v${keys} control 0\nmodel: claude-haiku-5-5\nruns: 5\nscored: ${headSha()}\n`);
   git('commit', '-qam', 'scores');
   const scored = gate();
   assert.equal(scored.status, 0, scored.stdout + scored.stderr);
@@ -625,9 +626,9 @@ test('CI runs the recall gate on the PR\'s real diff', async () => {
   const marked = round('under-bar-marked', floor, `gate: weak median ${bar - 2} baseline 6 ${now} owner-accepted`);
   assert.equal(marked.status, 1, marked.stdout);
   assert.match(marked.stdout, /override is gone/);
-  const atFloor = round('at-floor', floor, `${K198_LINES}\ngate: fine median ${bar - 1} baseline 6 ${now}`);
+  const atFloor = round('at-floor', floor, `${K198_LINES}\ngate: fine median ${bar - 1} baseline 6 ${now}\nmodel: claude-haiku-5-5\nruns: 5`);
   assert.equal(atFloor.status, 0, atFloor.stdout + atFloor.stderr);
-  const atBar = round('at-bar', floor, `${K198_LINES}\ngate: fine median ${bar} baseline 6 ${now}`);
+  const atBar = round('at-bar', floor, `${K198_LINES}\ngate: fine median ${bar} baseline 6 ${now}\nmodel: claude-haiku-5-5\nruns: 5`);
   assert.equal(atBar.status, 0, atBar.stdout + atBar.stderr);
   // The base's ruler reaches the check: an older version, then the same version with its text edited.
   const onRuler = (name, body, rel = 'docs/evals/recall-questions.md') => {
@@ -639,7 +640,7 @@ test('CI runs the recall gate on the PR\'s real diff', async () => {
     put(rel, read(path.resolve(rel)));
     put('rules/core.md', name + '\n');
     git('commit', '-qam', name);
-    put(scores, read(path.join(dir, scores)) + `\n${K198_LINES}\ngate: ${name} median ${bar} baseline 9 ${now}\nscored: ${headSha()}\n`);
+    put(scores, read(path.join(dir, scores)) + `\n${K198_LINES}\ngate: ${name} median ${bar} baseline 9 ${now}\nmodel: claude-haiku-5-5\nruns: 5\nscored: ${headSha()}\n`);
     git('commit', '-qam', 'scores of ' + name);
     return spawnSync('node', [RECALL, 'gate', name + '-base', 'HEAD'], { encoding: 'utf8', cwd: dir });
   };
@@ -1235,7 +1236,7 @@ test('recall gate (T10): a rule change needs a behaviour line on the current sui
   const run = (behave) => { const r = judgedGateRepo({ suite }); r.record(behave ? `${line}\n${behave}` : line); return r.gate(); };
   assert.match(run(null).stdout, /records no behaviour line/);
   const pass = judgedGateRepo({ suite });
-  pass.record(`${PASS_GATE}\nbehaviour: a median 14 baseline 11 suite v2 control 3\nbehaviour worse: none\nbehaviour tier0 worse: none`);
+  pass.record(`${PASS_GATE}\nbehaviour: a median 14 baseline 11 suite v2 control 3\nbehaviour model: claude-haiku-5-5\nbehaviour runs: 5\nbehaviour worse: none\nbehaviour tier0 worse: none`);
   const empty = judgedGateRepo({ suite: JSON.stringify({ version: 2, pass: 10, scenarios: [] }) });
   empty.record(`${PASS_GATE}
 behaviour: a median 14 baseline 11 suite v2 control 3
@@ -1420,7 +1421,7 @@ test('recall-score blinds runs without a side marker and scores two scorers into
   const keysText = read(path.resolve('docs/evals/recall-questions.md'));
   const n = (await recallTools()).questionCount(keysText, (await recallTools()).currentVersion(keysText));
   const run = (name, extra) => {
-    const body = ['# Recall run: ' + name, '', 'When: 2026-11-20T10:00:00.000Z', 'User kit: 1.21.0 (unreleased abc1234)', '', ...Array.from({ length: n }, (_, i) => `## ${i + 1}. q\n\nKey: k\n\nAnswer:\n\n> answer ${extra} at kit-probes/abc123/pdef456\n\nScore: _\n`)].join('\n');
+    const body = ['# Recall run: ' + name, '', 'When: 2026-11-20T10:00:00.000Z', 'CLI: 2.1.0; model claude-haiku-5-5, effort medium', 'User kit: 1.21.0 (unreleased abc1234)', '', ...Array.from({ length: n }, (_, i) => `## ${i + 1}. q\n\nKey: k\n\nAnswer:\n\n> answer ${extra} at kit-probes/abc123/pdef456\n\nScore: _\n`)].join('\n');
     fs.writeFileSync(path.join(dir, name + '.md'), body);
     return path.join(dir, name + '.md');
   };
@@ -1607,7 +1608,7 @@ test('recall gate (K198): the floor of 14, two scorers and no worse question or 
   const { checkGate } = await recallTools();
   const facts = (added, extra = {}) => checkGate({ changed: ['rules/core.md'], added, brief: 1, keys: 4, bar: 9, floor: 14, ...extra });
   const gate = (m) => `gate: a median ${m} baseline 9 brief v1 keys v4 control 0`;
-  assert.equal(facts(['scorers: 2', 'worse: none', 'tier0 worse: none', gate(14)], { count: 14 }).ok, true);
+  assert.equal(facts(['scorers: 2', 'worse: none', 'tier0 worse: none', gate(14), 'model: claude-haiku-5-5', 'runs: 5'], { count: 14 }).ok, true);
   assert.match(facts(['scorers: 2', 'worse: none', gate(13)]).detail, /median 13 is under the floor of 14/);
   assert.match(facts(['worse: none', gate(14)]).detail, /two blind scorers: add "scorers: 2"/);
   assert.match(facts(['scorers: 1', 'worse: none', gate(14)]).detail, /two blind scorers/);
@@ -1615,7 +1616,7 @@ test('recall gate (K198): the floor of 14, two scorers and no worse question or 
   assert.match(facts(['scorers: 2', 'worse: none', gate(14)]).detail, /add the "tier0 worse:" line/);
   assert.match(facts(['scorers: 2', 'worse: 4, 9', gate(14)]).detail, /questions 4, 9 do worse than the same-day release/);
   const behave = { behaviour: { suite: 2, bar: 11 } };
-  const b = (m, worse = 'behaviour worse: none') => facts(['scorers: 2', 'worse: none', 'tier0 worse: none', gate(14), `behaviour: a median ${m} baseline 12 suite v2 control 3`, ...(worse ? [worse] : []), 'behaviour tier0 worse: none'], { ...behave, count: 14 });
+  const b = (m, worse = 'behaviour worse: none') => facts(['scorers: 2', 'worse: none', 'tier0 worse: none', gate(14), 'model: claude-haiku-5-5', 'runs: 5', `behaviour: a median ${m} baseline 12 suite v2 control 3`, 'behaviour model: claude-haiku-5-5', 'behaviour runs: 5', ...(worse ? [worse] : []), 'behaviour tier0 worse: none'], { ...behave, count: 14 });
   assert.equal(b(14).ok, true);
   assert.match(b(13).detail, /behaviour median 13 is under the floor of 14/);
   assert.match(b(14, null).detail, /add the "behaviour worse:" line/);
@@ -2132,7 +2133,7 @@ test('R2-F7 recall gate: the scored tree is read after the active gate line, nev
 	  r.git('add', '.'); r.git('commit', '-qm', 'rules');
 	  const rules = r.git('rev-parse', 'HEAD').trim();
 	  const tree = treeOf(await treeOracle(r.dir, rules));
-	  r.put(SCORES_REL, `# Scores\n\nscorers: 2\nworse: none\ntier0 worse: none\nscorers: 2\nworse: none\ntier0 worse: none\n${NEW}\nscored: ${rules}\nscored-tree: ${tree}\n${OLD}\n`);
+	  r.put(SCORES_REL, `# Scores\n\nscorers: 2\nworse: none\ntier0 worse: none\nscorers: 2\nworse: none\ntier0 worse: none\n${NEW}\nmodel: claude-haiku-5-5\nruns: 5\nscored: ${rules}\nscored-tree: ${tree}\n${OLD}\n`);
 	  r.git('add', '.'); r.git('commit', '-qm', 'record');
 	  const diff = r.git('diff', '-U0', 'base...HEAD', '--', SCORES_REL);
 	  assert.match(diff, new RegExp(`^-${OLD}$`, 'm'), 'the fixture removes the old gate line');

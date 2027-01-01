@@ -38,8 +38,8 @@ Why: a ceremony sized for a project wastes a quick task, and a quick-task habit 
 
 ## Step 1 - Read before you ask
 
-Before the first question, read what the project already says: the tracking files' Resume Point, the design
-spec sections the idea touches, the ADRs and plans for that area (locations: adapter A22), the parking lot and
+Before the first question, read what the project already says: the tracking files' Resume Point, the Project
+Design Principles, the Project & Subsystem Goals table, active skills, the design spec sections the idea touches, the ADRs and plans for that area (locations: adapter A22), the parking lot and
 roadmap lines that mention it, and the code the idea would change. Note every question those records answer;
 each is decided under rule:delegated-decisions, not asked.
 
@@ -64,7 +64,7 @@ Why: every unasked question becomes a guess made without the owner, and intent k
 ## Step 3 - Explore the goal
 
 Run rule:dual-horizon: the goal in one line, the current state against it, every channel that could
-reach it, and the cheap deciding measurement first. Probe the assumptions the idea rests on and name the
+reach it, and the cheap deciding measurement first. Check the ask against the Project Design Principles, Subsystem Goals, and active skills before offering options. Probe the assumptions the idea rests on and name the
 riskiest one plus the cheapest way to test it before anything is built. Detail, question craft and the
 idea-generating techniques: the brainstorm skill's `references/question-craft.md`.
 
@@ -120,7 +120,7 @@ rebuilt test-first (rule:tdd).
 and why: grounded in the list item, the spec and the Success Charter; the impact test all no; the red-team pass
 clean; no Tier 0, no new direction, no visual call and no budget raise. Record it before asking, every time a plan
 is locked: `node .claude/loop.mjs shadow --would yes|no --why "<why>" --risk "<risk>"` (up to three risks: what could
-make the owner refuse or change the plan). With no loop run open, add `--item <list id>`; then
+make the owner refuse or change the plan; cite the Principle or Goal in `--why` and `Decided alone`). With no loop run open, add `--item <list id>`; then
 `node .claude/loop.mjs next` prints the act to quote in the owner's pop-up, and after their answer
 `node .claude/loop.mjs done design --evidence "<the plan>"` locks it. The plan step is not done without the line. A
 plan counts toward the owner's bar only when the owner refused or changed it over a risk the line named; a plain Yes

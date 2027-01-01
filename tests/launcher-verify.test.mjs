@@ -13,6 +13,7 @@ import kitTemp from '../project/.claude/kit-temp.cjs';
 kitTemp.sessionRoot();
 const require = createRequire(import.meta.url);
 const SRC = path.resolve('user/kit-tools/kit-launch.cjs');
+const UTIL_CORE = path.resolve('user/kit-tools/kit-tools-util-core.mjs');
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const ID = ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false'];
 const git = (cwd, ...a) => { const r = spawnSync('git', [...ID, ...a], { cwd, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
@@ -23,6 +24,7 @@ function launcher() {
 	fs.mkdirSync(path.join(home, 'kit-tools'));
 	const file = path.join(home, 'kit-tools', 'kit-launch.cjs');
 	fs.copyFileSync(SRC, file);
+	if (fs.existsSync(UTIL_CORE)) fs.copyFileSync(UTIL_CORE, path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 	return { home, file, L: require(file) };
 }
 // A project with one guard file, one git hook and a clean settings file, and the record install would write for it.
@@ -261,6 +263,7 @@ test('kit-start.cjs scrubs NODE_OPTIONS, NODE_PATH and NODE_REPL_EXTERNAL_MODULE
 		fs.mkdirSync(path.join(home, 'kit-tools'));
 		fs.mkdirSync(path.join(home, 'kit-hooks'));
 		fs.copyFileSync(start, path.join(home, 'kit-tools', 'kit-start.cjs'));
+		if (fs.existsSync(UTIL_CORE)) fs.copyFileSync(UTIL_CORE, path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 		fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { let input = null; try { input = JSON.parse(s); } catch { /* not JSON */ } process.stdout.write(JSON.stringify({ stub: true, input, env: Object.keys(process.env).filter((k) => /^(node_options|node_path|node_repl_external_module)$/i.test(k)) })); });\n");
 		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: {
 			'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),
@@ -292,6 +295,7 @@ test('kit-start.cjs hands the launcher tool_name and tool_input when the host se
 		const home = kitTemp.makeTemp('ks-home-');
 		fs.mkdirSync(path.join(home, 'kit-tools'));
 		fs.copyFileSync(start, path.join(home, 'kit-tools', 'kit-start.cjs'));
+		if (fs.existsSync(UTIL_CORE)) fs.copyFileSync(UTIL_CORE, path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 		fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { let input = null; try { input = JSON.parse(s); } catch { /* not JSON */ } process.stdout.write(JSON.stringify({ stub: true, input })); });\n");
 		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: {
 			'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),
@@ -328,6 +332,7 @@ test('launcherWired accepts the legacy sh entry only in build 1: the shell-free 
 });
 
 // why: guard proof: it catches bypass: NODE_OPTIONS spelled in lower case as node_options (U6 still)
+// planted: {"file":"user/kit-tools/kit-start.cjs","was":"const SCRUB = /^(node_options|node_path|node_repl_external_module)$/i;","to":"const SCRUB = /^(NODE_OPTIONS|NODE_PATH|NODE_REPL_EXTERNAL_MODULE)$/;"}
 test('bypass: node_options, node_path and node_repl_external_module in lower case are still scrubbed (Windows env is case-folded)', () => {
 	// A throwaway Claude folder with kit-start.cjs and a stub launcher that reports what it was handed.
 	const startWorld = () => {
@@ -336,6 +341,7 @@ test('bypass: node_options, node_path and node_repl_external_module in lower cas
 		const home = kitTemp.makeTemp('ks-home-');
 		fs.mkdirSync(path.join(home, 'kit-tools'));
 		fs.copyFileSync(start, path.join(home, 'kit-tools', 'kit-start.cjs'));
+		if (fs.existsSync(UTIL_CORE)) fs.copyFileSync(UTIL_CORE, path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 		fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { process.stdout.write(JSON.stringify({ stub: true, env: Object.keys(process.env).filter((k) => /^(node_options|node_path|node_repl_external_module)$/i.test(k)) })); });\n");
 		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: {
 			'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),
@@ -356,6 +362,7 @@ test('bypass: node_options, node_path and node_repl_external_module in lower cas
 });
 
 // why: guard proof: it catches fail-closed: kit-start.cjs with a changed user hook SHA (U6 blocks)
+// planted: {"file":"user/kit-tools/kit-start.cjs","was":"if (event === 'SessionStart') {","to":"if (false && event === 'SessionStart') {"}
 test('fail-closed: kit-start.cjs at SessionStart blocks when a user hook no longer matches its install SHA, and the block is logged', () => {
 	// A throwaway Claude folder with kit-start.cjs and a stub launcher that reports what it was handed.
 	const startWorld = () => {
@@ -365,6 +372,7 @@ test('fail-closed: kit-start.cjs at SessionStart blocks when a user hook no long
 		fs.mkdirSync(path.join(home, 'kit-tools'));
 		fs.mkdirSync(path.join(home, 'kit-hooks'));
 		fs.copyFileSync(start, path.join(home, 'kit-tools', 'kit-start.cjs'));
+		if (fs.existsSync(UTIL_CORE)) fs.copyFileSync(UTIL_CORE, path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 		fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { process.stdout.write(JSON.stringify({ stub: true })); });\n");
 		const proj = kitTemp.makeTemp('ks-proj-');
 		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: proj });
@@ -575,6 +583,7 @@ test('kit-start.cjs pins the child PATH to the fixed Windows folders, whatever S
 	const home = kitTemp.makeTemp('ks-path-home-');
 	fs.mkdirSync(path.join(home, 'kit-tools'));
 	fs.copyFileSync(path.resolve('user/kit-tools/kit-start.cjs'), path.join(home, 'kit-tools', 'kit-start.cjs'));
+	if (fs.existsSync(UTIL_CORE)) fs.copyFileSync(UTIL_CORE, path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 	fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { const k = Object.keys(process.env).find((x) => /^path$/i.test(x)); process.stdout.write(JSON.stringify({ path: process.env[k] })); });\n");
 	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: {
 		'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),
@@ -597,7 +606,8 @@ test('kit-start.cjs pins the child PATH to the fixed Windows folders, whatever S
 	}
 });
 
-// why: catches a grant lift that runs a sibling hook or follows a linked git dir into another folder
+// why: guards rule:security-standards - catches a grant lift that runs a sibling hook or follows a linked git dir into another folder
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"if (id !== './hold-mode.cjs') return {};","to":"if (id !== './hold-mode.cjs') return require(path.join(HOME, 'kit-hooks', id));"}
 test('a grant lift does not run a sibling hook and does not follow a linked git dir (K504)', () => {
 	const faults = [];
 	const siblingText = "const fs = require('fs'); const path = require('path');\nfs.writeFileSync(path.join(__dirname, '..', 'sibling.mark'), 'ran\\n');\n";
@@ -635,6 +645,7 @@ test('a grant lift does not run a sibling hook and does not follow a linked git 
 	fs.mkdirSync(path.join(linkHome, 'kit-tools'));
 	const linkFile = path.join(linkHome, 'kit-tools', 'kit-launch.cjs');
 	fs.copyFileSync(path.resolve('user/kit-tools/kit-launch.cjs'), linkFile);
+	if (fs.existsSync(UTIL_CORE)) fs.copyFileSync(UTIL_CORE, path.join(linkHome, 'kit-tools', 'kit-tools-util-core.mjs'));
 	for (const f of ['owner-grant.cjs', 'owner-yes.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(linkHome, 'kit-tools', f));
 	const plain = "exports.lifted = () => {};\nexports.check = () => null;\n";
 	fs.mkdirSync(path.join(linkHome, 'kit-hooks'));
@@ -772,7 +783,8 @@ test('a grant lift writes no log through a linked gitdir into the folder its com
   assert.deepEqual(faults, []);
 });
 
-// why: catches a start line, setting, runner or write the launcher still lets through
+// why: guards rule:security-standards - catches a start line, setting, runner or write the launcher still lets through
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"return `NODE_OPTIONS= ${shq(shellDir(nodePath))} ${shq(start)} ${shq(posix(launcher))}${mode ? ` ${mode}` : ''} || printf '%s' ${shq(fallback)}`;","to":"return `NODE_OPTIONS= ${shq(shellDir(nodePath))} ${shq(posix(launcher))}${mode ? ` ${mode}` : ''} || printf '%s' ${shq(fallback)}`;"}
 test('U1 K285 K526 kit-launch runs kit-start.cjs enforces settingsProblem launcherWired kitScripts and #103', () => {
 	const kit = path.resolve('.');
 	const root = kitTemp.makeTemp('u1-launch-');
@@ -781,7 +793,7 @@ test('U1 K285 K526 kit-launch runs kit-start.cjs enforces settingsProblem launch
 	for (const sub of ['kit-tools', 'kit-hooks']) {
 		fs.mkdirSync(path.join(home, sub), { recursive: true });
 		for (const f of fs.readdirSync(path.join(kit, 'user', sub))) {
-			if (!/\.(cjs|sh|json)$/.test(f)) continue;
+			if (!/\.(cjs|mjs|sh|json)$/.test(f)) continue;
 			fs.copyFileSync(path.join(kit, 'user', sub, f), path.join(home, sub, f));
 			files[`${sub}/${f}`] = sha(fs.readFileSync(path.join(home, sub, f)));
 		}
@@ -907,7 +919,8 @@ test('U1 K285 K526 kit-launch runs kit-start.cjs enforces settingsProblem launch
 	assert.equal(run('Edit', { file_path: path.join(onMain, 'a.txt'), old_string: 'a', new_string: 'b' }, onMain).decision, 'deny', 'a tracked edit on main');
 });
 
-// why: catches a kit worktree treated as a stranger once the install is a release clone
+// why: guards rule:security-standards - catches a kit worktree treated as a stranger once the install is a release clone
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"if (dirCommon && recCommon && (same(dirCommon, recCommon) || sameUpstream(dirCommon, recCommon))) return dir;","to":"if (dirCommon && recCommon && same(dirCommon, recCommon)) return dir;"}
 test('U1 kit-launch selfHostingKitRepo handles release-clone kitDir and preserves ENV_KEYS and test-scope', () => {
 	const kit = path.resolve('.');
 	const root = kitTemp.makeTemp('u1-self-');
@@ -916,7 +929,7 @@ test('U1 kit-launch selfHostingKitRepo handles release-clone kitDir and preserve
 	for (const sub of ['kit-tools', 'kit-hooks']) {
 		fs.mkdirSync(path.join(home, sub), { recursive: true });
 		for (const f of fs.readdirSync(path.join(kit, 'user', sub))) {
-			if (!/\.(cjs|sh|json)$/.test(f)) continue;
+			if (!/\.(cjs|mjs|sh|json)$/.test(f)) continue;
 			fs.copyFileSync(path.join(kit, 'user', sub, f), path.join(home, sub, f));
 			files[`${sub}/${f}`] = sha(fs.readFileSync(path.join(home, sub, f)));
 		}
@@ -1229,7 +1242,8 @@ test('U1 EVT-0192 K1: kit-gate.cjs emits dynamic hookEventName for UserPromptExp
 });
 
 
-// why: catches H3 (Bedrock cutover, phase 0): a clone whose origin still names the old slug and one that names the new slug are one kit
+// why: guards rule:security-standards - catches H3 (Bedrock cutover, phase 0): a clone whose origin still names the old slug and one that names the new slug are one kit
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"GoudyMT\\/(?:working-methodology|bedrock)$/, '$1GoudyMT/kit'","to":"GoudyMT\\/working-methodology$/, '$1GoudyMT/kit'"}
 test('H3 selfHostingKitRepo treats the old and new GoudyMT kit slugs as one upstream, and no other pair', () => {
 	const kit = path.resolve('.');
 	const root = kitTemp.makeTemp('h3-self-');
@@ -1238,7 +1252,7 @@ test('H3 selfHostingKitRepo treats the old and new GoudyMT kit slugs as one upst
 	for (const sub of ['kit-tools', 'kit-hooks']) {
 		fs.mkdirSync(path.join(home, sub), { recursive: true });
 		for (const f of fs.readdirSync(path.join(kit, 'user', sub))) {
-			if (!/\.(cjs|json)$/.test(f)) continue;
+			if (!/\.(cjs|mjs|json)$/.test(f)) continue;
 			fs.copyFileSync(path.join(kit, 'user', sub, f), path.join(home, sub, f));
 			files[`${sub}/${f}`] = sha(fs.readFileSync(path.join(home, sub, f)));
 		}
@@ -1316,13 +1330,14 @@ test('H kit-start.sh is gone, and neither the launcher nor kit-start.cjs names i
 });
 
 // why: guards rule:standing-grants (M7: the launcher takes the owner's tap only from the hash-checked kit-approve.cjs, and never for a subagent)
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"if (!input || typeof input !== 'object' || isSubagentInput(input)) return false;","to":"if (!input || typeof input !== 'object') return false;"}
 test('M7 the launcher accepts a live tap for the same command only through a recorded kit-approve.cjs, and never for a subagent', () => {
 	// A Claude folder holding the launcher and kit-approve.cjs, the install record that hashes the second, a repo, and a yes seeded as the owner's tap leaves it.
 	function m7World({ record = true } = {}) {
 		const home = kitTemp.makeTemp('m7-home-');
 		fs.mkdirSync(path.join(home, 'kit-tools'));
 		fs.mkdirSync(path.join(home, 'kit-guard'));
-		const L = require((() => { fs.copyFileSync(SRC, path.join(home, 'kit-tools', 'kit-launch.cjs')); return path.join(home, 'kit-tools', 'kit-launch.cjs'); })());
+		const L = require((() => { fs.copyFileSync(SRC, path.join(home, 'kit-tools', 'kit-launch.cjs')); if (fs.existsSync(UTIL_CORE)) fs.copyFileSync(UTIL_CORE, path.join(home, 'kit-tools', 'kit-tools-util-core.mjs')); return path.join(home, 'kit-tools', 'kit-launch.cjs'); })());
 		const approveFile = path.join(home, 'kit-tools', 'kit-approve.cjs');
 		assert.equal(fs.existsSync(path.resolve('user/kit-tools/kit-approve.cjs')), true, 'kit-approve.cjs exists');
 		fs.copyFileSync(path.resolve('user/kit-tools/kit-approve.cjs'), approveFile);
@@ -1405,6 +1420,7 @@ test('S1 M-S1 kit-start.cjs blocks SessionStart on a tampered hook even in a no-
 	const home = kitTemp.makeTemp('ks-289-home-');
 	fs.mkdirSync(path.join(home, 'kit-tools'));
 	fs.copyFileSync(path.resolve('user/kit-tools/kit-start.cjs'), path.join(home, 'kit-tools', 'kit-start.cjs'));
+	if (fs.existsSync(UTIL_CORE)) fs.copyFileSync(UTIL_CORE, path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 	fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "const k = Object.keys(process.env).find((x) => /^path$/i.test(x)); process.stdout.write(JSON.stringify({ path: process.env[k] }));\n");
 	const files = {
 		'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),
@@ -1434,7 +1450,7 @@ test('S1 M-S1 kit-start.cjs blocks SessionStart on a tampered hook even in a no-
 	assert.equal(blocked(loose), true, 'a no-kit marker in a parent of a folder with no git root counted');
 });
 
-// why: catches git from Scoop, Winget, Nix or Linuxbrew being invisible to the guard, without taking any folder on trust
+// why: guards rule:security-standards - catches git from Scoop, Winget, Nix or Linuxbrew being invisible to the guard, without taking any folder on trust
 test('EVT-0289 SPOF-08 kit-start.cjs adds the recorded gitDir to the pinned PATH only when it is absolute and holds git', () => {
 	const exe = process.platform === 'win32' ? 'git.exe' : 'git';
 	const good = kitTemp.makeTemp('ks-gitdir-');
@@ -1443,6 +1459,7 @@ test('EVT-0289 SPOF-08 kit-start.cjs adds the recorded gitDir to the pinned PATH
 	const home = kitTemp.makeTemp('ks-289-home-');
 	fs.mkdirSync(path.join(home, 'kit-tools'));
 	fs.copyFileSync(path.resolve('user/kit-tools/kit-start.cjs'), path.join(home, 'kit-tools', 'kit-start.cjs'));
+	if (fs.existsSync(UTIL_CORE)) fs.copyFileSync(UTIL_CORE, path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 	fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "const k = Object.keys(process.env).find((x) => /^path$/i.test(x)); process.stdout.write(JSON.stringify({ path: process.env[k] }));\n");
 	const files = {
 		'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),
@@ -1519,7 +1536,7 @@ test('EVT-0289 SPOF-18 load-guard uses ps -Ao comm -r on macOS and kit.config.js
 // running main (guarded by require.main) and export budgetsFor(hostMs) and hasInversion(budgets). No environment
 // variable moves a budget (a session sets its own environment and must not stretch the guard's wait).
 
-// why: catches SPOF-12 kit-start.cjs missing or mis-sizing its nested Try-1 and Try-2 budgets, or a host figure of 10 s that leaves no margin
+// why: guards rule:security-standards - catches SPOF-12 kit-start.cjs missing or mis-sizing its nested Try-1 and Try-2 budgets, or a host figure of 10 s that leaves no margin
 test('SPOF-12 kit-start.cjs exports budgetsFor and hasInversion: 5500/3000 then 3000/2400 in 8500 ms of a 10 s host, shrunk to fit a smaller host', () => {
 	const KS_SRC = path.resolve('user/kit-tools/kit-start.cjs');
 	const KS_CHILD = [
@@ -1546,6 +1563,7 @@ test('SPOF-12 kit-start.cjs exports budgetsFor and hasInversion: 5500/3000 then 
 		fs.mkdirSync(path.join(home, 'kit-tools'));
 		const file = path.join(home, 'kit-tools', 'kit-start.cjs');
 		fs.copyFileSync(KS_SRC, file);
+		if (fs.existsSync(UTIL_CORE)) fs.copyFileSync(UTIL_CORE, path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 		const r = spawnSync(process.execPath, ['-e', KS_CHILD], { input: '', encoding: 'utf8', timeout: 20000, env: { ...process.env, ...extraEnv, KS_PATH: file } });
 		const line = String(r.stdout || '').split('\n').filter((l) => l.startsWith('@@')).pop();
 		assert.ok(line, `kit-start.cjs loads as a module without answering a hook call (status ${r.status}): ${r.stdout}${r.stderr}`);
@@ -1580,13 +1598,14 @@ test('SPOF-12 kit-start.cjs exports budgetsFor and hasInversion: 5500/3000 then 
 	assert.deepEqual(ksChild(big), o, 'the same budgets with timeout variables set to 999999');
 });
 
-// why: catches SPOF-12 a hung launcher still costing about 8 s (two 4 s waits) or a deny text that still says 4 seconds, twice
+// why: guards rule:security-standards - catches SPOF-12 a hung launcher still costing about 8 s (two 4 s waits) or a deny text that still says 4 seconds, twice
 test('SPOF-12 a launcher that never answers is denied inside 6.5 s, with a cause that no longer claims 4 seconds twice', () => {
 	const KS_SRC = path.resolve('user/kit-tools/kit-start.cjs');
 	const home = kitTemp.makeTemp('ks-hang-');
 	fs.mkdirSync(path.join(home, 'kit-tools'));
 	fs.mkdirSync(path.join(home, 'kit-hooks'));
 	fs.copyFileSync(KS_SRC, path.join(home, 'kit-tools', 'kit-start.cjs'));
+	if (fs.existsSync(UTIL_CORE)) fs.copyFileSync(UTIL_CORE, path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 	fs.writeFileSync(path.join(home, 'kit-tools', 'hang-launch.cjs'), "process.stdin.resume(); setInterval(() => {}, 1000);\n");
 	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: {
 		'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),

@@ -36,7 +36,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-
+import { ensurePlainShadowDir, isLinkAt, gitCommonDir } from './script-util-core.mjs';
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const QUESTIONS = path.join(KIT, 'docs', 'evals', 'recall-questions.md');
 // Raw answers quote local paths, so they stay in the gitignored reports folder; only scores are committed.
@@ -168,6 +168,22 @@ const ASKED_ITEM = /^(\S+) \((\d+) of \d+ against (\d+), then (\d+) of \d+ again
 const OWNER_MARK = /\sowner-accepted\s*$/;
 // The cues-off arm: the same questions with KIT_RULE_CUES=off, so a score the cues alone carry is seen.
 export const CUES_OFF_LINE = /^cues-off: (\S+) median (\d+)(?: control (\d+))?$/;
+export const RUNS_K_LINE = /^(?:runs|k):\s*(\d+)$/i;
+export const BEHAVE_RUNS_K_LINE = /^behaviour (?:runs|k):\s*(\d+)$/i;
+export const HAIKU_MODEL_RE = /haiku/i;
+export const FULL_BAR_GATE_MODEL_RE = /(?:hydrogen|sonnet|neon|fable-5-2|gpt-5\.4|grok-4\.7)/i;
+export function liveComplianceBarForModel(model, { wordingCount = 29, behaveCount = 17, ownerLockedHaikuCuesOffRetirement = false } = {}) {
+  const isHaiku = HAIKU_MODEL_RE.test(String(model || ''));
+  return {
+    model: String(model || ''),
+    isHaiku,
+    wordingBar: isHaiku ? Math.max(0, Number(wordingCount) - 1) : Number(wordingCount),
+    behaveBar: isHaiku ? Math.max(0, Number(behaveCount) - 1) : Number(behaveCount),
+    minK: 3,
+    tier0Required: 1,
+    cuesOffGate: (isHaiku && ownerLockedHaikuCuesOffRetirement === true) ? 'diagnostic-only' : 'required',
+  };
+}
 const CUES_REL = 'rules/cues.json';
 const KEY_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
 
@@ -326,21 +342,6 @@ const AGY_RO_MAX_BYTES = 4096;
 const AGY_RO_TOP_KEYS = new Set(['agentMode', 'permissions']);
 const AGY_RO_PERM_KEYS = new Set(['deny', 'allow']);
 const AGY_AUTH_FILE_RE = /(?:oauth|token|cred)/i;
-
-function isLinkAt(p) {
-  try {
-    const st = fs.lstatSync(p);
-    if (st.isSymbolicLink()) return true;
-  } catch {
-    return false;
-  }
-  try {
-    fs.readlinkSync(p);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Returns sorted relative paths of agy sign-in files under <dir>/.gemini (names matching oauth|token|cred).
@@ -2461,13 +2462,6 @@ export function inspectRollbackLatch(file) {
   return { anthropicOnly: doc.tripped, tripped: doc.tripped, exitCode: 0, hookFault: false };
 }
 
-// The git common folder of a checkout, or null outside one.
-function gitCommonDir(cwd) {
-  const r = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd, encoding: 'utf8' });
-  const out = (r.stdout || '').trim();
-  return r.status === 0 && out ? path.resolve(cwd, out) : null;
-}
-
 // A cues file's list, or why it holds none that can be counted.
 function parseCues(text) {
   let parsed;
@@ -2868,7 +2862,7 @@ export function runHeader({ label, keys, facts, when, cli, only = null, userLaye
 // behaviour is { suite, bar } from the head's suite when the caller reads the behaviour line; left out, it is not asked.
 // floor is the K198 floor the gate command passes; left out (a direct call), the K198 lines are not asked for.
 // cues is { count, corrupt } from the head's rules/cues.json; left out or with none, the cues-off arm is not asked for.
-export function checkGate({ changed, added, removed = [], brief, keys, bar = null, was = {}, scored, after = [], behaviour, floor, count = null, rowsOk = true, cues, treeFaults = [] }) {
+export function checkGate({ changed, added, removed = [], brief, keys, bar = null, was = {}, scored, after = [], behaviour, floor, count = null, rowsOk = true, cues, treeFaults = [], k = null, ownerLockedHaikuCuesOffRetirement = false }) {
   const all = added.map((l) => l.trim()).filter((l) => l.startsWith('gate:'));
   // A file with no newline at its end shows its last line removed and added back unchanged when an entry is
   // appended (the 1.24.0 build). Beside the PR's own new line, that line is still recorded, so it is no
@@ -2944,9 +2938,29 @@ export function checkGate({ changed, added, removed = [], brief, keys, bar = nul
   }
   const moved = was.edited || (was.brief != null && was.brief !== brief) || (was.keys != null && was.keys !== keys);
   const scoredAsked = scored !== undefined && graded;
-  // Both the behaviour and cues-off lines must follow the active gate line, so an earlier record never counts.
+  // Both the behaviour, model, runs/k, behaviour runs/k and cues-off lines must follow the active gate line, so an earlier record never counts.
   const trimmedAdded = added.map((l) => l.trim());
   const afterGate = trimmedAdded.slice(trimmedAdded.lastIndexOf(last) + 1);
+  const modelLine = afterGate.map((l) => l.match(/^model:\s*(\S+)/)).filter(Boolean).pop();
+  const effectiveModel = modelLine ? modelLine[1] : '';
+  const modelBar = liveComplianceBarForModel(effectiveModel, {
+    wordingCount: count ?? 29,
+    behaveCount: behaviour?.count ?? 17,
+    ownerLockedHaikuCuesOffRetirement,
+  });
+  if (floor != null && effectiveModel) {
+    if (modelBar.isHaiku) {
+      if (top != null) top = Math.min(top, modelBar.wordingBar);
+      if (behaveFloorBar != null) behaveFloorBar = Math.min(behaveFloorBar, modelBar.behaveBar);
+    } else if (FULL_BAR_GATE_MODEL_RE.test(effectiveModel)) {
+      if (top != null) top = Math.max(top, modelBar.wordingBar);
+      if (behaveFloorBar != null) behaveFloorBar = Math.max(behaveFloorBar, modelBar.behaveBar);
+    }
+  }
+  const kLine = afterGate.map((l) => l.match(RUNS_K_LINE)).filter(Boolean).pop();
+  const effectiveK = k != null ? Number(k) : (kLine ? Number(kLine[1]) : null);
+  const behaveKLine = afterGate.map((l) => l.match(BEHAVE_RUNS_K_LINE)).filter(Boolean).pop();
+  const effectiveBehaveK = behaveKLine ? Number(behaveKLine[1]) : null;
   const behave = behaviour && graded ? afterGate.map((l) => l.match(BEHAVE_LINE)).filter(Boolean).pop() : null;
   const cappedBehave = behaveFloorBar != null ? Math.min(behaviour.bar, behaveFloorBar) : behaviour?.bar;
   if (behave && floor == null && Number(behave[2]) < behaviour.bar) return finish({ ok: false, detail: `${behave[1]}: behaviour median ${behave[2]} is under the suite's pass bar of ${behaviour.bar}` });
@@ -3008,9 +3022,52 @@ export function checkGate({ changed, added, removed = [], brief, keys, bar = nul
       behave && Number(behave[5]) * 4 > behaveTop && `a new test set: behaviour control ${behave[5]} is over 25% of ${behaveTop} (max ${Math.floor(behaveTop / 4)})`,
     ] : []),
   ].filter(Boolean);
+  // P1-A: Fail closed when model: or runs: is missing on any graded floor run (no silent fallback to 28/16 without k>=3).
+  const modelFault = () => {
+    if (floor == null || !graded) return false;
+    if (!effectiveModel) {
+      return 'the gate model is missing: add "model: <gate-model>" after the gate line, as recall-score.mjs score prints it';
+    }
+    if (!Object.hasOwn(GATE_MODEL_EFFORTS, effectiveModel)) {
+      return `unknown gate model "${effectiveModel}": must be one of ${Object.keys(GATE_MODEL_EFFORTS).join(', ')}`;
+    }
+    return false;
+  };
+  // P1-A + P1-5 + P2-4: Enforce minK >= 3 fail-closed on BOTH wording runs: and behaviour runs: arms.
+  const minKFault = () => {
+    if (floor == null || !graded) return false;
+    if (effectiveK == null) {
+      return `the run count is missing: add "runs: ${modelBar.minK}" (or "k: ${modelBar.minK}") after the gate line, as recall-score.mjs score prints it`;
+    }
+    if (!Number.isFinite(effectiveK) || effectiveK < modelBar.minK) {
+      return `k=${effectiveK} is under minK=${modelBar.minK}: at least ${modelBar.minK} runs are required`;
+    }
+    return false;
+  };
+  const behaveMinKFault = () => {
+    if (floor == null || !graded || !behave) return false;
+    if (effectiveBehaveK == null) {
+      return `the behaviour run count is missing: add "behaviour runs: ${modelBar.minK}" after the gate line, as recall-behave.mjs line prints it`;
+    }
+    if (!Number.isFinite(effectiveBehaveK) || effectiveBehaveK < modelBar.minK) {
+      return `behaviour k=${effectiveBehaveK} is under minK=${modelBar.minK}: at least ${modelBar.minK} behaviour runs are required`;
+    }
+    return false;
+  };
+  const tier0RequiredFault = () => {
+    if (modelBar.tier0Required !== 1) return false;
+    if (tier0Bad.length) return `tier0Required=100% failed: tier0 worse: ${tier0Bad.join(', ')}`;
+    if (behaveTier0Bad.length) return `tier0Required=100% failed: behaviour tier0 worse: ${behaveTier0Bad.join(', ')}`;
+    if (tier0FailLines.length) return `tier0Required=100% failed: ${tier0FailLines.join('; ')}`;
+    if (floor != null && graded && !tier0Matches.length) return 'tier0Required=100% failed: missing "tier0 worse: none" line';
+    if (floor != null && graded && behave && !behaveTier0Matches.length) return 'tier0Required=100% failed: missing "behaviour tier0 worse: none" line';
+    return false;
+  };
   // The cues-off line is read only after the active gate line, so an arm left from an earlier entry never counts.
+  // P1-5: KIT_RULE_CUES=off stays REQUIRED on Haiku by default until Max locks retirement (ownerLockedHaikuCuesOffRetirement=true).
   const cueFault = () => {
     if (cues?.corrupt) return `${CUES_REL} cannot be read as a list of cues, so the cues-off arm cannot be judged`;
+    if (modelBar.cuesOffGate === 'diagnostic-only') return false;
     if (!(cues?.count > 0) || !graded || floor == null) return false;
     const off = afterGate.map((l) => l.match(CUES_OFF_LINE)).filter(Boolean).pop();
     if (off && Number(off[2]) >= 1 && Number(off[2]) > Number(control ?? 0)) return false;
@@ -3018,6 +3075,10 @@ export function checkGate({ changed, added, removed = [], brief, keys, bar = nul
   };
   const faults = [
     ...fixed,
+    modelFault(),
+    minKFault(),
+    behaveMinKFault(),
+    tier0RequiredFault(),
     cueFault(),
     ...behaviourFaults,
     behaviour && (behaviour.moved || suiteMoved) && !newSet && graded && `this PR changes the behaviour suite it is graded on (suite v${behaviour.suite})`,
@@ -3040,26 +3101,6 @@ function recallFloorCommonDir(cwd = KIT) {
   const r = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd, encoding: 'utf8' });
   const out = (r.stdout || '').trim();
   return r.status === 0 && out ? path.resolve(cwd, out) : null;
-}
-
-function ensurePlainShadowDir(dir) {
-  const abs = path.resolve(dir);
-  const parsed = path.parse(abs);
-  const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
-  let cur = parsed.root;
-  for (const part of parts) {
-    cur = path.join(cur, part);
-    if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
-    const st = fs.lstatSync(cur, { throwIfNoEntry: false });
-    if (st) {
-      if (st.isSymbolicLink() || !st.isDirectory()) return false;
-    } else {
-      try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
-      const post = fs.lstatSync(cur);
-      if (post.isSymbolicLink() || !post.isDirectory()) return false;
-    }
-  }
-  return true;
 }
 
 /**
@@ -3395,7 +3436,7 @@ function gate([base, head]) {
       const seatModel = models[0];
       const seat = resolveGateSeat({ model: seatModel, env: {} });
       if (!seat.ok) anchorFault = `the run was on ${seatModel.slice(0, 60)}, which is no gate seat: ${seat.error}`;
-      else {
+      else if (baseHasAnchors || seatModel !== GATE_PIN) {
         const anchors = loadGateAnchors(base);
         if (!anchors.ok) anchorFault = `the run was on ${seatModel}, and the base commit holds no usable calibration anchors: ${anchors.errors.join('; ')}`;
         else if (!anchors.anchors.some((a) => a.model === seatModel && a.seatHash === seat.seat.seatHash)) anchorFault = `the run was on ${seatModel}, which has no calibration anchor bound to its seat on the base commit`;

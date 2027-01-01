@@ -11,9 +11,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-// The two kit modules load inside the try at the bottom (K375 S1F3): a load crash answers by the tier, not as a bare exit 1.
+// The kit modules load inside the try at the bottom (K375 S1F3): a load crash answers by the tier, not as a bare exit 1.
 let safeSpawn = null;
 let whyRule = null;
+let shadowCore = null;
+let commonDirFs = () => null;
 
 // K375 (U10): a crash in this hook obeys its tier. hook-error.cjs decides (a deny under high); with the helper missing the
 // call is refused and one row is written, found with fs reads only (no child process, so a stubbed or planted git cannot
@@ -21,27 +23,10 @@ let whyRule = null;
 const HOOK = 'edit-fence';
 let where = process.cwd();
 
-// The git common dir of `where`, from fs reads only: a folder's .git is the common dir; a "gitdir:" file names a worktree's
-// folder, whose commondir file names the common one. Null when `where` is in no repo.
-function commonDirFs(from) {
-	let dir = path.resolve(String(from));
-	for (;;) {
-		const dotGit = path.join(dir, '.git');
-		if (fs.existsSync(dotGit)) {
-			if (fs.statSync(dotGit).isDirectory()) return dotGit;
-			const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
-			if (!m) return null;
-			const gitdir = path.resolve(dir, m[1].trim());
-			try { return path.resolve(gitdir, fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim()); } catch { return gitdir; }
-		}
-		const up = path.dirname(dir);
-		if (up === dir) return null;
-		dir = up;
-	}
-}
-
 // The refusal for stderr when this hook's crash is a deny, or null when its tier lets the call through.
 function failed(error) {
+	if (!shadowCore) { try { shadowCore = require('./hook-shadow-core.cjs'); } catch { shadowCore = null; } }
+	if (shadowCore) return shadowCore.failedHook(HOOK, error, where);
 	let helper = null;
 	try { helper = require('./hook-error.cjs'); } catch { helper = null; }
 	if (helper) {
@@ -49,8 +34,24 @@ function failed(error) {
 		return answer ? answer.hookSpecificOutput.permissionDecisionReason : null;
 	}
 	try {
-		const dir = commonDirFs(where);
-		if (dir) fs.appendFileSync(path.join(dir, 'kit-guard-open.log'), `${JSON.stringify({ kind: 'hook-error', id: 'hook-error', hook: `${HOOK}.cjs`, error: `hook-error.cjs is missing: ${String((error && error.message) || error).split('\n')[0]}`, at: new Date().toISOString() })}\n`);
+		let dir = path.resolve(String(where));
+		let gitDir = null;
+		for (;;) {
+			const dotGit = path.join(dir, '.git');
+			if (fs.existsSync(dotGit)) {
+				if (fs.statSync(dotGit).isDirectory()) { gitDir = dotGit; break; }
+				const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
+				if (m) {
+					const gd = path.resolve(dir, m[1].trim());
+					try { gitDir = path.resolve(gd, fs.readFileSync(path.join(gd, 'commondir'), 'utf8').trim()); } catch { gitDir = gd; }
+				}
+				break;
+			}
+			const up = path.dirname(dir);
+			if (up === dir) break;
+			dir = up;
+		}
+		if (gitDir) fs.appendFileSync(path.join(gitDir, 'kit-guard-open.log'), `${JSON.stringify({ kind: 'hook-error', id: 'hook-error', hook: `${HOOK}.cjs`, error: `hook-error.cjs is missing: ${String((error && error.message) || error).split('\n')[0]}`, at: new Date().toISOString() })}\n`);
 	} catch { /* the refusal stands without its row */ }
 	return 'hook error: lead review: hook-error.cjs is missing';
 }
@@ -523,6 +524,14 @@ function writingCall(input, rootTop, listFile, targets) {
 	return 0;
 }
 
+function isMainWorktree(root) {
+	const r = safeSpawn.gitRead(root, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'], { encoding: 'utf8' });
+	if (r.status !== 0) return false;
+	const lines = String(r.stdout || '').trim().split(/\r?\n/).filter(Boolean);
+	if (lines.length < 2) return false;
+	return norm(lines[0]).replace(/\/+$/, '') === norm(lines[1]).replace(/\/+$/, '');
+}
+
 function main(input) {
 	const file = input.tool_input && (input.tool_input.file_path || input.tool_input.notebook_path);
 	const cwd = input.cwd || process.cwd();
@@ -567,6 +576,8 @@ function main(input) {
 	if (isLead) {
 		const fault = leadReadOnly(root, rel, input.tool_name);
 		if (fault) return fault;
+	} else if (Boolean(input.agent_id) && !LISTED_ROLE.test(String(input.agent_type || '')) && isMainWorktree(root)) {
+		return refuse('Blocked: ', rel, ' is in the main checkout; subagent must use a linked worktree.');
 	}
 	const listFile = listPath(root);
 	hydrateIsolatedUnitList(input, path.resolve(top.stdout.trim()), listFile);
@@ -602,6 +613,8 @@ function main(input) {
 try {
 	const input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
 	where = input.cwd || where;
+	shadowCore = require('./hook-shadow-core.cjs');
+	commonDirFs = shadowCore.commonDirFs;
 	whyRule = require('./why-rule.cjs');
 	safeSpawn = require('./safe-spawn.cjs');
 	process.exitCode = main(input);

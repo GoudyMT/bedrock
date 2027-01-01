@@ -1417,6 +1417,7 @@ test('K549 and C5 agent-model: create_threads is judged per thread, log mode onl
 		const hookDir = path.join(root, 'kit-hooks');
 		fs.mkdirSync(hookDir);
 		fs.copyFileSync(AGENT_MODEL_HOOK, path.join(hookDir, 'agent-model.cjs'));
+		if (fs.existsSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'))) fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(hookDir, 'hook-shadow-core.cjs'));
 		if (mode === 'enforce') fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
 		else for (const f of ['hold-mode.cjs', 'holds.json']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hookDir, f));
 		fs.mkdirSync(path.join(root, 'kit-tools'));
@@ -1521,7 +1522,7 @@ test('C5 Explore.md sets omitClaudeMd: true, carries no hooks: block, and keeps 
 });
 
 
-// why: catches a create_threads call whose top-level model or effort the thread's own silently overwrites (so a decoy top slot hides the real one), a create_threads of n threads counted as one spawn, and a lead spawn handed in-process with agent id keys set to undefined read as a child that never sets the spend run (sweep R2-F6, R2-F8)
+// why: guards rule:agent-role-table - catches a create_threads call whose top-level model or effort the thread's own silently overwrites (so a decoy top slot hides the real one), a create_threads of n threads counted as one spawn, and a lead spawn handed in-process with agent id keys set to undefined read as a child that never sets the spend run (sweep R2-F6, R2-F8)
 test('R2-F6 and R2-F8 agent-model: a top-level vs per-thread conflict is refused, create_threads counts every thread, and undefined id keys are a lead', () => {
 	const AGENT_MODEL_HOOK = path.resolve('user/kit-hooks/agent-model.cjs');
 	// Each call runs in one child process; a call marked _undefIds gets own agent_id and agentId keys set to undefined, which JSON cannot carry.
@@ -1547,6 +1548,7 @@ test('R2-F6 and R2-F8 agent-model: a top-level vs per-thread conflict is refused
 		const hookDir = path.join(root, 'kit-hooks');
 		fs.mkdirSync(hookDir);
 		fs.copyFileSync(AGENT_MODEL_HOOK, path.join(hookDir, 'agent-model.cjs'));
+		if (fs.existsSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'))) fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(hookDir, 'hook-shadow-core.cjs'));
 		fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
 		fs.mkdirSync(path.join(root, 'kit-tools'));
 		fs.copyFileSync(path.resolve('user/kit-tools/model-table.mjs'), path.join(root, 'kit-tools', 'model-table.mjs'));
@@ -1743,7 +1745,7 @@ test('U2 registers antigravity/gemini-helium as Tier-2 offload, exports CAPABILI
 	assert.equal(fb.resolveCapabilityTier('nonexistent'), null);
 });
 
-// why: catches TIER2_OFFLOAD_EXEMPT bypasses across licences, threads, swarm, log mode, step-up, and config validation (R2-F1..R2-F8, R4-F7)
+// why: guards rule:agent-role-table - catches TIER2_OFFLOAD_EXEMPT bypasses across licences, threads, swarm, log mode, step-up, and config validation (R2-F1..R2-F8, R4-F7)
 test('Pre-PR sweep U2: TIER2_OFFLOAD_EXEMPT overrides valid licences and handBack, enforces in log mode and create_threads, fixes isGuardPath, wires RANK1_STEPUP_OFFLOAD, and validates offload/capabilityTiers', async () => {
 	const { createHash } = await import('node:crypto');
 	const { createRequire } = await import('node:module');
@@ -1837,7 +1839,7 @@ test('Pre-PR sweep U2: TIER2_OFFLOAD_EXEMPT overrides valid licences and handBac
 	const hookDir = path.join(root, 'kit-hooks');
 	fs.mkdirSync(hookDir);
 	fs.copyFileSync(AGENT_MODEL_HOOK, path.join(hookDir, 'agent-model.cjs'));
-	for (const f of ['hold-mode.cjs', 'holds.json']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hookDir, f));
+	for (const f of ['hold-mode.cjs', 'holds.json', 'hook-shadow-core.cjs']) if (fs.existsSync(path.resolve('user/kit-hooks', f))) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hookDir, f));
 	fs.mkdirSync(path.join(root, 'kit-tools'));
 	fs.copyFileSync(path.resolve('user/kit-tools/model-table.mjs'), path.join(root, 'kit-tools', 'model-table.mjs'));
 	const hookCopy = path.join(hookDir, 'agent-model.cjs');

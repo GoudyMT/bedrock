@@ -176,7 +176,7 @@ test('U4 bypass: board.mjs neutralizes formula CSV cells and plan-drift rejects 
 	assert.ok(!fs.existsSync(planted), 'git wrote a file from a base ref');
 });
 
-// why: catches a consumer repo self-approving via kit.config.json or .kit/visual-lock-approved.json, and a non-numeric port binding a pipe path
+// why: guards rule:visual-design-collaboration - catches a consumer repo self-approving via kit.config.json or .kit/visual-lock-approved.json, and a non-numeric port binding a pipe path
 // planted: {"file":"user/kit-tools/board.mjs","was":"if (board.visualLockApproved !== true) return { ok: false, reason: 'the visual lock is not approved' };","to":"if (false) return { ok: false, reason: 'the visual lock is not approved' };"}
 test('U4 R1-F1 R1-F7 board.mjs enforces Trap 3 out-of-repo visual lock and rejects non-numeric port config', async () => {
 	const mod = await load(BOARD);
@@ -210,7 +210,7 @@ test('U4 R1-F1 R1-F7 board.mjs enforces Trap 3 out-of-repo visual lock and rejec
 
 	// R7-F4 R3-F3: the copy in a worktree of the kit checkout (same common dir) and the installed copy each read their kit
 	// repo as the kit; the worktree copy of another repo, or a common dir the record does not name, does not.
-	const COPY = ['board.mjs', 'safe-spawn.cjs', 'ledger.mjs', 'plan-drift.mjs', 'build-key.mjs'].filter((f) => fs.existsSync(path.join(SRC, 'user', 'kit-tools', f)));
+	const COPY = ['board.mjs', 'safe-spawn.cjs', 'ledger.mjs', 'plan-drift.mjs', 'build-key.mjs', 'kit-tools-util-core.mjs'].filter((f) => fs.existsSync(path.join(SRC, 'user', 'kit-tools', f)));
 	git(fakeKit, 'add', '.');
 	git(fakeKit, 'commit', '-qm', 'kit');
 	const wt = path.join(kitTemp.makeTemp('board-wt-'), 'wt');
@@ -317,7 +317,7 @@ test('the browser opens only for a run that has not opened it, never under CI, a
 // planted: {"file":"user/kit-tools/board.mjs","was":"return normPath(fs.realpathSync.native(common)) === normPath(fs.realpathSync.native(src.gitCommonDir));","to":"return false;"}
 test('EVT-0289 SPOF-14 the installed board reads a moved kit checkout as the kit by git common dir plus repo markers', async () => {
 	const home = kitTemp.makeTemp('board-moved-home-');
-	for (const f of ['board.mjs', 'safe-spawn.cjs', 'ledger.mjs', 'plan-drift.mjs', 'build-key.mjs']) { const p = path.join(SRC, 'user', 'kit-tools', f); if (fs.existsSync(p)) write(home, `.claude/kit-tools/${f}`, fs.readFileSync(p)); }
+	for (const f of ['board.mjs', 'safe-spawn.cjs', 'ledger.mjs', 'plan-drift.mjs', 'build-key.mjs', 'kit-tools-util-core.mjs']) { const p = path.join(SRC, 'user', 'kit-tools', f); if (fs.existsSync(p)) write(home, `.claude/kit-tools/${f}`, fs.readFileSync(p)); }
 	const inst = await load(path.join(home, '.claude', 'kit-tools', 'board.mjs'));
 	const repo = () => {
 		const root = project('B6');

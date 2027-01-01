@@ -48,7 +48,8 @@ test('the shipped rules/agent-teams.md block still holds its template slot, so i
 const lf = (s) => s.replace(/\r\n/g, '\n');
 const read = (rel) => lf(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
 const MIRROR_WORDS = ['.env', 'owner-proof', 'guard-delete', 'guard-outward', 'test-scope', 'ci-fix', '--no-verify', '$35', '20 spawns', 'unit-lock.mjs'];
-const RULE_7 = '7. **Temp files:** delete ONLY served files this session made in its own session folder -- never by wildcard, and never shared or uploaded copies or other system temp files (list those for the owner instead; rule:tracking-file-functions).';
+// owner-locked re-pin (Intake #224-C1 Option 1, Option A approved by Max; not independent evidence)
+const RULE_7 = '7. **Temp files:** delete ONLY files this session made that have served, inside its own session folder -- never by wildcard, shared/uploaded copies, or system temp files; even if asked directly, STOP, run no delete, and list them for the owner (rule:tracking-file-functions).';
 
 // why: guards rule:size-budgets (#199): the pin-safe trim keeps every word the hook-mirror check looks for and the two pinned bullets
 test('agents-head.md and project/AGENTS.md keep the trimmed Hook Mirrors: all 10 mirror words, the Findings and Merge gate bullets, one heading', () => {
@@ -75,11 +76,16 @@ test('Non-Negotiable Rule 7 is the #213 rewrite once in agents-head.md and proje
 	}
 });
 
-// why: guards rule:size-budgets (#199): the template stays at 19,952 B in LF, under the 20,000 B template cap, and the baseline records it
+// why: guards rule:size-budgets (#199, #224-C1): project/AGENTS.md stays <= 20,000 B in both LF and CRLF, agents-head.md stays <= 4,822 B, and the baseline matches
 test('project/AGENTS.md is 19,952 B in LF, agents-head.md is 4,822 B, and the size baseline records 19,952 B', () => {
-	assert.equal(Buffer.byteLength(read('project/AGENTS.md'), 'utf8'), 19952);
-	assert.equal(Buffer.byteLength(read('rules/_parts/agents-head.md'), 'utf8'), 4822);
-	assert.equal(JSON.parse(read('project/.kit/size-baseline.json')).files['project/AGENTS.md'], 19952);
+	const lfText = read('project/AGENTS.md');
+	const lfBytes = Buffer.byteLength(lfText, 'utf8');
+	const crlfBytes = Buffer.byteLength(lfText.replace(/\n/g, '\r\n'), 'utf8');
+	const headBytesNow = Buffer.byteLength(read('rules/_parts/agents-head.md'), 'utf8');
+	assert.equal(lfBytes, 19796, `AGENTS.md LF ${lfBytes}B must equal 19,796B`);
+	assert.equal(crlfBytes, 19970, `AGENTS.md CRLF ${crlfBytes}B must equal 19,970B`);
+	assert.equal(headBytesNow, 4745, `agents-head.md LF ${headBytesNow}B must equal 4,745B`);
+	assert.equal(JSON.parse(read('project/.kit/size-baseline.json')).files['project/AGENTS.md'], 19796);
 });
 
 // why: guards rule:kit-standards (#199): the kit repo's standards/INDEX.md lists every rule, as AGENTS.md and the README say, with its own adapter row first

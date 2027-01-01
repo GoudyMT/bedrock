@@ -17,6 +17,8 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../project/.claude/cli.mjs';
+import { checkCommonDir } from '../user/kit-tools/contracts.mjs';
+import { appendEventBestEffort } from '../user/kit-tools/event-log.mjs';
 import { MODEL_CATALOG, meetsFloor } from '../user/kit-tools/model-table.mjs';
 import { renderVisuals, visualsManifest } from './build-readme-visuals.mjs';
 import { currentVersion } from './recall.mjs';
@@ -326,9 +328,12 @@ function ledgerHonesty(t, fault) {
 			if (cap > 0 && Buffer.byteLength(line) > cap) fault(file, `line ${i + 1} is over ${cap} bytes`);
 		});
 	}
-	for (const name of ['pr-body-audit.mjs', 'pr-body-audit-lean.mjs']) {
+	for (const name of ['pr-body-audit.mjs', 'pr-body-audit-lean.mjs', 'pr-body-audit-core.mjs']) {
 		const [a, b] = [`project/.claude/${name}`, `user/kit-tools/audits/${name}`];
-		if (t.read(a) === null || t.read(a) !== t.read(b)) fault(b, `differs from ${a}`);
+		const textA = t.read(a);
+		const textB = t.read(b);
+		if (name === 'pr-body-audit-core.mjs' && textA === null && textB === null && !/pr-body-audit-core\.mjs/.test(t.read('project/.claude/pr-body-audit.mjs') ?? '')) continue;
+		if (textA === null || textA !== textB) fault(b, `differs from ${a}`);
 	}
 	const wait = 'project/.claude/ci-wait.mjs';
 	if (!/cancelled/.test(t.read(wait) ?? '')) fault(wait, 'does not say how a cancelled run counts');
@@ -679,7 +684,7 @@ function hookOutputChannels(t, fault) {
 				.flatMap((w, k) => (k ? [w] : [...w.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3])));
 			const arg = words.find((a) => JS_FILE.test(a));
 			if (!arg) continue;
-			const script = `project/${arg.replace(/^\{\{PROJECT_DIR\}\}\//, '')}`;
+			const script = /^\{\{CLAUDE_HOME\}\}\//.test(arg) ? `user/${arg.replace(/^\{\{CLAUDE_HOME\}\}\//, '')}` : `project/${arg.replace(/^\{\{PROJECT_DIR\}\}\//, '')}`;
 			entries.push({ event, script, words, source: settings });
 		}
 	}
@@ -716,7 +721,7 @@ function hookOutputChannels(t, fault) {
 		if (MUTE_EVENTS.has(event)) {
 			const code = t.code(script);
 			for (const m of code.matchAll(/\b(?:console\s*\.\s*log|process\s*\.\s*stdout\s*\.\s*write)\s*\(/g)) {
-				if (!/^\s*JSON\s*\.\s*stringify\b/.test(text.slice(m.index + m[0].length))) fault(script, `writes plain text on ${event}, which only a debug log sees`);
+				if (!/^\s*(?:`\$\{\s*)?JSON\s*\.\s*stringify\b/.test(text.slice(m.index + m[0].length))) fault(script, `writes plain text on ${event}, which only a debug log sees`);
 			}
 		}
 		if (/JSON\.stringify\(\{\s*systemMessage\b[^,{}]*\}\)/.test(text)) fault(script, 'sends only a systemMessage, which the model never reads');
@@ -1214,6 +1219,18 @@ async function main(argv) {
 		return 2;
 	}
 	const res = await runAudit(root);
+	try {
+		const common = checkCommonDir(root);
+		if (common && common.ok && common.commonDir) {
+			appendEventBestEffort(common.commonDir, {
+				kind: 'verify',
+				tool: 'coherence-audit',
+				ok: res.ok,
+				faults: res.faults.length,
+				msg: String(res.summary || '').slice(0, 140),
+			});
+		}
+	} catch { /* best-effort only */ }
 	if (json) console.log(JSON.stringify(res));
 	else {
 		for (const f of res.faults) console.log(`FAIL  ${f.check}  ${f.file}: ${f.detail}`);

@@ -16,6 +16,7 @@ import {
 	validateStageGradeEvent,
 } from './contracts.mjs';
 import { appendEvent, appendEventBestEffort } from './event-log.mjs';
+import { recordBuildRun } from './build-totals.mjs';
 
 export const STAGE_GRADE_SCHEMA_VERSION = 1;
 export const STAGE_ORDER = STAGE_GRADE_STAGES;
@@ -570,7 +571,8 @@ export function classifyBuildStageRow(row) {
 			isDashboardOpen: false,
 			isLoopStart: false,
 			opensCiAfterSweep: false,
-			closesPhase: (stage === 'release' || stage === 'closeout' || stage === 'ship' || src === 'release') && isDoneDetail,
+			closesPhase: ((stage === 'release' || stage === 'closeout' || stage === 'ship' || src === 'release') && isDoneDetail)
+				|| (stage === 'release' && src === 'closeout-cue'),
 		};
 	}
 	if (
@@ -987,6 +989,7 @@ function collectBuildBuckets(common, opts = {}) {
 
 	const rawExplicit = [];
 	const rawBuildStages = [];
+	const metricRows = [];
 	let skippedMalformed = 0;
 
 	for (const line of raw.split(/\r?\n/)) {
@@ -1011,6 +1014,8 @@ function collectBuildBuckets(common, opts = {}) {
 			if (!bk) continue;
 			if (!classifyBuildStageRow(parsed)) continue;
 			rawBuildStages.push(parsed);
+		} else if (validateEvent(parsed).ok) {
+			metricRows.push(parsed);
 		}
 	}
 
@@ -1164,7 +1169,41 @@ function collectBuildBuckets(common, opts = {}) {
 		}
 	}
 
-	return { byBuild, buildOrder, canonicalKey, skippedMalformed };
+	return { byBuild, buildOrder, canonicalKey, skippedMalformed, metricRows };
+}
+
+function summarizeScorecardMetrics(metricRows, canonicalKey, selectedKey) {
+	const scoped = metricRows.filter((r) => {
+		const raw = r.buildKey || r.build;
+		if (!raw) return true;
+		if (!selectedKey) return false;
+		return canonicalKey(raw) === selectedKey;
+	});
+	const nums = (rows, key) => rows.map((r) => r[key]).filter((v) => typeof v === 'number' && Number.isFinite(v));
+	const avg = (list, decimals = 0) => {
+		if (!list.length) return null;
+		const m = list.reduce((a, b) => a + b, 0) / list.length;
+		const f = 10 ** decimals;
+		return Math.round(m * f) / f;
+	};
+	const knee = nums(scoped.filter((r) => r.kind === 'ctx-knee'), 'pct');
+	const repUsd = nums(scoped, 'repUsd').reduce((a, b) => a + b, 0);
+	const apiUsd = nums(scoped, 'apiUsd').reduce((a, b) => a + b, 0);
+	const subEqUsd = nums(scoped, 'subEqUsd').reduce((a, b) => a + b, 0);
+	const totalUsd = apiUsd + subEqUsd;
+	let repPct = avg(nums(scoped, 'repPct'), 1);
+	if (repPct === null && repUsd > 0 && totalUsd > 0) {
+		repPct = round1(clamp((repUsd / totalUsd) * 100, 0, 100));
+	}
+	return {
+		kneeMaxPct: knee.length ? Math.max(...knee) : null,
+		subHitPct: avg(nums(scoped, 'subHitPct'), 1),
+		subCwTok: avg(nums(scoped, 'subCwTok'), 0),
+		tokTurn: avg(nums(scoped, 'tokTurn'), 0),
+		callTurn: avg(nums(scoped, 'callTurn'), 2),
+		shChars: avg(nums(scoped, 'shChars'), 0),
+		repPct,
+	};
 }
 
 /**
@@ -1217,7 +1256,21 @@ export function syncStageGradesFromBuildStages(common, opts = {}) {
 			}
 		}
 	}
-	return { ok: true, emittedCount: emitted.length, rows: emitted };
+	let totals = null;
+	if (opts.writeTotals === true && opts.repoRoot) {
+		try {
+			totals = recordBuildRun({
+				root: opts.repoRoot,
+				buildKey: opts.buildKey || undefined,
+				baseRef: opts.baseRef,
+				since: opts.since,
+				eventsFile: path.join(common, EVENTS_FILE),
+			});
+		} catch (e) {
+			totals = { ok: false, error: e ? String(e.message || e.code || 'totals write failed') : 'totals write failed' };
+		}
+	}
+	return { ok: true, emittedCount: emitted.length, rows: emitted, ...(totals !== null ? { totals } : {}) };
 }
 
 function accumulateExplicitStageRows(rows) {
@@ -1395,7 +1448,7 @@ function summarizeBuild(buildKey, explicitRows, buildStageRows, splitTarget) {
 export function readStageScorecard(common, opts = {}) {
 	const splitTarget = resolveSplitTarget({ target: opts.target, repoRoot: opts.repoRoot });
 	const historyLimit = Number.isInteger(opts.historyLimit) && opts.historyLimit > 0 ? opts.historyLimit : 10;
-	const { byBuild, buildOrder, canonicalKey, skippedMalformed } = collectBuildBuckets(common, opts);
+	const { byBuild, buildOrder, canonicalKey, skippedMalformed, metricRows } = collectBuildBuckets(common, opts);
 
 	// P2-H: Exclude non-build branch keys (main, master, build) from default selection and history[],
 	// while still honoring an explicit --build / --build-key request.
@@ -1450,6 +1503,7 @@ export function readStageScorecard(common, opts = {}) {
 			overallScore: activeSummary.overallScore,
 			stages: activeSummary.stages,
 			split: activeSummary.split,
+			metrics: summarizeScorecardMetrics(metricRows, canonicalKey, selectedKey),
 			history,
 		},
 		topBarPill: {
@@ -1496,7 +1550,7 @@ export const STAGE_GRADE_STREAM_DESCRIPTOR = Object.freeze({
 	readSnapshot: (common, opts) => readStageScorecard(common, opts),
 });
 
-const CLI_USAGE = 'usage: node stage-scorecard.mjs emit <common> <json> [--repo-root <dir>] | read <common> [--build <id>|--build-key <id>] [--target <80/20|85/15|90/10>] [--repo-root <dir>] | sync <common> [--build <id>|--build-key <id>] [--target <80/20|85/15|90/10>] [--repo-root <dir>] | grade <json>';
+const CLI_USAGE = 'usage: node stage-scorecard.mjs emit <common> <json> [--repo-root <dir>] | read <common> [--build <id>|--build-key <id>] [--target <80/20|85/15|90/10>] [--repo-root <dir>] | sync <common> [--build <id>|--build-key <id>] [--target <80/20|85/15|90/10>] [--repo-root <dir>] [--write-totals] | grade <json>';
 
 function parseCliFlags(argv, startIdx) {
 	const opts = {};
@@ -1504,6 +1558,7 @@ function parseCliFlags(argv, startIdx) {
 		if ((argv[i] === '--build-key' || argv[i] === '--build') && argv[i + 1]) opts.buildKey = argv[++i];
 		else if (argv[i] === '--target' && argv[i + 1]) opts.target = argv[++i];
 		else if (argv[i] === '--repo-root' && argv[i + 1]) opts.repoRoot = argv[++i];
+		else if (argv[i] === '--write-totals') opts.writeTotals = true;
 		else throw new Error(`unknown flag: ${argv[i]}`);
 	}
 	if (!opts.repoRoot) opts.repoRoot = process.cwd();

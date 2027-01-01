@@ -253,7 +253,7 @@ test('a plugin stop with hook-error.cjs missing is denied with its own row', () 
 		const init = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' });
 		assert.equal(init.status, 0, init.stderr);
 		const root = kitTemp.makeTemp('role-hook-error-stop-root-');
-		const files = { 'launch.cjs': '// stub\n', 'hooks/hooks.json': '{}\n', 'roles.json': JSON.stringify({ builder: { Stop: ['edit-fence.cjs'] } }), 'kit-install.json': '{}\n', 'kit-tools/kit-launch.cjs': '// stub\n', 'kit/project/.claude/guard.cjs': '// stub\n', 'kit-hooks/edit-fence.cjs': 'process.exit(1);\n', 'plugin-launch.cjs': fs.readFileSync(LAUNCH, 'utf8') };
+		const files = { 'launch.cjs': '// stub\n', 'hooks/hooks.json': '{}\n', 'roles.json': JSON.stringify({ builder: { Stop: ['edit-fence.cjs'] } }), 'kit-install.json': '{}\n', 'kit-tools/kit-launch.cjs': '// stub\n', ...(fs.existsSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs')) ? { 'kit-tools/kit-tools-util-core.mjs': fs.readFileSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'), 'utf8') } : {}), 'kit/project/.claude/guard.cjs': '// stub\n', 'kit-hooks/edit-fence.cjs': 'process.exit(1);\n', 'plugin-launch.cjs': fs.readFileSync(LAUNCH, 'utf8') };
 		const sums = {};
 		for (const [rel, text] of Object.entries(files)) {
 			fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });

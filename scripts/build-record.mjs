@@ -40,6 +40,7 @@ import { filesOf } from '../user/kit-tools/test-budget.mjs';
 import { findingsOf } from '../user/kit-tools/closeout.mjs';
 import { readRedRunKey, shaIsAncestor, verifyProofRow } from '../user/kit-tools/contracts.mjs';
 import safeSpawn from '../user/kit-tools/safe-spawn.cjs';
+import { ensurePlainShadowDir } from './script-util-core.mjs';
 import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import whyRule from '../user/kit-hooks/why-rule.cjs';
 
@@ -292,25 +293,6 @@ export function patchNotesSkip(rec, { commits = [], optIn = false, hookFault = f
 	for (const it of rec.items) if (!it || (it.kind !== 'fixed' && it.kind !== 'changed')) return no('kind');
 	if (breakingCommit(commits)) return no('breaking-commit');
 	return { skip: true, skipReason: 'minor-patch-policy', verdict: 'skip' };
-}
-function ensurePlainShadowDir(dir) {
-	const abs = path.resolve(dir);
-	const parsed = path.parse(abs);
-	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
-	let cur = parsed.root;
-	for (const part of parts) {
-		cur = path.join(cur, part);
-		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
-		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
-		if (st) {
-			if (st.isSymbolicLink() || !st.isDirectory()) return false;
-		} else {
-			try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
-			const post = fs.lstatSync(cur);
-			if (post.isSymbolicLink() || !post.isDirectory()) return false;
-		}
-	}
-	return true;
 }
 function writeShadowFile(file, fields) {
 	let fd = null;

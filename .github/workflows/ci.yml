@@ -1220,6 +1220,24 @@ jobs:
         shell: bash
         run: S="$RUNNER_TEMP/base/scripts/slop-audit.mjs"; [ -f "$S" ] || S=scripts/slop-audit.mjs; node "$S" --root .
 
+      # Visual PR Standing Standard: mechanical UI/UX craft check on changed UI files and outward visual renderers.
+      - name: UI craft check
+        id: uicraft
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          C="$RUNNER_TEMP/base/scripts/ui-craft-check.mjs"; [ -f "$C" ] || C=scripts/ui-craft-check.mjs
+          if [ "$EVENT" = "pull_request" ] && [ -n "$BASE_SHA" ]; then
+            changed="$(git diff --name-only --diff-filter=ACMR "$BASE_SHA" HEAD -- '*.html' '*.css' '*.svg' '*.tsx' '*.jsx' '*ui*.mjs' '*workbench*.mjs' '*dashboard*.mjs' '*panel*.mjs' '*renderer*.mjs' 'scripts/build-readme-visuals.mjs' ':!tests/**' ':!scripts/ui-craft-check.mjs' | paste -sd, -)"
+            if [ -n "$changed" ]; then node "$C" --cwd . --files "$changed"; else echo "ui-craft-check: no UI files changed"; fi
+          else
+            node "$C" --cwd . --files scripts/build-readme-visuals.mjs
+          fi
+
       # E-3: the PR's own copies run here, after every step that judges by the base's copy (and after the lint), since
       # they run the PR's code, which could swap the unpacked copy or the tools. A leak or a weakened check is held by
       # whichever copy sees it, so a PR that weakens a script cannot hide behind the base's copy. A push to main already
@@ -1317,6 +1335,7 @@ jobs:
           if [ "${{ steps.forwardwalk.outcome == 'failure' }}" = "true" ]; then faults="$faults forwardwalk"; fi
           if [ "${{ steps.orderlint.outcome == 'failure' }}" = "true" ]; then faults="$faults orderlint"; fi
           if [ "${{ steps.slop.outcome == 'failure' }}" = "true" ]; then faults="$faults slop"; fi
+          if [ "${{ steps.uicraft.outcome == 'failure' }}" = "true" ]; then faults="$faults uicraft"; fi
           echo "base_faults=${faults# }" >> "$GITHUB_OUTPUT"
 
   # The required check. It runs even when a job it needs fails, and fails then: a job skipped because a job it needs

@@ -80,7 +80,7 @@ Why: states and keys added after the look are the ones that get skipped.
 Run on the dev server, in one batched pass (rule:visual-design-collaboration), each check with a recorded result:
 
 1. The floor check on the built screen ([craft-floor.md](references/craft-floor.md)) and the Check list of each reference you loaded.
-2. Widths: the narrowest the project supports and 1280, with `scrollWidth <= clientWidth` measured
+2. Widths: the narrowest the project supports, 768px tablet, and 1280px desktop, with `scrollWidth <= clientWidth` measured at all three
    ([viewports.md](references/viewports.md)).
 3. Keyboard only, start to finish; focus visible throughout ([keyboard-and-focus.md](references/keyboard-and-focus.md)).
 4. Light, dark and forced colors; reduced motion on and off.
@@ -88,7 +88,7 @@ Run on the dev server, in one batched pass (rule:visual-design-collaboration), e
 6. Then the tools: the contrast gate on rendered pairs and the accessibility scan; merge their hits with your
    own judgment ([craft-floor.md](references/craft-floor.md), "Judgment before the tools").
 
-- **Done when:** every check above has a result; one that could not run is marked unproven, never passed.
+- **Done when:** every check above has a result, every visual fix completed a `screenshot -> fix -> re-screenshot` loop (never code-only done), and one that could not run is marked unproven, never passed.
 
 Why: tests prove structure; only a look at the real render proves appearance, and an untried check is not a
 pass.

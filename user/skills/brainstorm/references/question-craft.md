@@ -8,7 +8,9 @@ Never read these out as a list of questions. Cover them through the conversation
 - what kind of thing this is, and what makes it different from what exists;
 - why now - what triggered it - and what success looks like to the owner;
 - who has the problem, how often, and what they do about it today;
-- goals, non-goals, and anti-goals (what would make it a failure even if it technically works);
+- goals, non-goals, and anti-goals (what would make it a failure even if it technically works), plus the
+  initial **Project Design Principles** (positive trade-off rules) and **Project & Subsystem Goals** (measurable
+  success for the overall project and each subsystem across releases);
 - what could go wrong: what would make the owner drop this, and what failed before;
 - prior art the owner has seen, liked or hated;
 - the current state: what exists, what was tried, what the code already uses;
@@ -109,8 +111,9 @@ guess. The closing box on every sheet asks the owner the same thing, because the
 
 ## Capture
 
-At the end, write down: the ideas kept and why, the assumptions to test, open questions, the next step, and
-what was set aside. A brainstorm with no record did not happen.
+At the end, write down: the ideas kept and why, the assumptions to test, open questions, any new or updated
+Project Design Principles or Subsystem Goals, the next step, and what was set aside. A brainstorm with no record
+did not happen.
 
 ## Pre-Code Edge Checklist
 

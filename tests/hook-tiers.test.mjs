@@ -17,7 +17,7 @@ const HOOK_DIR = path.resolve('user/kit-hooks');
 const TOOLS_DIR = path.resolve('user/kit-tools');
 const GUARD = path.resolve('project/.claude/guard.cjs');
 // Files in kit-hooks that are libraries, not hooks: they are never listed in holds.json.
-const LIBRARIES = new Set(['hold-mode', 'hook-error', 'prices', 'safe-spawn', 'why-rule']);
+const LIBRARIES = new Set(['hold-mode', 'hook-error', 'hook-shadow-core', 'prices', 'safe-spawn', 'why-rule']);
 const TIERS = new Set(['security', 'high', 'process']);
 // Max, 2026-11-23 03:16Z plus ci-fix: high (K375 F2); build 1 U6 flips the holds to 5 security, 16 high, 2 process;
 // build 6 U1 adds the spend-breaker hold, high, so 18 high (adds edit-on-main).
@@ -130,9 +130,9 @@ test("every hook the kit installs (kit-hooks/*.cjs and guard.cjs's PROJECT and U
 	for (const [id, tier] of Object.entries(EXPECTED)) {
 		const tiers = holds.filter((h) => h && h.id === id).map((h) => h.tier);
 		assert.deepEqual(tiers, [tier], `${id} is ${tier}`);
-		// A new tier entry must not switch a hook to log mode; agent-model, effort-policy, shell-lint, tier-ceiling and lead-search-budget start in log mode.
+		// A new tier entry must not switch a hook to log mode; agent-model, shell-lint, tier-ceiling and lead-search-budget start in log mode (effort-policy graduated to enforce in v2.7.2).
 		const modes = holds.filter((h) => h && h.id === id).map((h) => h.mode);
-		assert.deepEqual(modes, [id === 'agent-model' || id === 'effort-policy' || id === 'shell-lint' || id === 'tier-ceiling' || id === 'lead-search-budget' ? 'log' : 'enforce'], `${id} mode`);
+		assert.deepEqual(modes, [id === 'agent-model' || id === 'shell-lint' || id === 'tier-ceiling' || id === 'lead-search-budget' ? 'log' : 'enforce'], `${id} mode`);
 	}
 });
 

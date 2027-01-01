@@ -1,0 +1,14 @@
+{
+  "version": "2.7.2",
+  "defaultFlips": [
+    "user/kit-hooks/holds.json: effort-policy log -> enforce (SHADOW-EFFORT)"
+  ],
+  "deprecatedFlags": [
+    "user/kit-tools/reverify-gate.mjs: CLI --ledger and --hmac-key rejected fail-closed"
+  ],
+  "rollbackLatchPath": null,
+  "requiredCmdUpdates": [
+    "Run install user from the v2.7.2 tag first, then install project in each repo to pick up the Rule Router, 0-slop shared cores, reverify gate, enforced effort-policy, and live dashboard emitters"
+  ],
+  "noDefaultFlipReason": null
+}

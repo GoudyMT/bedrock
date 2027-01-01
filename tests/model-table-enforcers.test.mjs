@@ -167,6 +167,7 @@ function hookSetup(roles = {}) {
 	const cfg = makeTemp('amodel-cfg-');
 	fs.mkdirSync(path.join(cfg, 'kit-hooks'));
 	if (fs.existsSync(HOOK)) fs.copyFileSync(HOOK, path.join(cfg, 'kit-hooks/agent-model.cjs'));
+	if (fs.existsSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'))) fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(cfg, 'kit-hooks/hook-shadow-core.cjs'));
 	const files = {};
 	for (const f of fs.readdirSync(path.join(cfg, 'kit-hooks'))) files[`kit-hooks/${f}`] = crypto.createHash('sha256').update(fs.readFileSync(path.join(cfg, 'kit-hooks', f))).digest('hex');
 	fs.writeFileSync(path.join(cfg, 'kit-install.json'), JSON.stringify({ files }));

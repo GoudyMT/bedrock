@@ -987,7 +987,7 @@ test('R17.F3: CLI discovers .git common dir after git init, returns seeded unit,
 	}
 });
 
-// why: catches R17.F4 filesystem mutations, unallowlisted imports, or write-method calls during snapshot execution
+// why: guards rule:kit-standards - catches R17.F4 filesystem mutations, unallowlisted imports, or write-method calls during snapshot execution
 test('R17.F4: zero-writes invariant verified by content hashes, mtimes, throwing fs Proxy, and source import allowlist', async () => {
 	const { dir, common } = mkTempFixture();
 	try {
@@ -1037,10 +1037,12 @@ test('R17.F4: zero-writes invariant verified by content hashes, mtimes, throwing
 			'node:fs',
 			'node:path',
 			'./contracts.mjs',
+			'./kit-tools-util-core.mjs',
 			'./lane-ctl.mjs',
 			'./ledger.mjs',
 			'./live-snapshot.mjs',
 			'./merge-gate.mjs',
+			'./agent-telemetry-discover.mjs',
 			'./safe-read.mjs',
 			'./safe-spawn.cjs',
 			'./shadow-graduation.mjs',

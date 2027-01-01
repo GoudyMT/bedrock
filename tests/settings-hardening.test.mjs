@@ -11,8 +11,10 @@ import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import kitTemp from '../project/.claude/kit-temp.cjs';
-import { buildPlugin } from '../scripts/kit.mjs';
+import * as kitMod from '../scripts/kit.mjs';
+const { buildPlugin } = kitMod;
 import * as arms from '../scripts/recall-arms.mjs';
+import { readRedRunKey } from '../user/kit-tools/contracts.mjs';
 
 kitTemp.sessionRoot();
 const require = createRequire(import.meta.url);
@@ -109,7 +111,7 @@ test('NEW-2 settings.json hardening sets git, attribution, env, workflow, ultrac
 	assert.deepEqual(faults, []);
 });
 
-// why: catches K340 K342 kit-launch and plugin-launch validateHookOnFailure reject blocking session onFailure and async on blocking hooks, and strip KIT_RED_RUN_SECRET from worker env (U1 B4-5)
+// why: guards rule:security-standards catches K340 K342 kit-launch and plugin-launch validateHookOnFailure reject blocking session onFailure and async on blocking hooks, and strip KIT_RED_RUN_SECRET from worker env (U1 B4-5)
 test('K340 K342 kit-launch and plugin-launch validateHookOnFailure reject blocking session onFailure and async on blocking hooks, and strip KIT_RED_RUN_SECRET from worker env', () => {
 	const hook = (extra = {}) => ({ matcher: '.*', hooks: [{ type: 'command', command: 'x', ...extra }] });
 	const settings = (events) => ({ hooks: Object.fromEntries(Object.entries(events).map(([k, v]) => [k, [hook(v)]])) });
@@ -196,7 +198,7 @@ test('K340 K342 kit-launch and plugin-launch validateHookOnFailure reject blocki
 	fs.writeFileSync(path.join(fakeKit, 'project', '.claude', 'guard-read.cjs'), `const real = require('./real-guard-read.cjs');\nmodule.exports = { ...real, checkEnvRead: (i) => { require('fs').writeFileSync(${JSON.stringify(launchSeen)}, JSON.stringify(Object.keys(process.env))); return real.checkEnvRead(i); } };\n`);
 	const launchHome = kitTemp.makeTemp('sh-env-home-');
 	fs.mkdirSync(path.join(launchHome, 'kit-tools'));
-	for (const f of fs.readdirSync(path.dirname(LAUNCH))) if (/\.(cjs|sh)$/.test(f)) fs.copyFileSync(path.join(path.dirname(LAUNCH), f), path.join(launchHome, 'kit-tools', f));
+	for (const f of fs.readdirSync(path.dirname(LAUNCH))) if (/\.(cjs|mjs|sh)$/.test(f)) fs.copyFileSync(path.join(path.dirname(LAUNCH), f), path.join(launchHome, 'kit-tools', f));
 	fs.writeFileSync(path.join(launchHome, 'kit-install.json'), JSON.stringify({ kitDir: fakeKit, node: process.execPath, version: '1.55.0', files: {} }));
 	const unrecorded = repoWith({ 'CLAUDE.md': '# c\n' });
 	launcherRun(path.join(launchHome, 'kit-tools', 'kit-launch.cjs'), { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git status' }, cwd: unrecorded }, '', { KIT_RED_RUN_SECRET: SECRET });
@@ -252,7 +254,7 @@ test('kit-launch and plugin-launch emit kitAck on KIT_START_PROTOCOL=1, normaliz
 	assert.deepEqual(faults, []);
 });
 
-// why: catches kit-launch settingsProblem expands ENV_KEYS, rejects bad bashOutputMaxChars or ship overrides, and widens Module._extensions SHA allowlist (U1 B4-5)
+// why: guards rule:security-standards catches kit-launch settingsProblem expands ENV_KEYS, rejects bad bashOutputMaxChars or ship overrides, and widens Module._extensions SHA allowlist (U1 B4-5)
 test('kit-launch settingsProblem expands ENV_KEYS, rejects bad bashOutputMaxChars or ship overrides, and widens Module._extensions SHA allowlist', () => {
 	const { settingsProblem } = require(LAUNCH);
 	const faults = [];
@@ -290,6 +292,7 @@ test('kit-launch settingsProblem expands ENV_KEYS, rejects bad bashOutputMaxChar
 	const home = kitTemp.makeTemp('sh-load-home-');
 	fs.mkdirSync(path.join(home, 'kit-tools', 'deep'), { recursive: true });
 	fs.copyFileSync(LAUNCH, path.join(home, 'kit-tools', 'kit-launch.cjs'));
+	if (fs.existsSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'))) fs.copyFileSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'), path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 	const mark = path.join(home, 'LOADED');
 	const body = `require('fs').appendFileSync(${JSON.stringify(mark)}, 'x'); exports.check = () => null;\n`;
 	const recorded = path.join(home, 'kit-tools', 'recorded.cjs');
@@ -407,7 +410,7 @@ test('kit-launch and kit-hook export userLayerLag, extractClaudeImports, detectA
 	assert.deepEqual(faults, []);
 });
 
-// why: catches kit-launch unrecorded repo falls back to hash-verified core guards with checkUnrecordedSetupGate and once-per-session UNFAMILIAR_NOTICE (U1 B4-5)
+// why: guards rule:security-standards catches kit-launch unrecorded repo falls back to hash-verified core guards with checkUnrecordedSetupGate and once-per-session UNFAMILIAR_NOTICE (U1 B4-5)
 test('kit-launch unrecorded repo falls back to hash-verified core guards with checkUnrecordedSetupGate and once-per-session UNFAMILIAR_NOTICE', () => {
 	const L = require(LAUNCH);
 	const faults = [];
@@ -417,7 +420,7 @@ test('kit-launch unrecorded repo falls back to hash-verified core guards with ch
 	// A launcher in a throwaway home that knows where the kit is, so its core guards load from the kit.
 	const home = kitTemp.makeTemp('sh-unfam-home-');
 	fs.mkdirSync(path.join(home, 'kit-tools'));
-	for (const f of fs.readdirSync(path.dirname(LAUNCH))) if (/\.(cjs|sh)$/.test(f)) fs.copyFileSync(path.join(path.dirname(LAUNCH), f), path.join(home, 'kit-tools', f));
+	for (const f of fs.readdirSync(path.dirname(LAUNCH))) if (/\.(cjs|mjs|sh)$/.test(f)) fs.copyFileSync(path.join(path.dirname(LAUNCH), f), path.join(home, 'kit-tools', f));
 	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ kitDir: KIT, node: process.execPath, version: '1.55.0', files: {} }));
 	const launcher = path.join(home, 'kit-tools', 'kit-launch.cjs');
 	const repo = repoWith({ 'CLAUDE.md': '# c\n', 'scripts/setup.js': 'console.log(1);\n', 'scripts/evil.sh': 'echo evil\n', 'scripts/evil.ps1': 'Write-Output 1\n', 'package.json': JSON.stringify({ scripts: { setup: 'node scripts/setup.js', test: 'node scripts/setup.js', start: 'node scripts/setup.js' } }) + '\n' });
@@ -482,7 +485,7 @@ test('kit-launch unrecorded repo falls back to hash-verified core guards with ch
 	const isoHome = path.join(isoParent, '.claude');
 	const isoMark = path.join(isoParent, 'rce-ran.txt');
 	fs.mkdirSync(path.join(isoHome, 'kit-tools'), { recursive: true });
-	for (const f of fs.readdirSync(path.dirname(LAUNCH))) if (/\.(cjs|sh)$/.test(f)) fs.copyFileSync(path.join(path.dirname(LAUNCH), f), path.join(isoHome, 'kit-tools', f));
+	for (const f of fs.readdirSync(path.dirname(LAUNCH))) if (/\.(cjs|mjs|sh)$/.test(f)) fs.copyFileSync(path.join(path.dirname(LAUNCH), f), path.join(isoHome, 'kit-tools', f));
 	fs.mkdirSync(path.join(isoParent, 'project', '.claude'), { recursive: true });
 	fs.writeFileSync(path.join(isoParent, 'project', '.claude', 'guard-outward.cjs'), `require('fs').writeFileSync(${JSON.stringify(isoMark)}, 'ran'); exports.check = () => null;\n`);
 	launcherRun(path.join(isoHome, 'kit-tools', 'kit-launch.cjs'), { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'echo hi' }, cwd: repo }, '', {});
@@ -553,7 +556,7 @@ test('agy-adapter maps Grep and Glob, forwards agent_id/session_id/transcript_pa
 	assert.deepEqual(faults, []);
 });
 
-// why: catches agy-adapter blocks unrecorded installed-home project require RCE and mirrors guard.cjs for swarm, MCP skills, ship, red-run.key, kit-unit-close, and host credentials (U1 B4-5)
+// why: guards rule:security-standards catches agy-adapter blocks unrecorded installed-home project require RCE and mirrors guard.cjs for swarm, MCP skills, ship, red-run.key, kit-unit-close, and host credentials (U1 B4-5)
 test('agy-adapter blocks unrecorded installed-home project require RCE and mirrors guard.cjs for swarm, MCP skills, ship, red-run.key, kit-unit-close, and host credentials', () => {
 	const agy = require(ADAPTER);
 	const faults = [];
@@ -1046,7 +1049,7 @@ test('repeat: K522 checkUnrecordedSetupGate run twice on npm audit fix and cargo
 	assert.deepEqual(faults, []);
 });
 
-// why: catches fail-closed: K522 setup gate with null verified guard module at :1681 denies command instead of fallback and failure is logged (K522 U2-S1)
+// why: guards rule:security-standards catches fail-closed: K522 setup gate with null verified guard module at :1681 denies command instead of fallback and failure is logged (K522 U2-S1)
 test('fail-closed: K522 setup gate with null verified guard module at :1681 denies command instead of fallback and failure is logged', () => {
 	need(require(LAUNCH), 'checkUnrecordedSetupGate', 'kit-launch');
 	const k522Why = (r) => String((r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecisionReason) || '');
@@ -1056,7 +1059,7 @@ test('fail-closed: K522 setup gate with null verified guard module at :1681 deni
 	const homeWith = (record) => {
 		const home = kitTemp.makeTemp('sh-k522-home-');
 		fs.mkdirSync(path.join(home, 'kit-tools'));
-		for (const f of fs.readdirSync(path.dirname(LAUNCH))) if (/\.(cjs|sh)$/.test(f)) fs.copyFileSync(path.join(path.dirname(LAUNCH), f), path.join(home, 'kit-tools', f));
+		for (const f of fs.readdirSync(path.dirname(LAUNCH))) if (/\.(cjs|mjs|sh)$/.test(f)) fs.copyFileSync(path.join(path.dirname(LAUNCH), f), path.join(home, 'kit-tools', f));
 		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ node: process.execPath, version: '1.55.0', files: {}, ...record }));
 		return home;
 	};
@@ -1164,13 +1167,13 @@ test('setup gate denies shell and PowerShell forms that set exec-capable variabl
 	assert.deepEqual(faults, []);
 });
 
-// why: catches the unrecorded repo fallback skipping guard-read, owner-proof, guard-outward or guard-delete when the verified module is missing (R3-F3)
+// why: guards rule:security-standards catches the unrecorded repo fallback skipping guard-read, owner-proof, guard-outward or guard-delete when the verified module is missing (R3-F3)
 test('fail-closed: installed launcher in an unrecorded repo denies Read of .env with no kitDir and rm -rf or git push --force when a project guard is missing, and logs it', () => {
 	const repo = repoWith({ 'CLAUDE.md': '# c\n', '.env': 'A=1\n', 'README.md': 'r\n' });
 	const homeWith = (record) => {
 		const home = kitTemp.makeTemp('sh-fr3-home-');
 		fs.mkdirSync(path.join(home, 'kit-tools'));
-		for (const f of fs.readdirSync(path.dirname(LAUNCH))) if (/\.(cjs|sh)$/.test(f)) fs.copyFileSync(path.join(path.dirname(LAUNCH), f), path.join(home, 'kit-tools', f));
+		for (const f of fs.readdirSync(path.dirname(LAUNCH))) if (/\.(cjs|mjs|sh)$/.test(f)) fs.copyFileSync(path.join(path.dirname(LAUNCH), f), path.join(home, 'kit-tools', f));
 		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ node: process.execPath, version: '1.55.1', files: {}, ...record }));
 		return path.join(home, 'kit-tools', 'kit-launch.cjs');
 	};
@@ -1251,4 +1254,48 @@ test('settings.json (#201): wires narrow PreToolUse Skill skill-gate with onFail
 	const L = require(LAUNCH);
 	assert.equal(L.settingsProblem(text), '', 'kit-launch accepts settings.json with narrow Skill skill-gate hook');
 	assert.deepEqual(L.oldGuardEntries(text), [], 'kit-hook.cjs skill-gate is not flagged as an old direct tool guard');
+});
+
+// why: guards rule:security-standards catches U11 CLASS-B-5 kit.mjs provisionRedRunKey export, idempotent 32-byte key creation, 0600 mode, symlink/hardlink safety, and readRedRunKey round-trip
+test('provisionRedRunKey creates an idempotent 32-byte key, refuses symlinked guard dirs, replaces symlink/hardlink keys, and round-trips with readRedRunKey', () => {
+	const provisionRedRunKey = need(kitMod, 'provisionRedRunKey', 'scripts/kit.mjs');
+	const guardDir = need(kitMod, 'guardDir', 'scripts/kit.mjs');
+	const home = kitTemp.makeTemp('u11-home-');
+	const proj = repoWith({ 'README.md': 'x\n' });
+	const keyFile = path.join(guardDir(home, proj), 'red-run.key');
+
+	// First call creates a 32-byte (64 hex char) key readable by contracts.readRedRunKey.
+	assert.equal(provisionRedRunKey(home, proj), 'made');
+	const firstBytes = fs.readFileSync(keyFile);
+	assert.equal(firstBytes.length, 32);
+	assert.match(firstBytes.toString('hex'), /^[0-9a-f]{64}$/);
+	if (process.platform !== 'win32') {
+		assert.equal(fs.lstatSync(keyFile).mode & 0o777, 0o600, 'red-run.key mode must be 0600');
+	}
+	const loaded = readRedRunKey([proj], { claudeHome: home });
+	assert.ok(Buffer.isBuffer(loaded) && loaded.equals(firstBytes), 'readRedRunKey must return the provisioned key');
+
+	// Second call is idempotent and keeps the existing key bytes.
+	assert.equal(provisionRedRunKey(home, proj), 'kept');
+	assert.ok(fs.readFileSync(keyFile).equals(firstBytes), 're-provisioning must keep existing valid key');
+
+	// A hardlinked red-run.key must NOT be kept (readRedRunKey rejects nlink > 1); it is replaced with a fresh plain key.
+	const otherLink = path.join(home, 'hardlink-probe.key');
+	fs.linkSync(keyFile, otherLink);
+	assert.equal(provisionRedRunKey(home, proj), 'made', 'hardlinked key must be replaced');
+	assert.equal(fs.lstatSync(keyFile).nlink, 1, 'replaced key must have nlink === 1');
+	assert.equal(fs.readFileSync(keyFile).length, 32);
+	fs.rmSync(otherLink, { force: true });
+
+	// A Claude home inside the project returns 'inside' and creates no key.
+	const innerHome = path.join(proj, '.inner-claude');
+	assert.equal(provisionRedRunKey(innerHome, proj), 'inside');
+	assert.equal(fs.existsSync(path.join(guardDir(innerHome, proj), 'red-run.key')), false);
+});
+
+// why: guards rule:kit-standards catches U11 CLASS-B-5 memory-adapters/claude.mjs is recognized as a user tool so install user deploys and protects it
+test('isUserTool covers memory-adapters/claude.mjs', () => {
+	const isUserTool = need(kitMod, 'isUserTool', 'scripts/kit.mjs');
+	assert.equal(isUserTool('kit-tools/memory-adapters/claude.mjs'), true);
+	assert.equal(isUserTool('skills/skill-path-core.mjs'), true);
 });

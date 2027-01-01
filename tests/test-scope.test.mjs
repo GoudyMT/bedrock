@@ -1738,3 +1738,32 @@ test('test-scope C1 (#200): exempts trusted pinned unit-lock.mjs and fails close
 	const okRes = runWithHome(`node "${ulPosix}" --tester --files tests/old.test.mjs`);
 	assert.equal(okRes, null);
 });
+
+// why: guards rule:ci-gate (bounded K150 carveout allows test-check.mjs --files with 1..2 safe paths while blocking unbounded flags, >2 files, bare runs, globs, and traversal)
+test('K150 carveout: test-check.mjs --files allows 1..2 safe paths and blocks strict, all, >2, bare, globs, and traversal', () => {
+	const repo = fixRepo();
+	const allowed = [
+		'node scripts/test-check.mjs --files tests/dirty1.test.mjs',
+		'node scripts/test-check.mjs --files tests/dirty1.test.mjs,tests/dirty2.test.mjs',
+		'node scripts/test-check.mjs origin/main --files tests/dirty1.test.mjs --json',
+		'node scripts/test-check.mjs origin/main --files tests/dirty1.test.mjs --files tests/dirty2.test.mjs',
+		'node scripts/test-check.mjs origin/main --static-only',
+	];
+	const denied = [
+		'node scripts/test-check.mjs',
+		'node scripts/test-check.mjs origin/main',
+		'node scripts/test-check.mjs --files tests/a.test.mjs,tests/b.test.mjs,tests/c.test.mjs',
+		'node scripts/test-check.mjs --files tests/a.test.mjs --files tests/b.test.mjs --files tests/c.test.mjs',
+		'node scripts/test-check.mjs --files tests/dirty1.test.mjs --strict',
+		'node scripts/test-check.mjs --files tests/dirty1.test.mjs --all',
+		'node scripts/test-check.mjs --files tests/dirty1.test.mjs --windows',
+		'node scripts/test-check.mjs --files tests/dirty*.test.mjs',
+		'node scripts/test-check.mjs --files ../escape.test.mjs',
+		'node scripts/test-check.mjs --files /abs/a.test.mjs',
+		'node scripts/test-check.mjs --files',
+		'node scripts/test-check.mjs --files ""',
+		'node scripts/test-check.mjs --files=tests/dirty1.test.mjs,tests/dirty2.test.mjs',
+	];
+	assert.deepEqual(verdicts(repo, allowed), all(allowed, 'allow'), 'allowed bounded test-check invocations');
+	assert.deepEqual(verdicts(repo, denied), all(denied, 'deny'), 'blocked unbounded or unsafe test-check invocations');
+});

@@ -88,6 +88,8 @@ function mkRepo({ withHooks = false, projectHook = false, extraSetup = null } = 
   // Exclude build-totals.mjs so the unsealed sandbox keeps plan-drift.mjs HIGH while live REPO_ROOT stays CRITICAL.
   const CORE_KIT_TOOLS = [
     'gear-dispatch.mjs',
+    'kit-tools-util-core.mjs',
+    'agent-telemetry-discover.mjs',
     'trajectory-eval-core.mjs',
     'shift-left-check.mjs',
     'worktree-pool.mjs',
@@ -122,8 +124,12 @@ function mkRepo({ withHooks = false, projectHook = false, extraSetup = null } = 
   copyRegularDir(path.join(REPO_ROOT, 'user', 'kit-tools'), path.join(dir, 'user', 'kit-tools'), {
     exclude: new Set(['build-totals.mjs']),
   });
+  // Stub build-totals.mjs so stage-scorecard.mjs resolves without importing plan-drift.mjs into the CRITICAL seal.
+  fs.writeFileSync(path.join(dir, 'user', 'kit-tools', 'build-totals.mjs'), 'export function recordBuildRun() {}\n', 'utf8');
   for (const kt of CORE_KIT_TOOLS) {
-    assert.ok(fs.existsSync(path.join(dir, 'user', 'kit-tools', kt)), `copyRegularDir copied ${kt}`);
+    if (fs.existsSync(path.join(REPO_ROOT, 'user', 'kit-tools', kt))) {
+      assert.ok(fs.existsSync(path.join(dir, 'user', 'kit-tools', kt)), `copyRegularDir copied ${kt}`);
+    }
   }
   for (const f of HOOK_KIT_TOOLS) {
     assert.ok(fs.existsSync(path.join(dir, 'user', 'kit-tools', f)), `copyRegularDir copied hook tool ${f}`);

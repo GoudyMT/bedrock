@@ -10,31 +10,14 @@ const fs = require('fs');
 const path = require('path');
 // Loaded inside the try at the bottom (K463): a load crash answers by the tier, not as a bare exit 1.
 let safeSpawn = null;
+let shadowCore = null;
+const commonDirFs = (dir) => (shadowCore ? shadowCore.commonDirFs(dir) : (() => { try { shadowCore = require('./hook-shadow-core.cjs'); return shadowCore.commonDirFs(dir); } catch { return null; } })());
 
 // K375 (U10): a crash in this hook obeys its tier. hook-error.cjs decides (small: the prompt goes through and the row is
 // logged); with the helper missing the call is refused and one row is written, found with fs reads only (no child
 // process). callCwd is the prompt's cwd, set once the input is read; the process cwd stands in for an unread input.
 const HOOK = 'kit-gate';
 let callCwd = process.cwd();
-
-// The git common dir of `from`, from fs reads only: a folder's .git is the common dir; a "gitdir:" file names a worktree's
-// folder, whose commondir file names the common one. Null when `from` is in no repo.
-function commonDirFs(from) {
-	let dir = path.resolve(String(from));
-	for (;;) {
-		const dotGit = path.join(dir, '.git');
-		if (fs.existsSync(dotGit)) {
-			if (fs.statSync(dotGit).isDirectory()) return dotGit;
-			const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
-			if (!m) return null;
-			const gitdir = path.resolve(dir, m[1].trim());
-			try { return path.resolve(gitdir, fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim()); } catch { return gitdir; }
-		}
-		const up = path.dirname(dir);
-		if (up === dir) return null;
-		dir = up;
-	}
-}
 
 // K463: this hook's own tier, read straight from holds.json with fs alone (a broken helper must not hide it). Null when the
 // file cannot be read or parsed, or holds no row for this hook.
@@ -518,6 +501,7 @@ module.exports = { verifyGateMemoryGuards, delegateClaudeMemoryHook };
 // A crash obeys the tier: small lets the prompt through (the row is logged); a tier that denies writes exit 2 and the reason.
 if (require.main === module) {
 	try {
+		shadowCore = require('./hook-shadow-core.cjs');
 		safeSpawn = require('./safe-spawn.cjs');
 		main();
 	} catch (error) {

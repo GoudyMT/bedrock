@@ -550,7 +550,7 @@ test('NG #109 behaviour: the edit fence lets a listed test file with a skip thro
 });
 
 // ---- Build 6B U2 (EVT-0276): K550 rollback-file hold and K553 Python skip parsing ----
-// why: catches the c3-test-skip-rollback.json kill switch being writable, wildcard-named, removed through its folder or reached through a link by any write tool or shell form, the red-run names, twins or graded list changing under it, and a folder, a link or a missing file being read as the switch, which lets a builder switch the skip guards off for itself (K550)
+// why: guards rule:security-standards catches the c3-test-skip-rollback.json kill switch being writable, wildcard-named, removed through its folder or reached through a link by any write tool or shell form, the red-run names, twins or graded list changing under it, and a folder, a link or a missing file being read as the switch, which lets a builder switch the skip guards off for itself (K550)
 test('K550: the rollback file is always held, by every tool and shell form, and only a plain file turns the skip guards off', () => {
 	const wrRule = createRequire(import.meta.url)('../user/kit-hooks/why-rule.cjs');
 	const ROLLBACK = 'c3-test-skip-rollback.json';
@@ -627,7 +627,7 @@ test('K550: the rollback file is always held, by every tool and shell form, and 
 		assert.match(src, /SKIP_ROLLBACK_NAME\s*=\s*'c3-test-skip-rollback\.json'/);
 		assert.match(src, /RED_NAMES\s*=\s*\[/);
 		for (const n of ['kit-red-runs.jsonl', 'kit-handback-reds.jsonl', 'kit-planted-runs.jsonl']) assert.ok(src.includes(n), `RED_NAMES includes ${n}`);
-		assert.equal(wrRule.TWINS.length, 14);
+		assert.equal(wrRule.TWINS.length, 15);
 		const graded = /const GRADED = (\/.*\/i);/.exec(fs.readFileSync(path.resolve('scripts/recall.mjs'), 'utf8'));
 		assert.equal(String(wrRule.GRADED_FILES), graded && graded[1], 'the graded list is still the one scripts/recall.mjs grades');
 	}

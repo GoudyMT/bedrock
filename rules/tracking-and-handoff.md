@@ -6,7 +6,7 @@ paths:
   - "_Working Memory.md"
   - "_Active Plan.md"
   - "_Master Roadmap.md"
-when: Before a compact or session end, after a compact, and when a tracking file is opened.
+when: Before/after compact, session end, or opening tracking files.
 tags:
   tracking-file-functions: tracking files, duplicate, restate, pointer, one job, size limit, too long, line limit, log length, stale, out of date, status, batch updates, milestone
   compact-ritual: compact, compaction, closeout, end of session, pr merged, release out, before compact, scan, closeout checks, handoff, continuation, summary, next session

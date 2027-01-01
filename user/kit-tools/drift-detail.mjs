@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import safeSpawn from './safe-spawn.cjs';
 import { runDirectly } from './tool-helpers.cjs';
+import { resolveCommonDir } from './kit-tools-util-core.mjs';
 import { DRIFT_OBSERVATIONS_FILE } from './drift-tripwire.mjs';
 import {
 	LEDGER_FILES,
@@ -759,20 +760,6 @@ export function groupAsksRecurrence(rows = []) {
 		byGuardTarget: { ...byGuardTarget },
 		groups,
 	};
-}
-
-function resolveCommonDir(root) {
-	if (typeof root !== 'string' || !root.trim()) return null;
-	const r = safeSpawn.gitRead(root, ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
-	if (r && r.status === 0 && typeof r.stdout === 'string' && r.stdout.trim()) {
-		return path.resolve(root, r.stdout.trim());
-	}
-	const dotGit = path.join(root, '.git');
-	try {
-		return fs.statSync(dotGit).isDirectory() ? dotGit : null;
-	} catch {
-		return null;
-	}
 }
 
 /**

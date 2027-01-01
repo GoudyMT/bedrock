@@ -2939,7 +2939,7 @@ test('K478 K510 agent-model.cjs allows tier-4 for plan-verifier only, enforces D
 	assert.deepEqual(faults, [], `agent-model.cjs:\n${faults.join('\n')}`);
 });
 
-// why: catches agent-model.cjs verifies HMAC gateRunnerAuthorized before roundGate and denies unit N spawn while signed flow-check next fails (U2 B4-5)
+// why: guards rule:security-standards - catches agent-model.cjs verifies HMAC gateRunnerAuthorized before roundGate and denies unit N spawn while signed flow-check next fails (U2 B4-5)
 test('agent-model.cjs verifies HMAC gateRunnerAuthorized before roundGate and denies unit N spawn while signed flow-check next fails', async () => {
 	const crypto = (await import('node:crypto')).default;
 	const { createRequire } = await import('node:module');
@@ -2954,7 +2954,7 @@ test('agent-model.cjs verifies HMAC gateRunnerAuthorized before roundGate and de
 	const home = fs.realpathSync.native(kitTemp.makeTemp('u2-home-'));
 	for (const d of ['kit-hooks', 'kit-tools']) fs.cpSync(path.resolve('user', d), path.join(home, d), { recursive: true });
 	fs.mkdirSync(path.join(home, 'scripts'), { recursive: true });
-	for (const f of ['test-integrity.mjs', 'spawn-check.mjs']) fs.copyFileSync(path.resolve('scripts', f), path.join(home, 'scripts', f));
+	for (const f of ['test-integrity.mjs', 'spawn-check.mjs', 'script-util-core.mjs']) if (fs.existsSync(path.resolve('scripts', f))) fs.copyFileSync(path.resolve('scripts', f), path.join(home, 'scripts', f));
 	fs.rmSync(path.join(home, 'kit-hooks', 'holds.json'), { force: true });
 	fs.mkdirSync(path.join(home, 'agents'), { recursive: true });
 	for (const [name, model] of Object.entries({ checker: 'opus', builder: 'haiku', tester: 'sonnet' })) fs.writeFileSync(path.join(home, 'agents', `${name}.md`), `---\nname: ${name}\nmodel: ${model}\n---\nrole\n`);

@@ -1501,10 +1501,12 @@ test('R6.4 install fills in where the user layer sits: the installed guard names
 // characters of the path's slug, a dash and a short hash once the slug is longer). A session whose shell stands
 // outside its project is found by its transcript's folder; for a long path that name never equalled the full slug,
 // so the project was not found and its guards did not run.
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"if (cuts.length === 1) return cuts[0];","to":"if (cuts.length === 1) return { dir: 'wrong' };"}
 test('C13 a project with a long path is found by its transcript folder, the name Claude Code shortens', () => {
 	const home = kitTemp.makeTemp('c13-');
 	fs.mkdirSync(path.join(home, 'kit-tools'));
 	fs.copyFileSync(path.join(KIT, 'user', 'kit-tools', 'kit-launch.cjs'), path.join(home, 'kit-tools', 'kit-launch.cjs'));
+	if (fs.existsSync(path.join(KIT, 'user', 'kit-tools', 'kit-tools-util-core.mjs'))) fs.copyFileSync(path.join(KIT, 'user', 'kit-tools', 'kit-tools-util-core.mjs'), path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 	const launch = createRequire(import.meta.url)(path.join(home, 'kit-tools', 'kit-launch.cjs'));
 	const slugOf = (dir) => path.resolve(dir).replace(/[^A-Za-z0-9]/g, '-');
 	const record = (dir) => {
@@ -1985,6 +1987,7 @@ function startHome() {
 	const start = path.join(tools, 'kit-start.cjs');
 	// A copy in a temp folder: the script keeps its miss count beside itself, never in the kit source.
 	fs.copyFileSync(path.resolve('user/kit-tools/kit-start.cjs'), start);
+	if (fs.existsSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'))) fs.copyFileSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'), path.join(tools, 'kit-tools-util-core.mjs'));
 	const files = { 'kit-tools/kit-start.cjs': sha256(start) };
 	const record = () => fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files }));
 	record();

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
+import * as eventLog from '../user/kit-tools/event-log.mjs';
 
 kitTemp.sessionRoot();
 const MOD = path.resolve('user/kit-tools/stage-scorecard.mjs');
@@ -1177,4 +1178,31 @@ test('FORBIDDEN_BUILD_KEYS and traversal buildKeys are rejected fail-closed and 
 
 	const cliBad = spawnSync(process.execPath, [MOD, 'unknown-verb'], { encoding: 'utf8', windowsHide: true });
 	assert.equal(cliBad.status, 2);
+});
+
+// why: catches #228 closeoutCue stage:'release' src:'closeout-cue' event failing to close the Release phase in stage-scorecard.mjs
+test('closeoutCue stage release event closes Release phase and unifies with branch-slug buildKey', async () => {
+	const sc = await loadSc();
+	const el = eventLog;
+	const c = commonDir();
+
+	el.appendEvent(c, { kind: 'build-stage', buildKey: 'feat-v272-demo', stage: 'S0', src: 'wave0', detail: 'loop start', at: '2026-12-30T10:00:00.000Z' });
+	el.appendEvent(c, { kind: 'build-stage', buildKey: 'feat-v272-demo', stage: 'build', src: 'lead', detail: 'loop done', at: '2026-12-30T11:20:00.000Z' });
+	el.appendEvent(c, { kind: 'build-stage', buildKey: 'feat-v272-demo', stage: 'sweep', src: 'sweep', detail: 'pass', at: '2026-12-30T11:25:00.000Z' });
+	el.appendEvent(c, { kind: 'build-stage', buildKey: 'feat-v272-demo', stage: 'sweep-outcome', src: 'sweep', detail: 'pass', at: '2026-12-30T11:30:00.000Z' });
+	el.appendEvent(c, { kind: 'build-stage', buildKey: 'feat-v272-demo', stage: 'ci', src: 'lead', detail: 'loop done', at: '2026-12-30T11:35:00.000Z' });
+	el.appendEvent(c, { kind: 'build-stage', schemaVersion: 1, stream: 'scorecard', buildKey: 'v2.7.2', stage: 'release', src: 'closeout-cue', detail: 'release tag v2.7.2', at: '2026-12-30T11:40:00.000Z' });
+
+	const cls = sc.classifyBuildStageRow({ kind: 'build-stage', stage: 'release', src: 'closeout-cue', detail: 'release tag v2.7.2' });
+	assert.equal(cls.phase, 'Release');
+	assert.equal(cls.closesPhase, true, 'closeout-cue stage:release must close the Release phase');
+
+	const snap = sc.readStageScorecard(c, { releaseBoundaries: false });
+	assert.equal(snap.buildKey, 'feat-v272-demo');
+	assert.equal(snap.complete, true);
+	assert.deepEqual(snap.scorecardTab.stages.map((s) => s.status), ['complete', 'complete', 'complete', 'complete']);
+	assert.equal(snap.scorecardTab.stages[3].durMin, 5);
+	assert.equal(snap.scorecardTab.split.buildPct, 80);
+	assert.equal(snap.scorecardTab.split.wrapUpPct, 20);
+	assert.equal(snap.scorecardTab.split.met, true);
 });

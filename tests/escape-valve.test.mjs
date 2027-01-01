@@ -427,10 +427,9 @@ test('a warm-agents spawn lifted by the owner yes still writes its sweep ticket 
 		fs.mkdirSync(hooks, { recursive: true });
 		fs.mkdirSync(path.join(cfg, 'kit-tools'));
 		for (const f of fs.readdirSync(src)) if (f.endsWith('.cjs')) fs.copyFileSync(path.join(src, f), path.join(guards, f));
-		for (const f of ['agent-model.cjs', 'hold-mode.cjs', 'holds.json', 'safe-spawn.cjs', 'hook-error.cjs']) if (fs.existsSync(path.join(hookSrc, f))) fs.copyFileSync(path.join(hookSrc, f), path.join(hooks, f));
-		fs.copyFileSync(path.resolve('user/kit-tools/warm.mjs'), path.join(cfg, 'kit-tools', 'warm.mjs'));
+		for (const f of ['agent-model.cjs', 'hold-mode.cjs', 'holds.json', 'safe-spawn.cjs', 'hook-error.cjs', 'hook-shadow-core.cjs']) if (fs.existsSync(path.join(hookSrc, f))) fs.copyFileSync(path.join(hookSrc, f), path.join(hooks, f));
+		fs.cpSync(path.resolve('user/kit-tools'), path.join(cfg, 'kit-tools'), { recursive: true });
 		assert.equal(fs.existsSync(path.resolve('user/kit-tools/tool-helpers.cjs')), true, 'missing tool-helpers.cjs');
-		fs.copyFileSync(path.resolve('user/kit-tools/tool-helpers.cjs'), path.join(cfg, 'kit-tools', 'tool-helpers.cjs'));
 		const files = {};
 		for (const f of fs.readdirSync(hooks)) files[`kit-hooks/${f}`] = crypto.createHash('sha256').update(fs.readFileSync(path.join(hooks, f))).digest('hex');
 		fs.writeFileSync(path.join(cfg, 'kit-install.json'), JSON.stringify({ files }));

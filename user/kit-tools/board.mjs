@@ -16,6 +16,7 @@ import safeSpawn from './safe-spawn.cjs';
 import { claimOpen, releaseOpen, readSharedBuilds, updateSharedBuild } from './build-key.mjs';
 import { LEDGER_FILES, readLedger } from './ledger.mjs';
 import { fenceExpandSummary } from './plan-drift.mjs';
+import { SHADOW_SECRET_PATTERNS, shadowRedact, ensurePlainShadowDir } from './kit-tools-util-core.mjs';
 
 let streamRegistryMod = null;
 let eventLogMod = null;
@@ -29,6 +30,7 @@ let streamReadersMod = null;
 let gapTelemetryMod = null;
 let boardUiMod = null;
 let agentFeedMod = null;
+let agentTelemetryDiscoverMod = null;
 let memoryContribMod = null;
 let stageScorecardMod = null;
 try { streamRegistryMod = await import('./stream-registry.mjs'); } catch { /* optional sibling */ }
@@ -43,6 +45,7 @@ try { streamReadersMod = await import('./stream-readers.mjs'); } catch { /* opti
 try { gapTelemetryMod = await import('./gap-telemetry.mjs'); } catch { /* optional sibling */ }
 try { boardUiMod = await import('./board-ui.mjs'); } catch { /* optional sibling */ }
 try { agentFeedMod = await import('./agent-feed.mjs'); } catch { /* optional sibling */ }
+try { agentTelemetryDiscoverMod = await import('./agent-telemetry-discover.mjs'); } catch { /* optional sibling */ }
 try { memoryContribMod = await import('./memory-contrib.mjs'); } catch { /* optional sibling */ }
 try { stageScorecardMod = await import('./stage-scorecard.mjs'); } catch { /* optional sibling */ }
 
@@ -687,44 +690,6 @@ export const DASHBOARD_SHADOW_CONFIG = Object.freeze({
 	rollbackLatchPath: null,
 	maxBytes: SHADOW_ROW_MAX,
 });
-const SHADOW_SECRET_PATTERNS = [
-	/sk-ant-[A-Za-z0-9_-]{20,}/g,
-	/\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}/g,
-	/\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/g,
-	/\bwhsec_[A-Za-z0-9]{24,}/g,
-	/\bgh[pousr]_[A-Za-z0-9]{30,}/g,
-	/\bgithub_pat_[A-Za-z0-9_]{50,}/g,
-	/\bxox[abposr]-[A-Za-z0-9-]{20,}/g,
-	/\bAIza[A-Za-z0-9_-]{35}\b/g,
-	/\bnpm_[A-Za-z0-9]{36}\b/g,
-	/\bAKIA[0-9A-Z]{16}\b/g,
-	/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/g,
-	/\bAccountKey=[A-Za-z0-9+/]{40,}={0,2}/g,
-	/\bglpat-[A-Za-z0-9_-]{20,}/g,
-	/\bhf_[A-Za-z0-9]{30,}/g,
-	/\bSG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/g,
-	/\bGOCSPX-[A-Za-z0-9_-]{20,}/g,
-	/\bxai-[A-Za-z0-9_-]{20,}/g,
-	/\bya29\.[A-Za-z0-9_.-]{20,}/g,
-	/(?<![A-Za-z0-9_/-])1\/\/[A-Za-z0-9_-]{20,}/g,
-	/hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/g,
-	/PuTTY-User-Key-File-\d+:/g,
-	/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
-	/\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/$<{]{6,}@[^\s/]+/gi,
-	/\bauthorization\s*:\s*(?:bearer|basic|token)\s+[^\s"'$<{]{16,}/gi,
-	/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g,
-	/(api[_-]?key|secret|token|password|bearer)["']?\s*[:=]\s*["'][^"'\s]{16,}["']/gi,
-	/(api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key)\w*\s*[:=]\s*(?![A-Za-z_]\w*(?:\.\w+)+\b)[A-Za-z0-9+/=_.~-]{16,}(?![^\s;,])/gi,
-];
-function shadowRedact(val, max = 64, fallback = 'unknown') {
-	let s = String(val == null ? '' : val);
-	for (const re of SHADOW_SECRET_PATTERNS) {
-		re.lastIndex = 0;
-		s = s.replace(re, '[REDACTED]');
-	}
-	s = s.replace(/[^\x20-\x7e]/g, '?').trim().slice(0, max);
-	return s || fallback;
-}
 function shadowCanon(v) {
 	if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
 	if (typeof v === 'number') return Number.isFinite(v) ? JSON.stringify(v) : 'null';
@@ -733,25 +698,6 @@ function shadowCanon(v) {
 		return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${shadowCanon(v[k])}`).join(',')}}`;
 	}
 	return 'null';
-}
-function ensurePlainShadowDir(dir) {
-	const abs = path.resolve(dir);
-	const parsed = path.parse(abs);
-	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
-	let cur = parsed.root;
-	for (const part of parts) {
-		cur = path.join(cur, part);
-		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
-		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
-		if (st) {
-			if (st.isSymbolicLink() || !st.isDirectory()) return false;
-		} else {
-			try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
-			const post = fs.lstatSync(cur);
-			if (post.isSymbolicLink() || !post.isDirectory()) return false;
-		}
-	}
-	return true;
 }
 /** Fail-open Tier-0 shadow telemetry emitter for shadow-evt-0434-dashboard-feed.jsonl (rollbackLatchPath: null). */
 export function emitDashboardShadow(common, record = {}, opts = {}) {
@@ -2613,6 +2559,29 @@ function buildV266Streams(root, common, opts = {}) {
 		});
 	}
 
+	let discoveredContext = null;
+	if (!cfg.contextSources && agentTelemetryDiscoverMod && typeof agentTelemetryDiscoverMod.discoverContextSources === 'function') {
+		try {
+			discoveredContext = agentTelemetryDiscoverMod.discoverContextSources({
+				root,
+				commonDir: common,
+				...(cfg.env ? { env: cfg.env } : {}),
+				...(cfg.platform ? { platform: cfg.platform } : {}),
+				...(cfg.fs ? { fs: cfg.fs } : {}),
+				...(Array.isArray(cfg.contextSearchDirs) ? { dirs: cfg.contextSearchDirs } : {}),
+			});
+		} catch {
+			discoveredContext = null;
+		}
+	}
+	const resolvedContextSources = cfg.contextSources
+		|| (discoveredContext && discoveredContext.contextSources ? discoveredContext.contextSources : null);
+	const resolvedContextBase = cfg.contextBase
+		|| (discoveredContext && discoveredContext.contextBase ? discoveredContext.contextBase : null);
+	const discoveredEntries = discoveredContext && Array.isArray(discoveredContext.entries)
+		? discoveredContext.entries
+		: [];
+
 	const shadowRows = Array.isArray(cfg.shadowRows)
 		? cfg.shadowRows
 		: readShadowRowsSafe(common, cfg);
@@ -2629,6 +2598,7 @@ function buildV266Streams(root, common, opts = {}) {
 			findingsRes,
 			asksRes,
 			...(driftDetail ? { driftDetail } : {}),
+			...(discoveredEntries.length > 0 ? { agentTelemetry: discoveredEntries } : {}),
 			...(stageScorecardMod && typeof stageScorecardMod.readStageScorecard === 'function'
 				? { readStageScorecard: stageScorecardMod.readStageScorecard }
 				: {}),
@@ -2685,8 +2655,8 @@ function buildV266Streams(root, common, opts = {}) {
 			...(cfg.nowMs !== undefined ? { nowMs: cfg.nowMs } : {}),
 			...(cfg.planPath ? { planPath: cfg.planPath } : {}),
 			...(cfg.agentMeta ? { agentMeta: cfg.agentMeta } : {}),
-			...(cfg.contextSources ? { contextSources: cfg.contextSources } : {}),
-			...(cfg.contextBase ? { contextBase: cfg.contextBase } : {}),
+			...(resolvedContextSources ? { contextSources: resolvedContextSources } : {}),
+			...(resolvedContextBase ? { contextBase: resolvedContextBase } : {}),
 			...(cfg.eta ? { eta: cfg.eta } : {}),
 			visuals: visualsOpts,
 			needsYou: needsYouOpts,

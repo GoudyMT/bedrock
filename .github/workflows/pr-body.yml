@@ -91,3 +91,25 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           if git diff --quiet "origin/$BASE_REF" HEAD -- VERSION; then echo "VERSION unchanged: no build record to match"; else B="$RUNNER_TEMP/base/scripts/build-record.mjs"; [ -f "$B" ] || { echo "the base has no build-record.mjs: this PR's copy runs"; B=scripts/build-record.mjs; }; KIT_RECORD_ROOT=. node "$B" body "$RUNNER_TEMP/pr-body.md"; fi
+
+      # Visual PR Standing Standard: block mockup-only .svg embeds when visual UI files changed without live .png proof.
+      - name: Visual PR live-PNG parity
+        shell: bash
+        env:
+          PR_BASE: origin/${{ github.base_ref }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          if [ -n "$PR_BASE" ] && [ -n "$PR_HEAD" ]; then
+            changed_ui="$(git diff --name-only "$PR_BASE...$PR_HEAD" -- '*.html' '*.css' '*.tsx' '*.jsx' '*workbench*' '*dashboard*' '*panel*' '*renderer*' 'scripts/build-readme-visuals.mjs' 2>/dev/null || true)"
+            if [ -n "$changed_ui" ]; then
+              has_svg="$(grep -Eic '\.svg\b' "$RUNNER_TEMP/pr-body.md" || true)"
+              has_png="$(grep -Eic '\.png\b' "$RUNNER_TEMP/pr-body.md" || true)"
+              if [ "$has_svg" -gt 0 ] && [ "$has_png" -eq 0 ]; then
+                echo "WHY: visual UI files changed and the PR body embeds only .svg mockup visuals with no live .png capture." >&2
+                echo "FIX: attach live built .png capture(s) in the Visuals section alongside or instead of .svg diagrams." >&2
+                exit 1
+              fi
+            fi
+          fi
+          echo "visual PR live-PNG parity: ok"

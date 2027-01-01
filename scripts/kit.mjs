@@ -13,12 +13,14 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { routeRules, buildRuleIndexData, logShadowCrash } from '../user/kit-tools/rule-router-core.mjs';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import launch from '../user/kit-tools/kit-launch.cjs';
 import { mergeOnGreen, renderMergeOnGreen, homeSpelling } from './merge-on-green.mjs';
 import { retiredHits, retiredList, hitLine } from '../project/.claude/retired-check.mjs';
 import { waiting as reportWaiting, unheard as reportUnheard, intakeHere as reportIntakeHere } from '../project/.claude/kit-report.mjs';
 import { slotsIn } from '../user/skills/pre-pr-sweep/slots.mjs';
+import { semverAbove } from './script-util-core.mjs';
 
 // git runs a program the config names on some commands (core.fsmonitor on git status and git ls-files, proven on Git for
 // Windows, 2026-11-11), and a project's git config is the agent's to write. Install runs inside a held fix line, so
@@ -540,7 +542,7 @@ function verifiedProgram(name, folders = String(process.env.PATH ?? process.env.
 const RUNTIME_DIR = 'runtime';
 const RUNTIME_TOPS = ['scripts/kit.mjs', 'scripts/verify.mjs'];
 const RUNTIME_SCRIPTS = ['scripts/coherence-audit.mjs'];
-const RUNTIME_DATA = ['VERSION', 'kit.config.json', 'CHANGELOG.md', 'rules/cues.json', 'user/kit-tools/agent-markers.json'];
+const RUNTIME_DATA = ['VERSION', 'kit.config.json', 'CHANGELOG.md', 'rules/cues.json', 'rules/rule-index.json', 'user/kit-tools/agent-markers.json'];
 const RUNTIME_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), RUNTIME_DIR);
 const resolveKit = (kit) => (kit && fs.existsSync(path.join(kit, 'VERSION')) ? kit : (fs.existsSync(path.join(RUNTIME_ROOT, 'VERSION')) ? RUNTIME_ROOT : kit));
 const RELATIVE_IMPORT = /(\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bcreateRequire\s*\([^)]*\)\s*\(\s*|^import\s+)(['"])(\.{1,2}\/[^'"\n]+)\2/gm;
@@ -734,7 +736,7 @@ export const isGuarded = (key) => /^\.claude\/[^/]+\.(cjs|mjs)$/.test(key) || ke
 // K120 (1.42.0): in the Claude folder the kit's tools and hooks (the guard launcher among them) are its guard files: a
 // changed one is put back, never kept or merged.
 // The 1.42.0 sweep: every script the kit runs from there, a PowerShell one and a skill's own scripts included.
-export const isUserTool = (key) => /^(kit-(tools|hooks)|skills\/[^/]+)\/.+\.(cjs|mjs|js|ps1|sh)$/.test(key) || key === 'kit-tools/agent-markers.json';
+export const isUserTool = (key) => /^(kit-(tools|hooks)\/.+|skills\/.+)\.(cjs|mjs|js|ps1|sh)$/.test(key) || key === 'kit-tools/agent-markers.json';
 // The kit's own git hooks, which the shims check the guard files before. Every other hook git knows gets a shim that
 // runs the project's own hook of that name, so a host that keeps its hooks in .githooks keeps every one (1.25.1 sweep).
 const GIT_HOOKS = ['pre-commit', 'commit-msg', 'pre-push'];
@@ -757,7 +759,7 @@ export function guardDir(home, projectDir) {
  * Returns:
  *     'kept' or 'made'
  */
-function provisionRedRunKey(home, projectDir) {
+export function provisionRedRunKey(home, projectDir) {
   const guardRoot = path.join(home, 'kit-guard');
   const dir = guardDir(home, projectDir);
   const file = path.join(dir, 'red-run.key');
@@ -782,7 +784,7 @@ function provisionRedRunKey(home, projectDir) {
   // A Claude folder kept inside the project would put the key where a session in the project reads it: none is made.
   if (!outsideOf(realDir, fs.realpathSync.native(projectDir))) return 'inside';
   const st = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (st && st.isFile() && !st.isSymbolicLink() && st.size === 32) {
+  if (st && st.isFile() && !st.isSymbolicLink() && st.nlink === 1 && st.size === 32) {
     if (process.platform !== 'win32') fs.chmodSync(file, 0o600);
     return 'kept';
   }
@@ -790,6 +792,7 @@ function provisionRedRunKey(home, projectDir) {
   if (st) fs.rmSync(file);
   // wx: made only where no file is, so a link put there in between is never followed.
   fs.writeFileSync(file, crypto.randomBytes(32), { flag: 'wx', mode: 0o600 });
+  if (process.platform !== 'win32') fs.chmodSync(file, 0o600);
   return 'made';
 }
 
@@ -2612,12 +2615,6 @@ export function restore({ kit, home, name }) {
   return out;
 }
 
-const semverAbove = (a, b) => {
-  const [x, y] = [a, b].map((v) => String(v).split('.').map(Number));
-  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
-  return false;
-};
-
 // The guards' onFailure "block" (a guard that crashes or times out stops the command) needs this Claude Code; an
 // older one ignores the key, and the command runs.
 const ON_FAILURE_MIN = '2.1.295';
@@ -3271,6 +3268,12 @@ export function closeoutCue({ projectDir, prompt = '', session = '', env = proce
   const given = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n') : [];
   if (given.includes(key)) return '';
   fs.appendFileSync(file, `${key}\n`);
+  try {
+    if (!env.CI && !env.GITHUB_ACTIONS && !env.NODE_TEST_CONTEXT && env.KIT_NO_DASHBOARD !== '1') {
+      const ev = { at: new Date().toISOString(), kind: 'build-stage', schemaVersion: 1, stream: 'scorecard', buildKey: tag, stage: 'release', src: 'closeout-cue', detail: `release tag ${tag}` };
+      fs.appendFileSync(path.join(common.stdout.trim(), 'kit-events.jsonl'), `${JSON.stringify(ev)}\n`);
+    }
+  } catch { /* best-effort telemetry */ }
   const why = `HEAD is the release ${tag}`;
   return `Closeout cue: ${why}. rule:compact-ritual: the Closeout "${CLOSEOUT_RULE}". When those hold, start the closeout skill now.`;
 }
@@ -3320,10 +3323,14 @@ export function ruleCues({ kit, prompt = '', env = process.env }) {
   // The paired run's cues-off recall arm (the owner, 2026-11-21) sets KIT_RULE_CUES=off; cues are help, never a guard.
   if (env.KIT_RULE_CUES === 'off') return '';
   kit = resolveKit(kit);
+  try {
+    return routeRules({ kit, prompt, env, host: 'claude' });
+  } catch (e) {
+    try { logShadowCrash({ env, host: 'claude', promptBytes: 0, elapsedMs: 0 }); } catch { /* ignore */ }
+    process.stderr.write(`[kit-rule-router] warning: router error (${e && e.message ? e.message : e}); falling back to Stage 1 cues\n`);
+  }
   let data;
   try { data = JSON.parse(fs.readFileSync(path.join(kit, 'rules', 'cues.json'), 'utf8')); } catch { return ''; }
-  // A cue's regexes scan sentence by sentence; on a pasted log with no full stop each scan runs to the end, so only a
-  // message's opening is read (a topic is named there, and a long paste is no question about a rule).
   const text = String(prompt).slice(0, CUE_TEXT_MAX);
   return (data.cues || [])
     .filter((c) => { try { return new RegExp(c.when, 'i').test(text); } catch { return false; } })
@@ -3527,9 +3534,7 @@ export function build({ kit }) {
   }
   const head = lf(fs.readFileSync(path.join(dir, '_parts', 'agents-head.md'), 'utf8'));
   const moduleIndex = ['## Rule Modules', '',
-    'Each module below holds the rules for one kind of work. Read it at the moment the last column names; a file',
-    'module also loads by itself in Claude Code when a matching file is opened. A pointer `rule:<id>` names a rule',
-    'by its fixed ID; `standards/INDEX.md` lists every ID and its file.', '',
+    'Each module below holds the rules for one kind of work. Read it at the moment the last column names; a file module also loads by itself in Claude Code when a matching file is opened. A pointer `rule:<id>` names a rule by its fixed ID; `standards/INDEX.md` lists every ID and its file. Installed `standards/` and `.claude/rules/` may sit in `.git/info/exclude` (`Grep`/`Glob` miss them); open `standards/INDEX.md` or a path below with `Read`.', '',
     '| Module | File | Read it |', '|---|---|---|',
     ...rest.map((m) => `| ${m.meta.id} | \`${where(m)}\` | ${m.meta.when} |`), ''];
   out.set('project/AGENTS.md', stamp('rules/_parts/agents-head.md, rules/core.md and the module list') +
@@ -3544,6 +3549,9 @@ export function build({ kit }) {
   for (const f of ['pr-body-audit.mjs', 'pr-body-audit-lean.mjs', 'canary-phrase.mjs', 'version-bump-check.mjs', 'no-attribution.mjs', 'name-check.mjs', 'visuals.mjs']) {
     out.set(`user/kit-tools/audits/${f}`, fs.readFileSync(path.join(kit, 'project', '.claude', f), 'utf8'));
   }
+  // W5 materializes project/.claude/pr-body-audit-core.mjs; guard the copy until it exists so build stays green pre-W5.
+  const prAuditCoreSrc = path.join(kit, 'project', '.claude', 'pr-body-audit-core.mjs');
+  if (fs.existsSync(prAuditCoreSrc)) out.set('user/kit-tools/audits/pr-body-audit-core.mjs', fs.readFileSync(prAuditCoreSrc, 'utf8'));
   // The merge gate makes its temp folders through the one helper; the same exact-copy rule keeps them alike.
   out.set('user/kit-tools/kit-temp.cjs', fs.readFileSync(path.join(kit, 'project', '.claude', 'kit-temp.cjs'), 'utf8'));
   // approve.mjs reads the owner's pop-up answers the way the guards do (T2): the same exact-copy rule.
@@ -3568,6 +3576,7 @@ export function build({ kit }) {
   const adapterRow = fs.existsSync(path.join(kit, 'standards', 'agent-team-adapter.md'))
     ? ['| agent-team-adapter | Agent-Team Build: Project Adapter | `standards/agent-team-adapter.md` | agent team, builders, checkers, brief rules |'] : [];
   out.set('standards/INDEX.md', indexText('rules/ (every module) and standards/agent-team-adapter.md', adapterRow));
+  out.set('rules/rule-index.json', `${JSON.stringify(buildRuleIndexData(kit), null, 2)}\n`);
   // Each agent role that starts with rules gets them as a skill its role file preloads (rule:agent-role-table).
   // A rule's text runs from its heading to the next heading of the same or a higher level.
   const sectionText = (id) => {

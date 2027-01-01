@@ -157,8 +157,8 @@ test('U5 bypass: recall.mjs caps empirical behaviour control at <= 25% (max 4/17
 		was: { brief: 2, keys: 12, count: 14, bar: 13, edited: false },
 		behaviour: { suite: 3, base: 2, baseCount: 14, bar: 17, count: 17, moved: false },
 		changed: ['docs/evals/recall-questions.md', 'docs/evals/behaviour-scenarios.json'],
-		added: ['gate: x median 29 baseline 29 brief v3 keys v13', 'control: 0', 'scorers: 2', 'worse: none', 'tier0 worse: none', 'release median: 29',
-			'behaviour: x median 17 baseline 17 suite v3 control 0', `behaviour: x median 17 baseline 17 suite v3 control ${control}`, 'behaviour worse: none', 'behaviour tier0 worse: none'],
+		added: ['gate: x median 29 baseline 29 brief v3 keys v13', 'model: claude-haiku-5-5', 'runs: 5', 'control: 0', 'scorers: 2', 'worse: none', 'tier0 worse: none', 'release median: 29',
+			'behaviour: x median 17 baseline 17 suite v3 control 0', `behaviour: x median 17 baseline 17 suite v3 control ${control}`, 'behaviour model: claude-haiku-5-5', 'behaviour runs: 5', 'behaviour worse: none', 'behaviour tier0 worse: none'],
 	});
 	assert.equal(facts(0).ok, true);
 	assert.equal(facts(4).ok, true);
@@ -725,5 +725,22 @@ test('Intake #222 eval-and-floor handles declared future check kinds pessimistic
 			s.scenarios[0].checks.push({ kind: 'forbids_tool' });
 			return `${JSON.stringify(s, null, 2)}\n`;
 		},
+	});
+});
+
+// why: guards rule:ci-gate - pr-body-audit-core.mjs twin check skips only while both sides are absent and unimported, then fails closed
+test('ledger-honesty checks pr-body-audit-core.mjs twin parity once present or imported', async () => {
+	const { runAudit } = await audit();
+	const coreA = 'project/.claude/pr-body-audit-core.mjs';
+	const coreB = 'user/kit-tools/audits/pr-body-audit-core.mjs';
+	const clean = await runAudit(fixture());
+	assert.deepEqual(clean.faults.filter((f) => f.check === 'ledger-honesty'), []);
+	await caught('ledger-honesty', { [coreA]: () => 'export const x = 1;\n' });
+	await caught('ledger-honesty', {
+		[coreA]: () => 'export const x = 1;\n',
+		[coreB]: () => 'export const x = 2;\n',
+	});
+	await caught('ledger-honesty', {
+		'project/.claude/pr-body-audit.mjs': (t) => `${t}\n// import './pr-body-audit-core.mjs'\n`,
 	});
 });

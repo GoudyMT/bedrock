@@ -26,6 +26,10 @@
    "user/kit-tools/audits/pr-body-audit.mjs"
   ],
   [
+   "project/.claude/pr-body-audit-core.mjs",
+   "user/kit-tools/audits/pr-body-audit-core.mjs"
+  ],
+  [
    "project/.claude/pr-body-audit-lean.mjs",
    "user/kit-tools/audits/pr-body-audit-lean.mjs"
   ],

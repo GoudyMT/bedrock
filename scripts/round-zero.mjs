@@ -56,6 +56,7 @@ const TWINS = [
 	['ci-digest', ['project/.claude/ci-digest.mjs', 'user/kit-tools/ci-digest.mjs']],
 	['owner-yes', ['project/.claude/owner-yes.cjs', 'user/kit-tools/owner-yes.cjs']],
 	['pr-body-audit', ['project/.claude/pr-body-audit.mjs', 'user/kit-tools/audits/pr-body-audit.mjs']],
+	['pr-body-audit-core', ['project/.claude/pr-body-audit-core.mjs', 'user/kit-tools/audits/pr-body-audit-core.mjs']],
 	['pr-body-audit-lean', ['project/.claude/pr-body-audit-lean.mjs', 'user/kit-tools/audits/pr-body-audit-lean.mjs']],
 	['kit-temp', ['project/.claude/kit-temp.cjs', 'user/kit-tools/kit-temp.cjs']],
 	['canary-phrase', ['project/.claude/canary-phrase.mjs', 'user/kit-tools/audits/canary-phrase.mjs']],
@@ -543,13 +544,22 @@ function channelFaults(root, settings, doc, judged) {
 				if (!h || typeof h !== 'object') continue;
 				const at = `${file}: ${clean(event, 40)} hook`;
 				if (NO_ASYNC_EVENTS.has(event)) for (const key of ['async', 'asyncRewake']) if (h[key]) found.push(`${at} sets ${key} on a blocking event, so it can never block`);
+				if (h.type === 'mcp_tool') {
+					if (h.onFailure !== 'block') found.push(`${at} mcp_tool lacks onFailure: "block", so a failed call allows in silence`);
+					if (typeof h.timeout !== 'number' || !Number.isFinite(h.timeout) || h.timeout <= 0 || h.timeout > 10) {
+						found.push(`${at} mcp_tool timeout must be <= 10s (got ${clean(String(h.timeout), 20)})`);
+					}
+				}
 				if (!judged) continue;
-				if (GUARD_EVENTS.has(event) && h.onFailure !== 'block') found.push(`${at} lacks onFailure: "block", so a hook that fails to run allows the call`);
+				if (GUARD_EVENTS.has(event) && h.type !== 'mcp_tool' && h.onFailure !== 'block') found.push(`${at} lacks onFailure: "block", so a hook that fails to run allows the call`);
 				const script = wiredScript(root, settings, h);
 				if (!script) continue;
 				// The kit's own compact hook shows the owner a message on purpose; its other modes name their events.
 				if (script.name === 'kit-hook.cjs' && event === 'PreCompact' && script.words.includes('pre-compact')) continue;
 				const of = `${at} script ${clean(script.name, 40)}`;
+				if ((event === 'Stop' || event === 'SubagentStop') && /\bprocess\.exit\(\s*1\s*\)|\bprocess\.exitCode\s*=\s*1\b/.test(script.src)) {
+					found.push(`${of} uses exit 1 on ${clean(event, 40)} (use exit 2 + stderr to block)`);
+				}
 				const names = [...script.src.matchAll(/hookEventName\s*:\s*['"](\w+)['"]/g)].map((m) => m[1]);
 				if (names.length && !names.includes(event)) found.push(`${of} names hookEventName ${clean(names[0], 40)}, so its answer is refused`);
 				if (BARE_MESSAGE.test(script.src)) found.push(`${of} prints a bare systemMessage, which the model never reads`);

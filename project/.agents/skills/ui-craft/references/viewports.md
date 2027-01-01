@@ -40,13 +40,15 @@ Why: a layout proven only on a desktop breaks in the hand of the person who need
 
 ## Prove it
 
-- Resize or emulate the narrowest width and 1280, with real-length text (rule:visual-design-collaboration).
-- Measure `scrollWidth <= clientWidth` at both widths; record the numbers.
+- Resize or emulate the narrowest width, 768px tablet, and 1280px desktop, with real-length text (rule:visual-design-collaboration).
+- Measure `scrollWidth <= clientWidth` at all three widths; record the numbers.
+- After any visual fix, run a closed `screenshot -> fix -> re-screenshot` loop; never mark UI work done from code alone.
 - With no browser available, mark the width check **unproven**, never passed.
 
 ## Check
 
-- [ ] No page-level sideways scroll at the narrowest width and at 1280 (measured).
+- [ ] No page-level sideways scroll at the narrowest width, 768px tablet, and 1280px desktop (measured).
+- [ ] Every visual fix was re-screenshotted (never code-only done).
 - [ ] Shell full width; only main content capped.
 - [ ] Navigation collapses to a menu on narrow.
 - [ ] No text under 12px to make something fit.

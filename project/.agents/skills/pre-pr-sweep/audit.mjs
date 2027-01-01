@@ -7,6 +7,57 @@
 // Usage: node audit.mjs <report.md>
 // Exit 0 = clean; 1 = faults, one per line.
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { detectMirror, kitPathFor, kitRootFor } from '../skill-path-core.mjs';
+
+function findCommonDir(startDir) {
+	let cur = path.resolve(startDir);
+	for (;;) {
+		const dotGit = path.join(cur, '.git');
+		try {
+			const st = fs.statSync(dotGit);
+			if (st.isDirectory()) return dotGit;
+			if (st.isFile()) {
+				const raw = fs.readFileSync(dotGit, 'utf8');
+				const m = /^gitdir:\s*(.+)\s*$/m.exec(raw);
+				if (m) {
+					const gitDir = path.resolve(cur, m[1].trim());
+					const commonFile = path.join(gitDir, 'commondir');
+					if (fs.existsSync(commonFile)) {
+						return path.resolve(gitDir, fs.readFileSync(commonFile, 'utf8').trim());
+					}
+					return gitDir;
+				}
+			}
+		} catch { /* continue walking up */ }
+		const up = path.dirname(cur);
+		if (up === cur) return null;
+		cur = up;
+	}
+}
+
+async function emitAuditEvent(targetFile, ok, faultCount) {
+	try {
+		if (process.env.CI || process.env.GITHUB_ACTIONS || process.env.NODE_TEST_CONTEXT || process.env.KIT_NO_DASHBOARD === '1') return;
+		const commonDir = findCommonDir(path.dirname(path.resolve(targetFile))) || findCommonDir(process.cwd());
+		if (!commonDir) return;
+		const self = fileURLToPath(import.meta.url);
+		const mirrorInfo = detectMirror(self);
+		const kitRoot = kitRootFor(self, mirrorInfo);
+		const modPath = kitPathFor(kitRoot, mirrorInfo.mirror, 'kit-tools', 'event-log.mjs');
+		if (!modPath || !fs.existsSync(modPath)) return;
+		const { appendEventBestEffort } = await import(pathToFileURL(modPath).href);
+		if (typeof appendEventBestEffort !== 'function') return;
+		appendEventBestEffort(commonDir, {
+			kind: 'verify',
+			tool: 'audit',
+			ok,
+			faults: faultCount,
+			msg: ok ? 'clean' : `${faultCount} fault(s)`,
+		});
+	} catch { /* best-effort only */ }
+}
 
 const [file] = process.argv.slice(2);
 if (!file) {
@@ -89,6 +140,7 @@ lines.forEach((raw, i) => {
 // word, checked at the next sweep-shape decision.
 if (layers && highRows > Number(layers[3]) + Number(layers[4])) faults.push(`Layers: the report lists ${highRows} high or critical finding(s), but sweep ${layers[3]} + escaped ${layers[4]} count fewer`);
 
+await emitAuditEvent(file, faults.length === 0, faults.length);
 if (faults.length) {
 	console.log(faults.join('\n'));
 	process.exit(1);

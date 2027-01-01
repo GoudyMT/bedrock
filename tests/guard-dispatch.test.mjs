@@ -32,7 +32,7 @@ function setup({ drop = null, userHooks = false, oldHook = null } = {}) {
 		// prices.cjs: the call cap's dollar meter requires it (K182), as install lays them side by side. safe-spawn.cjs: the
 		// canary and the sweep guard start git through it (build 23), missing only on a base from before it.
 		for (const f of ['call-cap.cjs', 'canary.cjs', 'sweep-guard.cjs', 'prices.cjs']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(cfg, 'kit-hooks', f));
-		for (const f of ['test-scope.cjs', 'grounding.cjs', 'safe-spawn.cjs']) if (fs.existsSync(path.resolve('user/kit-hooks', f))) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(cfg, 'kit-hooks', f));
+		for (const f of ['test-scope.cjs', 'grounding.cjs', 'safe-spawn.cjs', 'hook-shadow-core.cjs']) if (fs.existsSync(path.resolve('user/kit-hooks', f))) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(cfg, 'kit-hooks', f));
 	}
 	// Recorded as install user records them: since B23 a kit hook runs only with the bytes its stamp names.
 	if (oldHook || userHooks) {
@@ -635,7 +635,7 @@ test('guard.cjs maps send_message Recipient to sweep-guard, reads nested content
 	fs.writeFileSync(path.join(dir, 'standards', 'agent-teams.md'), 'Confirmation phrase: open with: CANARY_S4_SECRET\n');
 	const cfg = kitTemp.makeTemp('cfg-s4-');
 	fs.mkdirSync(path.join(cfg, 'kit-hooks'));
-	for (const f of ['call-cap.cjs', 'canary.cjs', 'sweep-guard.cjs', 'prices.cjs', 'safe-spawn.cjs', 'record-counts.cjs', 'hook-error.cjs', 'hold-mode.cjs', 'agent-model.cjs']) {
+	for (const f of ['call-cap.cjs', 'canary.cjs', 'sweep-guard.cjs', 'prices.cjs', 'safe-spawn.cjs', 'hook-shadow-core.cjs', 'record-counts.cjs', 'hook-error.cjs', 'hold-mode.cjs', 'agent-model.cjs']) {
 		if (fs.existsSync(path.resolve('user/kit-hooks', f))) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(cfg, 'kit-hooks', f));
 	}
 	const files = {};
@@ -663,7 +663,7 @@ test('guard.cjs maps send_message Recipient to sweep-guard, reads nested content
 	assert.equal(call('send_message', { Recipient: 'builder_ok', Message: 'plain note' }).permissionDecision ?? 'allow', 'allow', 'non-reviewer send_message control passes');
 });
 
-// why: catches the agent-model gate reading one model or effort slot only (a decoy slot hides the real one), one model spelled two ways refused, a tier-4 id passing in a Bedrock or Vertex spelling, a role floor or cap not held across the four families, or a deny that is not ASCII and 128 bytes or less (H1..36, NG #50, NG #106)
+// why: guards rule:agent-role-table catches the agent-model gate reading one model or effort slot only (a decoy slot hides the real one), one model spelled two ways refused, a tier-4 id passing in a Bedrock or Vertex spelling, a role floor or cap not held across the four families, or a deny that is not ASCII and 128 bytes or less (H1..36, NG #50, NG #106)
 test('U4 agent-model refuses the H1..36 hostile canaries under enforce, passes redundant spellings and the four families with no output, and keeps every deny ASCII and at most 128 bytes', () => {
 	const repoDir = kitTemp.makeTemp('amodel-u4-repo-');
 	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', repoDir], { encoding: 'utf8' }).status, 0);
@@ -738,6 +738,7 @@ test('U4 agent-model refuses the H1..36 hostile canaries under enforce, passes r
 		const hookDir = path.join(root, variant, 'kit-hooks');
 		fs.mkdirSync(hookDir, { recursive: true });
 		fs.copyFileSync(path.resolve('user/kit-hooks/agent-model.cjs'), path.join(hookDir, 'agent-model.cjs'));
+		if (fs.existsSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'))) fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(hookDir, 'hook-shadow-core.cjs'));
 		fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode(id) { return id === 'effort-policy' ? 'log' : 'enforce'; } };\n");
 		if (variant === 'table') {
 			fs.mkdirSync(path.join(root, variant, 'kit-tools'));
@@ -765,7 +766,7 @@ test('U4 agent-model refuses the H1..36 hostile canaries under enforce, passes r
 	assert.deepEqual(results.fallback, results.table, 'the fallback table answers every canary as the real table does');
 });
 
-// why: catches the agent-model hold flipped to enforce before its soak clears (NG #106), a would-refuse not logged in log mode, and a model-table.mjs that is there but broken letting a call through unchecked
+// why: guards rule:agent-role-table catches the agent-model hold flipped to enforce before its soak clears (NG #106), a would-refuse not logged in log mode, and a model-table.mjs that is there but broken letting a call through unchecked
 test('U4 agent-model stays in log mode in holds.json, logs a conflicting model without refusing it, and refuses with a short ASCII hook error when the model table cannot load', () => {
 	const holds = JSON.parse(fs.readFileSync(path.resolve('user/kit-hooks/holds.json'), 'utf8')).holds;
 	assert.equal(holds.find((h) => h.id === 'agent-model').mode, 'log', 'agent-model stays in log until its soak clears');
@@ -777,7 +778,7 @@ test('U4 agent-model stays in log mode in holds.json, logs a conflicting model w
 	const root = kitTemp.makeTemp('amodel-u4-log-kit-');
 	const hookDir = path.join(root, 'kit-hooks');
 	fs.mkdirSync(hookDir);
-	for (const f of ['agent-model.cjs', 'hold-mode.cjs', 'holds.json']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hookDir, f));
+	for (const f of ['agent-model.cjs', 'hook-shadow-core.cjs', 'hold-mode.cjs', 'holds.json']) if (fs.existsSync(path.resolve('user/kit-hooks', f))) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hookDir, f));
 	const script = "const path = require('node:path'); const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.hookDir, 'agent-model.cjs')); process.stdout.write(JSON.stringify(a.calls.map((c) => m.check({ tool_name: 'Agent', tool_input: c, cwd: a.dir }))));";
 	const run = (calls) => {
 		const r = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: cfg, CLAUDE_CONFIG_DIR: cfg, KIT_TEST_ARGS: JSON.stringify({ hookDir, dir: repoDir, calls }) } });
@@ -804,7 +805,7 @@ test('U4 agent-model stays in log mode in holds.json, logs a conflicting model w
 	assert.ok(Buffer.byteLength(reason) <= 128, `the hook error is ${Buffer.byteLength(reason)} bytes`);
 });
 
-// why: catches an unranked model id (a -latest or :thinking spelling of a tier-4 model, a preview or numbered build) passing when the role has no file or no model line, a malformed (array or object) model slot skipped as if empty, an effort outside the runtime slot hiding a higher seat from the cap, and a grok-4.7 or gemini-4-hydrogen role file locking out its own model (R3-F1..F4); and a real guard.cjs run that prints bytes on an allow or a deny over 128 bytes or not ASCII (R4-F6)
+// why: guards rule:agent-role-table catches an unranked model id (a -latest or :thinking spelling of a tier-4 model, a preview or numbered build) passing when the role has no file or no model line, a malformed (array or object) model slot skipped as if empty, an effort outside the runtime slot hiding a higher seat from the cap, and a grok-4.7 or gemini-4-hydrogen role file locking out its own model (R3-F1..F4); and a real guard.cjs run that prints bytes on an allow or a deny over 128 bytes or not ASCII (R4-F6)
 test('U4 agent-model fails closed on unranked ids and malformed model slots, caps at the highest effort, seats a role file by its catalog rank, and the real hook prints 0 B on allow and at most 128 B ASCII on deny', () => {
 	const repoDir = kitTemp.makeTemp('amodel-r3-repo-');
 	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', repoDir], { encoding: 'utf8' }).status, 0);
@@ -836,6 +837,7 @@ test('U4 agent-model fails closed on unranked ids and malformed model slots, cap
 		const hookDir = path.join(root, variant, 'kit-hooks');
 		fs.mkdirSync(hookDir, { recursive: true });
 		fs.copyFileSync(path.resolve('user/kit-hooks/agent-model.cjs'), path.join(hookDir, 'agent-model.cjs'));
+		if (fs.existsSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'))) fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(hookDir, 'hook-shadow-core.cjs'));
 		fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode(id) { return id === 'effort-policy' ? 'log' : 'enforce'; } };\n");
 		if (variant === 'table') {
 			fs.mkdirSync(path.join(root, variant, 'kit-tools'));
@@ -866,7 +868,7 @@ test('U4 agent-model fails closed on unranked ids and malformed model slots, cap
 	const live = kitTemp.makeTemp('amodel-r3-live-cfg-');
 	fs.mkdirSync(path.join(live, 'kit-hooks'));
 	fs.cpSync(path.join(cfg, 'agents'), path.join(live, 'agents'), { recursive: true });
-	for (const f of ['call-cap.cjs', 'canary.cjs', 'sweep-guard.cjs', 'prices.cjs', 'safe-spawn.cjs', 'record-counts.cjs', 'hook-error.cjs', 'hold-mode.cjs', 'agent-model.cjs']) {
+	for (const f of ['call-cap.cjs', 'canary.cjs', 'sweep-guard.cjs', 'prices.cjs', 'safe-spawn.cjs', 'hook-shadow-core.cjs', 'record-counts.cjs', 'hook-error.cjs', 'hold-mode.cjs', 'agent-model.cjs']) {
 		if (fs.existsSync(path.resolve('user/kit-hooks', f))) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(live, 'kit-hooks', f));
 	}
 	const stamps = {};
@@ -887,9 +889,10 @@ test('U4 agent-model fails closed on unranked ids and malformed model slots, cap
 
 // why: guards rule:agent-role-table (Effort Default = Medium NG #127 in agent-model.cjs and holds.json)
 test('U3 effort-policy in agent-model.cjs and holds.json', async (t) => {
-	assert.match(fs.readFileSync(path.resolve('user/kit-hooks/holds.json'), 'utf8'), /effort-policy/);
+	const holdsTop = JSON.parse(fs.readFileSync(path.resolve('user/kit-hooks/holds.json'), 'utf8')).holds;
+	assert.deepEqual(holdsTop.find((h) => h.id === 'effort-policy'), { id: 'effort-policy', hook: 'agent-model.cjs', mode: 'enforce', tier: 'high' }, 'holds.json carries effort-policy in enforce mode');
 	for (const f of ['tool-helpers.cjs', 'safe-read.mjs']) assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
-function u3EffortRig({ realHolds = false } = {}) {
+function u3EffortRig({ realHolds = false, mode = 'enforce' } = {}) {
 	const repoDir = kitTemp.makeTemp('u3-effort-repo-');
 	const g = (...a) => spawnSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
 	assert.equal(g('init', '-q', '-b', 'main').status, 0);
@@ -905,8 +908,9 @@ function u3EffortRig({ realHolds = false } = {}) {
 	const hookDir = path.join(root, 'kit-hooks');
 	fs.mkdirSync(hookDir);
 	fs.copyFileSync(path.resolve('user/kit-hooks/agent-model.cjs'), path.join(hookDir, 'agent-model.cjs'));
+	if (fs.existsSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'))) fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(hookDir, 'hook-shadow-core.cjs'));
 	if (realHolds) for (const f of ['hold-mode.cjs', 'holds.json']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hookDir, f));
-	else fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
+	else fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), `'use strict';\nmodule.exports = { mode() { return ${JSON.stringify(mode)}; } };\n`);
 	fs.mkdirSync(path.join(root, 'kit-tools'));
 	for (const f of ['model-table.mjs', 'contracts.mjs', 'tool-helpers.cjs', 'safe-read.mjs', 'secret-patterns.mjs']) {
 		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
@@ -1004,13 +1008,13 @@ await t.test('U3 effort-policy unlocks medium -> high for a routine role only af
 	assert.equal(rig.run([rig.spawn('builder', 'claude-haiku-5-5', { effort: 'medium' })])[0], null, 'a medium spawn never reads the log, so a bad log does not block it');
 });
 
-// why: catches the effort-policy hold shipped in enforce before its soak (or with no own hold, so it rides agent-model's), agent-model flipped off log, or log mode refusing a call instead of logging it (Effort Default = Medium G7, NG #106)
-await t.test('U3 holds.json carries effort-policy in log mode on agent-model.cjs, keeps agent-model in log, and log mode logs an over-effort spawn without refusing it', () => {
+// why: catches effort-policy graduated to enforce (SHADOW-EFFORT v2.7.2), agent-model kept in log, and log mode logging an over-effort spawn without refusing it
+await t.test('U3 holds.json carries effort-policy in enforce mode on agent-model.cjs, keeps agent-model in log, and log mode logs an over-effort spawn without refusing it', () => {
 	const holds = JSON.parse(fs.readFileSync(path.resolve('user/kit-hooks/holds.json'), 'utf8')).holds;
-	assert.deepEqual(holds.find((h) => h.id === 'effort-policy'), { id: 'effort-policy', hook: 'agent-model.cjs', mode: 'log', tier: 'high' }, 'holds.json has the effort-policy hold');
+	assert.deepEqual(holds.find((h) => h.id === 'effort-policy'), { id: 'effort-policy', hook: 'agent-model.cjs', mode: 'enforce', tier: 'high' }, 'holds.json has the effort-policy hold');
 	assert.equal(holds.find((h) => h.id === 'agent-model').mode, 'log', 'agent-model stays in log until its soak clears');
 	assert.equal(holds.filter((h) => h.id === 'effort-policy').length, 1, 'one effort-policy hold');
-	const rig = u3EffortRig({ realHolds: true });
+	const rig = u3EffortRig({ mode: 'log' });
 	const out = rig.run([rig.spawn('builder', 'claude-haiku-5-5', { effort: 'high' })]);
 	assert.deepEqual(out, [null], 'log mode lets an over-effort spawn run');
 	const logPath = path.join(rig.repoDir, '.git', 'kit-agent-model.log');

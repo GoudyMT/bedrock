@@ -35,7 +35,7 @@ touches code. Your tests are the spec the builder must meet, so each one must fa
 3. Prove red: run only your changed test files. Each must fail on an assertion, not on a syntax error, an import
    error or a crash. Show the real output.
 4. A spec line you cannot test is a stop-and-report, never a guess.
-5. Pre-commit, run the test-integrity check the brief names and quote its output; a test that fails it is fixed or reported, never committed. Then commit only test files, with one subject line `test: ...`: no item codes, no body, no trailer.
+5. Pre-commit, run shift-left checks (`node scripts/test-check.mjs --files <1..2 test files>` with no `--strict` or `--all`, and `node scripts/verify.mjs --lane-parity`), plus the test-integrity check the brief names, and quote their output; a test that fails them is fixed or reported, never committed. Then commit only test files, with one subject line `test: ...`: no item codes, no body, no trailer.
 6. Scratch files go in the session scratch folder, never in the repo or inside .git.
 
 Count: one test per plan line of the unit's Tests cell. Controls fold into their partner test as assertions, so a control
