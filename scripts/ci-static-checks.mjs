@@ -477,7 +477,12 @@ export function runFixtureDepCheck(fileMap, addedModules, { mode = 'name_mention
 				}
 			}
 		}
-		if (/readdirSync[^\n]*kit-(?:tools|hooks)/.test(src) && /\.(?:\((?:\?:)?)?(?:cjs\|sh|cjs\|json)/.test(src) && !hasFullReaddir) {
+		const hasReaddirMissingMjs = !hasFullReaddir && lines.some(
+			(l) => !/fixture-dep-allow:/i.test(l)
+				&& /readdirSync[^\n]*kit-(?:tools|hooks)/.test(l)
+				&& /\.(?:\((?:\?:)?)?(?:cjs\|sh|cjs\|json)/.test(l),
+		);
+		if (hasReaddirMissingMjs) {
 			hits.push('readdirSync-missing-mjs');
 		}
 		if (hits.length) flaggedFiles.push({ file: rel, hits: [...new Set(hits)] });

@@ -696,6 +696,7 @@
     "tests/link-scan.test.mjs",
     "tests/live-snapshot.test.mjs",
     "tests/lock-core.test.mjs",
+    "tests/memory-adapters.test.mjs",
     "tests/memory-contrib.test.mjs",
     "tests/memory-curator.test.mjs",
     "tests/memory-hook-core.test.mjs",
