@@ -1053,7 +1053,7 @@ export function createGitFixtureTemplate({
 } = {}) {
   if (gitFixtureTemplates.has(key)) return gitFixtureTemplates.get(key);
   registerGitFixtureCleanup();
-  const tplRoot = fs.mkdtempSync(path.join(tmpRoot, 'git-tpl-'));
+  const tplRoot = makeTemp('git-tpl-');
   gitFixtureTempRoots.add(tplRoot);
   const tplDir = path.join(tplRoot, 'repo');
   fs.mkdirSync(tplDir, { recursive: true });

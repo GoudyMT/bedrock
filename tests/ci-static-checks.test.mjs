@@ -25,7 +25,7 @@ const SCRIPT = path.join(REPO_ROOT, 'scripts', 'ci-static-checks.mjs');
 const PATCH_PATH = path.join(REPO_ROOT, '.t3', 'scratch', 'v273-owner-tty', 'U1-ci.yml.patch');
 
 function withTempDir(prefix, fn) {
-	const dir = fs.mkdtempSync(path.join(SESSION_ROOT, prefix));
+	const dir = kitTemp.makeTemp(prefix);
 	try {
 		return fn(dir);
 	} finally {
@@ -237,10 +237,10 @@ test('U1 checkWorkflowManifestParity catches ADV6 manifest tampering and validat
 	// Verify Owner-TTY patch either is already applied to live ci.yml or applies cleanly in an isolated temp repo,
 	// and preserves all CI security & order invariants.
 	const assertPatchedCiInvariants = (targetCi, targetRoot, label) => {
-		assert.match(targetCi, /git show "\$BASE_SHA:\.github\/workflows\/ci\.yml" > "\$B\/\.github\/workflows\/ci\.yml"/);
-		assert.match(targetCi, /git show "\$BASE_SHA:scripts\/ci-static-checks\.mjs" > "\$B\/scripts\/ci-static-checks\.mjs"/);
+		assert.match(targetCi, /git show "\$BASE_SHA:\.github\/workflows\/ci\.yml" > "\$B\/\.github\/workflows\/ci\.yml"/); // pin: 1
+		assert.match(targetCi, /git show "\$BASE_SHA:scripts\/ci-static-checks\.mjs" > "\$B\/scripts\/ci-static-checks\.mjs"/); // pin: 1
 		assert.match(targetCi, /\$RUNNER_TEMP\/base\/scripts\/ci-static-checks\.mjs/);
-		assert.match(targetCi, /--base-manifest "\$RUNNER_TEMP\/base\/\.github\/workflows\/ci\.yml"/);
+		assert.match(targetCi, /--base-manifest "\$RUNNER_TEMP\/base\/\.github\/workflows\/ci\.yml"/); // pin: 1
 
 		const par = checkWorkflowManifestParity(baseCi, targetCi);
 		assert.equal(par.ok, true, `${label} ci.yml must preserve all base checks: ${JSON.stringify(par.findings)}`);
@@ -301,7 +301,7 @@ test('U1 runStaticChecks and detectAddedModules catch uncopied extracted helpers
 
 		const failRes = runStaticChecks({ root: tmp, baseRef: baseSha, baseManifestPath });
 		assert.equal(failRes.ok, false);
-		assert.ok(failRes.findings.some((f) => f.includes('FIXTURE_DEP:tests/tool.test.mjs:tool.mjs->tool-core.mjs')));
+		assert.ok(failRes.findings.some((f) => f.includes('FIXTURE_DEP:tests/tool.test.mjs:tool.mjs->tool-core.mjs'))); // pin: 1
 
 		// Update test fixture to copy tool-core.mjs -> passes cleanly.
 		writeFiles(tmp, {
@@ -336,7 +336,7 @@ test('U1 CLI supports --json, clean exit 0 on pass, exit 1 on findings, and exit
 		assert.equal(bad.status, 1, `expected exit 1 on broken ESM link, got ${bad.status}: ${bad.stdout}${bad.stderr}`);
 		const badDoc = JSON.parse(bad.stdout);
 		assert.equal(badDoc.ok, false);
-		assert.ok(badDoc.findings.some((f) => f.includes('MISSING_ESM_EXPORT:user/kit-tools/app.mjs:user/kit-tools/lib.mjs:missing')));
+		assert.ok(badDoc.findings.some((f) => f.includes('MISSING_ESM_EXPORT:user/kit-tools/app.mjs:user/kit-tools/lib.mjs:missing'))); // pin: 1
 
 		// Direct main() call on bad option returns exit 2.
 		assert.equal(main(['--unknown-flag']), 2);

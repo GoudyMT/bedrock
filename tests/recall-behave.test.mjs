@@ -1347,6 +1347,6 @@ test('V273 U3: resolveBehaveOutDir canonicalizes --out-dir > KIT_RECALL_RUNS > O
 	// Source-level wiring lock: main() extracts outDir from parseRunArgs and routes through resolveBehaveOutDir + prepareBehaveOutDir.
 	const src = fs.readFileSync(path.resolve('scripts', 'recall-behave.mjs'), 'utf8');
 	assert.match(src, /const\s*\{[^}]*\boutDir\s*=\s*null\b[^}]*\}\s*=\s*parseRunArgs\(argv\)/);
-	assert.match(src, /resolveBehaveOutDir\(\{\s*outDir,\s*env:\s*process\.env,\s*defaultDir:\s*OUT_DIR\s*\}\)/);
+	assert.match(src, /resolveBehaveOutDir\(\{\s*outDir,\s*env:\s*process\.env,\s*defaultDir:\s*OUT_DIR\s*\}\)/); // pin: 1
 	assert.match(src, /prepareBehaveOutDir\(outRoot,\s*name,\s*\{\s*only,\s*resume,\s*just\s*\}\)/);
 });
