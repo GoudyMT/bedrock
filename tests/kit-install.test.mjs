@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
-import { install, foldBack, bump, scrub, snapshot, restore, status as kitStatus, mainProtection, sessionStartReport as kitSessionStart, preCompactReport, promptCheckReport, vaultBackup, projectSlug, newerReleases, lsRemoteCall, tagsOf, render, sourceHooks, measure, measureReal, headings, ledger, build, parseModule, findRules, guardDir, scratch as kitScratch } from '../scripts/kit.mjs';
+import { install, uninstall, foldBack, bump, scrub, snapshot, restore, status as kitStatus, mainProtection, sessionStartReport as kitSessionStart, preCompactReport, promptCheckReport, vaultBackup, projectSlug, newerReleases, lsRemoteCall, tagsOf, render, sourceHooks, measure, measureReal, headings, ledger, build, parseModule, findRules, guardDir, scratch as kitScratch } from '../scripts/kit.mjs';
 import { STANDARDS, addThirdParty, canary, caseKit, commitAll, copyKitCli, g, gitProject, hashTree, makeKit, makeTemp, overlayKit, read, releaseKit, released, role, scratch, sessionStartReport, shingles, status, withoutSafeSearch, words } from './kit-helpers.mjs';
 
 // why: catches a break only Windows shows (drive paths, Git for Windows sh, junctions)
@@ -1814,11 +1814,14 @@ test('U1 install user records the kit checkout in kit-tools/kit-source.json, onl
   const file = path.join(home, 'kit-tools', 'kit-source.json');
   assert.ok(fs.existsSync(file), 'install user writes kit-source.json for a git checkout');
   const rec = JSON.parse(read(file));
-  assert.deepEqual(Object.keys(rec).sort(), ['gitCommonDir', 'sourceRoot']);
+  assert.deepEqual(Object.keys(rec).sort(), ['gitCommonDir', 'rootCommit', 'sourceRoot']);
   const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
   assert.ok(same(rec.sourceRoot, path.resolve('.')), rec.sourceRoot);
   const common = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).stdout.trim();
   assert.ok(same(rec.gitCommonDir, common), `${rec.gitCommonDir} vs ${common}`);
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+  assert.match(rec.rootCommit, /^[0-9a-f]{40}$/i, `rootCommit must be a 40-hex SHA: ${rec.rootCommit}`);
+  assert.equal(rec.rootCommit, head, 'rootCommit must match git rev-parse HEAD of the kit source repo');
   // The file is written after the install record, so the record names it (or the stamp exists beside it).
   assert.ok(fs.existsSync(path.join(home, 'kit-install.json')));
   // Control: a kit folder that is not a git checkout gets no file.
@@ -2582,7 +2585,7 @@ test('EVT-0441 c13: scrub supports --include-ignored full walk, keeps SCRUB_SKIP
   assert.equal(fs.existsSync(path.join(outsideShadow, 'shadow-evt-0441-scrub-gitignore.jsonl')), false, 'must refuse writing shadow row through symlinked dir');
 });
 
-// why: guards rule:security-standards (#201: installing project keeps the narrow PreToolUse Skill -> kit-hook.cjs skill-gate hook intact and idempotent)
+// why: guards rule:security-standards (#201 / v2.7.3 U8: installing project keeps the narrow PreToolUse Skill -> single-quoted inline kit-hook.cjs skill-gate hook intact and idempotent)
 test('install project (#201): keeps narrow PreToolUse Skill skill-gate hook idempotently', () => {
   const home = makeTemp('kit-201-home-');
   const proj = makeTemp('kit-201-proj-');
@@ -2595,10 +2598,70 @@ test('install project (#201): keeps narrow PreToolUse Skill skill-gate hook idem
     matcher: 'Skill',
     hooks: [{
       type: 'command',
-      command: 'node',
-      args: [`${proj.split(path.sep).join('/')}/.claude/kit-hook.cjs`, 'skill-gate'],
+      command: `node '${proj.split(path.sep).join('/')}/.claude/kit-hook.cjs' skill-gate`,
       timeout: 10,
       onFailure: 'block',
     }],
   }]);
+});
+
+// why: guards rule:security-standards (v2.7.3 U8: replaces ephemeral fnm_multishells node path with stable node keeping NODE_OPTIONS= guard intact, and accepts both single-quoted inline-command and legacy args hook forms in kit.mjs and kit-launch.cjs)
+test('install user (v2.7.3 U8): resolves fnm_multishells node path to stable node with NODE_OPTIONS= intact and handles inline-command and legacy args hooks', () => {
+  const launch = createRequire(import.meta.url)(path.resolve('user/kit-tools/kit-launch.cjs'));
+  const fnmBase = makeTemp('kit-u8-fnm-');
+  const fnmDir = path.join(fnmBase, 'fnm_multishells');
+  fs.mkdirSync(fnmDir, { recursive: true });
+  const ephemeralShellDir = path.join(fnmDir, '9999_1700000000000');
+  fs.symlinkSync(path.dirname(process.execPath), ephemeralShellDir, process.platform === 'win32' ? 'junction' : 'dir');
+  const ephemeralNode = path.join(ephemeralShellDir, path.basename(process.execPath));
+
+  assert.equal(launch.isEphemeralNodePath(ephemeralNode), true, 'ephemeral fnm_multishells path must be detected');
+  const resolved = launch.stableNodePath(ephemeralNode);
+  assert.equal(launch.isEphemeralNodePath(resolved), false, `stableNodePath must strip fnm_multishells: ${resolved}`);
+  assert.equal(fs.realpathSync.native(resolved).toLowerCase(), fs.realpathSync.native(process.execPath).toLowerCase());
+
+  const home = makeTemp('kit-u8-home-');
+  const kit = path.resolve('.');
+  install({ kit, home, target: 'user', nodePath: ephemeralNode });
+  const stamp = JSON.parse(read(path.join(home, 'kit-install.json')));
+  assert.equal(launch.isEphemeralNodePath(stamp.node), false, `kit-install.json node must not record fnm_multishells: ${stamp.node}`);
+
+  const settings = JSON.parse(read(path.join(home, 'settings.json')));
+  const preCmd = settings.hooks.PreToolUse.flatMap((g) => g.hooks).find((h) => String(h.command || '').includes('kit-launch.cjs')).command;
+  const cfgCmd = settings.hooks.ConfigChange.flatMap((g) => g.hooks).find((h) => String(h.command || '').includes('kit-launch.cjs')).command;
+  const ssCmd = settings.hooks.SessionStart.flatMap((g) => g.hooks).find((h) => String(h.command || '').includes('kit-launch.cjs')).command;
+  for (const [label, cmd] of [['PreToolUse', preCmd], ['ConfigChange', cfgCmd], ['SessionStart', ssCmd]]) {
+    assert.match(cmd, /^NODE_OPTIONS= '[^']+' /, `${label} must preserve NODE_OPTIONS= env-clearing security guard`);
+    assert.doesNotMatch(cmd, /fnm_multishells/i, `${label} must not embed ephemeral fnm_multishells path: ${cmd}`);
+  }
+  const launcher = path.join(home, 'kit-tools', 'kit-launch.cjs');
+  assert.equal(launch.launcherWired(settings, launcher, stamp.node), true, 'launcherWired must accept stable node entry');
+  const lc = launch.launchCommand(launcher, ephemeralNode);
+  assert.match(lc, /^NODE_OPTIONS= '[^']+' /, 'launchCommand must preserve NODE_OPTIONS= prefix');
+  assert.doesNotMatch(lc, /fnm_multishells/i, 'launchCommand must resolve ephemeral fnm_multishells node path');
+
+  // Inline single-quoted commands and legacy args are both recognized by isKitHookEntry, runsKitGuard, and settingsProblem.
+  const inlineSkill = { type: 'command', command: "node '/Users/O'\\''Brien/.claude/kit-hook.cjs' skill-gate", timeout: 10, onFailure: 'block' };
+  const legacySkill = { type: 'command', command: 'node', args: ['{{PROJECT_DIR}}/.claude/kit-hook.cjs', 'skill-gate'], timeout: 10, onFailure: 'block' };
+  const inlineMem = { type: 'command', command: "node '{{CLAUDE_HOME}}/kit-tools/memory-adapters/claude.mjs'", timeout: 10 };
+  const inlineOldGuard = { type: 'command', command: "node '/Users/O'\\''Brien/.claude/guard.cjs'" };
+  assert.equal(launch.isKitHookEntry(inlineSkill), true);
+  assert.equal(launch.isKitHookEntry(legacySkill), true);
+  assert.equal(launch.isKitHookEntry(inlineMem), true);
+  assert.deepEqual(launch.runsKitGuard(inlineOldGuard), ['guard.cjs']);
+  assert.deepEqual(launch.runsKitGuard(inlineSkill), []);
+  assert.equal(launch.settingsProblem(JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Skill', hooks: [inlineSkill] }], PreCompact: [{ hooks: [inlineMem] }] } })), '');
+  assert.notEqual(launch.settingsProblem(JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Skill', hooks: [{ ...inlineSkill, onFailure: undefined }] }] } })), '');
+  assert.notEqual(launch.settingsProblem(JSON.stringify({ hooks: { PreCompact: [{ hooks: [{ ...inlineMem, onFailure: 'block' }] }] } })), '');
+
+  // unwireGate (uninstall) cleans up single-quoted inline kit-gate.cjs entries alongside launcher entries.
+  settings.hooks.UserPromptSubmit = [{ hooks: [{ type: 'command', command: `node '${home.split(path.sep).join('/')}/kit-hooks/kit-gate.cjs'`, timeout: 10 }] }];
+  fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify(settings, null, 2) + '\n');
+  install({ kit, home, target: 'user', nodePath: ephemeralNode });
+  const deduped = JSON.parse(read(path.join(home, 'settings.json')));
+  assert.equal(deduped.hooks.UserPromptSubmit.length, 1, 'wireGate must not duplicate an inline-command kit-gate.cjs entry');
+  uninstall({ home });
+  const afterUninstall = JSON.parse(read(path.join(home, 'settings.json')));
+  assert.equal(afterUninstall.hooks?.UserPromptSubmit, undefined, 'unwireGate must remove single-quoted inline kit-gate.cjs entries');
+  assert.equal(afterUninstall.hooks?.PreToolUse, undefined, 'unwireGate must remove kit-launch.cjs PreToolUse entries');
 });

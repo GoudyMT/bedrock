@@ -1236,3 +1236,117 @@ test('U10 #215 behavePreflightOnly: exit 0 on an empty ledger, 1 over the head b
 	assert.equal(notRepo.ok, false, 'a folder with no commit is refused');
 	assert.equal(notRepo.checks[0].name, 'head');
 });
+
+// why: guards rule:instruments-and-evals - catches normal-run silent overwrite in recall-behave.mjs while keeping --resume, --only, and --just intact
+test('V273 U3: recall-behave normal runs refuse overwrite atomically (mkdirSync recursive:false + run.json/result.json guard) while --resume/--only/--just stay intact', () => {
+	const { prepareBehaveOutDir } = behave;
+	assert.equal(typeof prepareBehaveOutDir, 'function', 'prepareBehaveOutDir is exported');
+
+	const root = makeTemp('u3-behave-overwrite-');
+	const marker = { head: 'a'.repeat(40), suite: 3, released: false, noKit: false };
+
+	// 1. Fresh normal run creates <label>.behave atomically and writes run.json.
+	const out1 = prepareBehaveOutDir(root, 'cand-v273-1');
+	assert.equal(out1, path.join(path.resolve(root), 'cand-v273-1.behave'));
+	assert.equal(fs.existsSync(out1), true);
+	assert.deepEqual([...startRun(out1, marker, ['1-one', '2-two'], { name: 'cand-v273-1' })], []);
+	const savedRunJson = fs.readFileSync(path.join(out1, 'run.json'), 'utf8');
+
+	// 2. Second normal run on same label is refused atomically by prepareBehaveOutDir (EEXIST -> OVERWRITE_REFUSED).
+	assert.throws(
+		() => prepareBehaveOutDir(root, 'cand-v273-1'),
+		(err) => err && err.code === 'OVERWRITE_REFUSED' && err.preflightLocal === true && /OVERWRITE_REFUSED/.test(err.message),
+	);
+
+	// 3. Direct normal startRun on a folder holding run.json is refused with OVERWRITE_REFUSED and does not clobber run.json.
+	assert.throws(
+		() => startRun(out1, { ...marker, head: 'b'.repeat(40) }, ['1-one', '2-two'], { name: 'cand-v273-1' }),
+		(err) => err && err.code === 'OVERWRITE_REFUSED' && err.preflightLocal === true,
+	);
+	assert.equal(fs.readFileSync(path.join(out1, 'run.json'), 'utf8'), savedRunJson, 'existing run.json must remain untouched');
+
+	// 4. Direct normal startRun on a folder holding result.json (even without run.json) is also refused.
+	const outResultOnly = makeTemp('u3-behave-result-only-');
+	const resultPayload = JSON.stringify({ total: 17 });
+	fs.writeFileSync(path.join(outResultOnly, 'result.json'), resultPayload);
+	assert.throws(
+		() => startRun(outResultOnly, marker, ['1-one'], { name: 'cand-result-only' }),
+		(err) => err && err.code === 'OVERWRITE_REFUSED' && err.preflightLocal === true,
+	);
+	assert.equal(fs.readFileSync(path.join(outResultOnly, 'result.json'), 'utf8'), resultPayload, 'existing result.json must remain untouched');
+
+	// 5. --resume, --only, and --just remain intact.
+	fs.writeFileSync(path.join(out1, '1-one.jsonl'), '{}\n');
+	assert.equal(prepareBehaveOutDir(root, 'cand-v273-1', { resume: true }), out1);
+	assert.deepEqual([...startRun(out1, marker, ['1-one', '2-two'], { resume: true, name: 'cand-v273-1' })], ['1-one']);
+	assert.equal(prepareBehaveOutDir(root, 'cand-v273-1', { only: new Set(['2-two']) }), out1);
+	assert.deepEqual([...startRun(out1, marker, ['1-one', '2-two'], { only: new Set(['2-two']), name: 'cand-v273-1' })], ['1-one']);
+	assert.equal(prepareBehaveOutDir(root, 'cand-v273-1', { just: new Set(['2-two']) }), out1);
+	assert.throws(() => startRun(out1, marker, ['2-two'], { just: new Set(['2-two']), name: 'cand-v273-1' }), /--just:.*already holds saved runs/);
+	const outJustFresh = prepareBehaveOutDir(root, 'cand-v273-2', { just: new Set(['2-two']) });
+	assert.deepEqual([...startRun(outJustFresh, marker, ['2-two'], { just: new Set(['2-two']), name: 'cand-v273-2' })], []);
+
+	// 6. Invalid / escaping labels are refused by prepareBehaveOutDir.
+	for (const badLabel of ['', '.', '..', '../escape', 'a/b', 'a\\b']) {
+		assert.throws(
+			() => prepareBehaveOutDir(root, badLabel),
+			(err) => err && err.preflightLocal === true,
+			`bad label ${JSON.stringify(badLabel)} must be refused`,
+		);
+	}
+});
+
+// why: guards rule:instruments-and-evals - catches --out-dir canonicalization regressions, KIT_RECALL_RUNS precedence, and symlink/non-dir target bypasses in recall-behave.mjs
+test('V273 U3: resolveBehaveOutDir canonicalizes --out-dir > KIT_RECALL_RUNS > OUT_DIR and fails closed on symlinks/files/blank paths', () => {
+	const { resolveBehaveOutDir } = behave;
+	assert.equal(typeof resolveBehaveOutDir, 'function', 'resolveBehaveOutDir is exported');
+
+	const base = makeTemp('u3-behave-outdir-');
+	const realBase = fs.realpathSync.native(base);
+	const sub = path.join(base, 'nested', '..', 'canonical');
+	fs.mkdirSync(path.join(base, 'canonical'), { recursive: true });
+	const envDir = path.join(base, 'from-env');
+	fs.mkdirSync(envDir, { recursive: true });
+	const defDir = path.join(base, 'default-dir');
+	fs.mkdirSync(defDir, { recursive: true });
+
+	// Precedence: explicit --out-dir > KIT_RECALL_RUNS > defaultDir, with canonicalization.
+	assert.equal(
+		resolveBehaveOutDir({ outDir: sub, env: { KIT_RECALL_RUNS: envDir }, defaultDir: defDir }),
+		path.join(realBase, 'canonical'),
+	);
+	assert.equal(
+		resolveBehaveOutDir({ outDir: null, env: { KIT_RECALL_RUNS: envDir }, defaultDir: defDir }),
+		path.join(realBase, 'from-env'),
+	);
+	assert.equal(
+		resolveBehaveOutDir({ outDir: null, env: { KIT_RECALL_RUNS: '   ' }, defaultDir: defDir }),
+		path.join(realBase, 'default-dir'),
+	);
+	// Non-existent leaf under existing parent resolves parent canonically and preserves leaf.
+	assert.equal(
+		resolveBehaveOutDir({ outDir: path.join(base, 'new-child', 'runs'), env: {}, defaultDir: defDir }),
+		path.join(realBase, 'new-child', 'runs'),
+	);
+
+	// Blank, NUL-byte, and regular-file paths fail closed.
+	assert.throws(() => resolveBehaveOutDir({ outDir: '', env: {}, defaultDir: defDir }), (err) => err && err.preflightLocal === true);
+	assert.throws(() => resolveBehaveOutDir({ outDir: '   ', env: {}, defaultDir: defDir }), (err) => err && err.preflightLocal === true);
+	assert.throws(() => resolveBehaveOutDir({ outDir: `${base}\0bad`, env: {}, defaultDir: defDir }), (err) => err && err.preflightLocal === true);
+	assert.throws(() => resolveBehaveOutDir({ outDir: null, env: { KIT_RECALL_RUNS: `${base}\0bad` }, defaultDir: defDir }), (err) => err && err.preflightLocal === true);
+	const plainFile = path.join(base, 'not-a-dir.txt');
+	fs.writeFileSync(plainFile, 'x');
+	assert.throws(() => resolveBehaveOutDir({ outDir: plainFile, env: {}, defaultDir: defDir }), (err) => err && err.preflightLocal === true);
+
+	// Symlink / junction target or parent fails closed.
+	const linkDir = path.join(base, 'link-dir');
+	fs.symlinkSync(envDir, linkDir, 'junction');
+	assert.throws(() => resolveBehaveOutDir({ outDir: linkDir, env: {}, defaultDir: defDir }), (err) => err && err.preflightLocal === true);
+	assert.throws(() => resolveBehaveOutDir({ outDir: path.join(linkDir, 'child'), env: {}, defaultDir: defDir }), (err) => err && err.preflightLocal === true);
+
+	// Source-level wiring lock: main() extracts outDir from parseRunArgs and routes through resolveBehaveOutDir + prepareBehaveOutDir.
+	const src = fs.readFileSync(path.resolve('scripts', 'recall-behave.mjs'), 'utf8');
+	assert.match(src, /const\s*\{[^}]*\boutDir\s*=\s*null\b[^}]*\}\s*=\s*parseRunArgs\(argv\)/);
+	assert.match(src, /resolveBehaveOutDir\(\{\s*outDir,\s*env:\s*process\.env,\s*defaultDir:\s*OUT_DIR\s*\}\)/);
+	assert.match(src, /prepareBehaveOutDir\(outRoot,\s*name,\s*\{\s*only,\s*resume,\s*just\s*\}\)/);
+});

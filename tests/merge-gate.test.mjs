@@ -2137,3 +2137,102 @@ test('merge gate: an autofix push writes its provenance as a git note first, wit
 	assert.match(note, new RegExp(`^autofix pr=7 from=${s.sha} to=${r.sha} at=`));
 	assert.doesNotMatch(sh(s.work, 'log', '-1', '--format=%B', r.sha), /Co-Authored-By|Generated with/i);
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// V273-CRIT-SLATE U9 (Dashboard Finding #5): merge-gate emits kit-ci-state.json bridge atomically and best-effort.
+
+// why: guards rule:standing-grants
+test('merge gate: check emits kit-ci-state.json with exact dashboard schema, 9 checks, rollup checks, and atomic cleanup', () => {
+	const s = setup();
+	s.state.pr.statusCheckRollup = [
+		{ name: 'kit-tests', status: 'COMPLETED', conclusion: 'SUCCESS' },
+		{ name: 'lint', status: 'COMPLETED', conclusion: 'SKIPPED' },
+	];
+	const r = check({ ...s.opts, now: () => '2027-01-01T12:00:00.000Z' });
+	assert.equal(r.go, true, r.faults.join('\n'));
+	const file = path.join(s.work, '.git', 'kit-ci-state.json');
+	assert.equal(fs.existsSync(file), true, 'kit-ci-state.json was emitted');
+	const raw = fs.readFileSync(file, 'utf8');
+	assert.match(raw, /^[\x09\x0a\x0d\x20-\x7e]*$/, 'emitted kit-ci-state.json is pure ASCII');
+	const doc = JSON.parse(raw);
+	assert.equal(doc.prNumber, 7);
+	assert.equal(doc.prTitle, TITLE);
+	assert.equal(doc.prState, 'open');
+	assert.equal(doc.headSha, s.sha);
+	assert.equal(doc.base, 'main');
+	assert.equal(doc.sha, '');
+	assert.deepEqual(doc.failed, []);
+	assert.equal(doc.updatedAt, '2027-01-01T12:00:00.000Z');
+	assert.equal(doc.mergeGateChecks.passed, 9);
+	assert.deepEqual(
+		doc.mergeGateChecks.checks,
+		trackB.MERGE_GATE_CHECK_LABELS.map((label) => ({ label, ok: true })),
+	);
+	assert.equal(doc.activeRound.number, 1);
+	assert.deepEqual(doc.activeRound.checks, [
+		{ title: 'kit-tests', status: 'passed', stateLabel: 'Passed' },
+		{ title: 'lint', status: 'passed', stateLabel: 'Skipped' },
+	]);
+	const leftovers = fs.readdirSync(path.join(s.work, '.git')).filter((f) => f.startsWith('.kit-ci-state.'));
+	assert.deepEqual(leftovers, [], 'no temp files left behind after atomic rename');
+});
+
+// why: guards rule:standing-grants
+test('merge gate: kit-ci-state.json records failing checks accurately and preserves existing ci-wait fields on merge', () => {
+	const s = setup();
+	const existing = {
+		sha: s.sha,
+		run: 404,
+		verdict: 'red',
+		settled: true,
+		failed: [{ key: 'unit-tests', kind: 'test' }],
+		at: '2027-01-01T11:55:00.000Z',
+		elapsedLabel: '4m',
+		fixCostUsd: 0.12,
+		roundsCount: 2,
+		priorRounds: [{ number: 1, failedCount: 1, elapsedLabel: '3m', costUsd: 0.08, summary: 'Fixed lint' }],
+	};
+	stateFile(s, existing);
+	fs.writeFileSync(path.join(s.config, 'autonomy-off'), '');
+	s.state.mainRuns = { total_count: 1, workflow_runs: [{ id: 5, status: 'completed', conclusion: 'failure' }] };
+	s.state.pr.statusCheckRollup = [{ name: 'kit-tests', status: 'COMPLETED', conclusion: 'FAILURE' }];
+	const r = check(s.opts);
+	assert.equal(r.go, false);
+	const doc = JSON.parse(fs.readFileSync(path.join(s.work, '.git', 'kit-ci-state.json'), 'utf8'));
+	assert.equal(doc.sha, s.sha, 'preserves ci-wait sha');
+	assert.equal(doc.run, 404, 'preserves ci-wait run');
+	assert.equal(doc.verdict, 'red', 'preserves ci-wait verdict');
+	assert.equal(doc.settled, true, 'preserves ci-wait settled');
+	assert.deepEqual(doc.failed, existing.failed, 'preserves ci-wait failed list');
+	assert.equal(doc.elapsedLabel, '4m');
+	assert.equal(doc.fixCostUsd, 0.12);
+	assert.equal(doc.roundsCount, 2);
+	assert.deepEqual(doc.priorRounds, existing.priorRounds);
+	const byLabel = Object.fromEntries(doc.mergeGateChecks.checks.map((c) => [c.label, c.ok]));
+	assert.equal(byLabel['Auto-merge not paused'], false);
+	assert.equal(byLabel['CI & branch protection green'], false);
+	assert.equal(byLabel['Safe change class & green main'], false);
+	assert.equal(byLabel['PR ready & clean checkout'], true);
+	assert.equal(doc.mergeGateChecks.passed, 6);
+	assert.deepEqual(doc.activeRound.checks, [{ title: 'kit-tests', status: 'failed', stateLabel: 'Failed' }]);
+});
+
+// why: guards rule:standing-grants
+test('merge gate: kit-ci-state.json bridge is fail-open and never breaks merge-gate verdicts when target is unwritable or corrupt', () => {
+	// Target is a directory -> bridge skips cleanly, check() still returns GO.
+	const s1 = setup();
+	fs.mkdirSync(path.join(s1.work, '.git', 'kit-ci-state.json'));
+	const r1 = check(s1.opts);
+	assert.equal(r1.go, true, r1.faults.join('\n'));
+	assert.equal(fs.lstatSync(path.join(s1.work, '.git', 'kit-ci-state.json')).isDirectory(), true);
+
+	// Target holds corrupt JSON -> bridge skips without overwriting corrupt state, check() still returns GO.
+	const s2 = setup();
+	stateFile(s2, '{corrupt-json');
+	const r2 = check(s2.opts);
+	assert.equal(r2.go, true, r2.faults.join('\n'));
+	assert.equal(fs.readFileSync(path.join(s2.work, '.git', 'kit-ci-state.json'), 'utf8'), '{corrupt-json');
+
+	// Direct call with missing cwd returns false and never throws.
+	assert.equal(trackB.writeCiStateBridge({ cwd: '', pr: 7 }), false);
+});

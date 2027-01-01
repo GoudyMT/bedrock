@@ -1236,7 +1236,7 @@ test('K527 settings.json allows read-only core.hooksPath while guard-outward den
 	}
 });
 
-// why: guards rule:security-standards (#201: project settings.json wires PreToolUse Skill -> kit-hook.cjs skill-gate with timeout 10 and onFailure block, accepted by kit-launch settingsProblem)
+// why: guards rule:security-standards (#201 / v2.7.3 U6: project settings.json wires PreToolUse Skill -> single-quoted inline kit-hook.cjs skill-gate without args, with timeout 10 and onFailure block, accepted by kit-launch settingsProblem)
 test('settings.json (#201): wires narrow PreToolUse Skill skill-gate with onFailure block and timeout 10', () => {
 	const text = fs.readFileSync(SETTINGS, 'utf8');
 	const s = JSON.parse(text);
@@ -1245,8 +1245,7 @@ test('settings.json (#201): wires narrow PreToolUse Skill skill-gate with onFail
 		matcher: 'Skill',
 		hooks: [{
 			type: 'command',
-			command: 'node',
-			args: ['{{PROJECT_DIR}}/.claude/kit-hook.cjs', 'skill-gate'],
+			command: "node '{{PROJECT_DIR}}/.claude/kit-hook.cjs' skill-gate",
 			timeout: 10,
 			onFailure: 'block',
 		}],
@@ -1254,6 +1253,73 @@ test('settings.json (#201): wires narrow PreToolUse Skill skill-gate with onFail
 	const L = require(LAUNCH);
 	assert.equal(L.settingsProblem(text), '', 'kit-launch accepts settings.json with narrow Skill skill-gate hook');
 	assert.deepEqual(L.oldGuardEntries(text), [], 'kit-hook.cjs skill-gate is not flagged as an old direct tool guard');
+	const withoutBlock = JSON.stringify({
+		hooks: {
+			PreToolUse: [{
+				matcher: 'Skill',
+				hooks: [{
+					type: 'command',
+					command: "node '{{PROJECT_DIR}}/.claude/kit-hook.cjs' skill-gate",
+					timeout: 10,
+				}],
+			}],
+		},
+	});
+	assert.notEqual(L.settingsProblem(withoutBlock), '', 'kit-launch refuses inline-command PreToolUse kit-hook.cjs skill-gate lacking onFailure block');
+});
+
+// why: guards rule:security-standards (v2.7.3 U6: project settings.json registers non-blocking PreCompact memory-adapters/claude.mjs and inlines args into single-quoted command strings across all hooks for vendor-neutral Cursor/Grok compatibility)
+test('settings.json (v2.7.3 U6): wires non-blocking PreCompact memory adapter and single-quoted inline commands without args', () => {
+	const text = fs.readFileSync(SETTINGS, 'utf8');
+	const s = JSON.parse(text);
+	const hooks = s.hooks || {};
+	assert.deepEqual(hooks.PreCompact, [
+		{
+			hooks: [{
+				type: 'command',
+				command: "node '{{PROJECT_DIR}}/.claude/kit-hook.cjs' pre-compact",
+				timeout: 30,
+			}],
+		},
+		{
+			hooks: [{
+				type: 'command',
+				command: "node '{{CLAUDE_HOME}}/kit-tools/memory-adapters/claude.mjs'",
+				timeout: 10,
+			}],
+		},
+	]);
+	const allHooks = Object.entries(hooks).flatMap(([event, groups]) =>
+		(Array.isArray(groups) ? groups : []).flatMap((g, gi) =>
+			(Array.isArray(g && g.hooks) ? g.hooks : []).map((h, hi) => ({ event, gi, hi, h })),
+		),
+	);
+	assert.ok(allHooks.length >= 8, 'project settings.json carries all expected hook entries');
+	for (const { event, gi, hi, h } of allHooks) {
+		assert.equal(Object.hasOwn(h, 'args'), false, `${event}[${gi}].hooks[${hi}] must not carry args`);
+		assert.equal(typeof h.command, 'string', `${event}[${gi}].hooks[${hi}] command must be a string`);
+		assert.match(h.command, /^node '[^'"]+?'(?: [a-z-]+)?$/, `${event}[${gi}].hooks[${hi}] must use single-quoted inline path matching launch.shq`);
+		assert.equal(h.command.includes('"'), false, `${event}[${gi}].hooks[${hi}] must not use double quotes`);
+		if (event === 'PreCompact' || event === 'SessionStart' || event === 'UserPromptSubmit') {
+			assert.notEqual(h.onFailure, 'block', `${event}[${gi}].hooks[${hi}] must remain non-blocking`);
+		}
+	}
+	const L = require(LAUNCH);
+	assert.equal(L.settingsProblem(text), '', 'kit-launch accepts single-quoted inline-command settings.json with PreCompact memory hook');
+	assert.deepEqual(L.oldGuardEntries(text), [], 'inline-command settings.json carries no old direct tool guard entries');
+	const badPreCompact = JSON.stringify({
+		hooks: {
+			PreCompact: [{
+				hooks: [{
+					type: 'command',
+					command: "node '{{CLAUDE_HOME}}/kit-tools/memory-adapters/claude.mjs'",
+					timeout: 10,
+					onFailure: 'block',
+				}],
+			}],
+		},
+	});
+	assert.notEqual(L.settingsProblem(badPreCompact), '', 'kit-launch rejects PreCompact memory hook with onFailure: block');
 });
 
 // why: guards rule:security-standards catches U11 CLASS-B-5 kit.mjs provisionRedRunKey export, idempotent 32-byte key creation, 0600 mode, symlink/hardlink safety, and readRedRunKey round-trip

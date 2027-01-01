@@ -1023,3 +1023,88 @@ export function autoSweep(extra = () => {}) {
   const o = approveIn(r.dir, [r.f, '--outcome', '--agents', 'auto', '--findings', '6', '--real', '5', '--duplicates', '0'], { CLAUDE_CONFIG_DIR: cfg });
   return { r, o, ids, n };
 }
+
+// #256B (C3): shared template git fixture repo cloned via fs.cpSync into an isolated per-test temp dir.
+// Each template is initialized lazily once per key with `git init -q -b main`, never mutated after creation,
+// and cleaned up on process exit (in addition to kitTemp.sessionRoot() sweeping tmpRoot).
+const gitFixtureTemplates = new Map();
+const gitFixtureTempRoots = new Set();
+let gitFixtureCleanupRegistered = false;
+
+function registerGitFixtureCleanup() {
+  if (!gitFixtureCleanupRegistered) {
+    gitFixtureCleanupRegistered = true;
+    process.once('exit', () => {
+      for (const root of gitFixtureTempRoots) {
+        try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+      }
+      gitFixtureTempRoots.clear();
+    });
+  }
+}
+
+export function createGitFixtureTemplate({
+  key = 'default',
+  branch = 'main',
+  files = {},
+  commitMessage = 'chore: base',
+  checkoutBranch = null,
+  env = null,
+} = {}) {
+  if (gitFixtureTemplates.has(key)) return gitFixtureTemplates.get(key);
+  registerGitFixtureCleanup();
+  const tplRoot = fs.mkdtempSync(path.join(tmpRoot, 'git-tpl-'));
+  gitFixtureTempRoots.add(tplRoot);
+  const tplDir = path.join(tplRoot, 'repo');
+  fs.mkdirSync(tplDir, { recursive: true });
+  const home = path.join(tplRoot, 'home');
+  const config = path.join(home, '.claude');
+  fs.mkdirSync(home, { recursive: true });
+  const gitEnv = env || {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    CLAUDE_CONFIG_DIR: config,
+    KIT_CLAUDE_HOME: config,
+    GIT_AUTHOR_NAME: 'Tester',
+    GIT_AUTHOR_EMAIL: 'tester@example.invalid',
+    GIT_COMMITTER_NAME: 'Tester',
+    GIT_COMMITTER_EMAIL: 'tester@example.invalid',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0',
+  };
+  const runGit = (args) => {
+    const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.hooksPath=.none', ...args], {
+      cwd: tplDir,
+      env: gitEnv,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  runGit(['init', '-q', '-b', 'main']);
+  if (branch && branch !== 'main') runGit(['branch', '-M', branch]);
+  for (const [rel, body] of Object.entries(files)) {
+    const target = path.join(tplDir, rel);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, body);
+  }
+  runGit(['add', '-A']);
+  runGit(['commit', '-q', '--allow-empty', '-m', commitMessage]);
+  const base = runGit(['rev-parse', 'HEAD']);
+  if (checkoutBranch) runGit(['checkout', '-q', '-b', checkoutBranch]);
+  const entry = Object.freeze({ dir: tplDir, base, branch, checkoutBranch });
+  gitFixtureTemplates.set(key, entry);
+  return entry;
+}
+
+export function cloneGitFixture(options = {}, prefix = 'git-fixture-') {
+  const tpl = typeof options === 'string'
+    ? gitFixtureTemplates.get(options)
+    : (options && options.dir && options.base ? options : createGitFixtureTemplate(options));
+  assert.ok(tpl && tpl.dir && fs.existsSync(tpl.dir), 'git fixture template must exist');
+  const dir = makeTemp(prefix);
+  fs.cpSync(tpl.dir, dir, { recursive: true, force: true });
+  return { dir, base: tpl.base };
+}

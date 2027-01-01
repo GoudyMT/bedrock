@@ -756,3 +756,288 @@ test('U7 handleMemoryHook wires mem:abstain and mem:use and claude.mjs forwards 
 		assert.equal(cli.status, 2, `claude.mjs CLI must exit 2 on kill tamper, got ${cli.status}: ${cli.stderr}`);
 	});
 });
+
+// why: guards U5 v2.7.3 PreCompact Rotation Seal seam, Trap 3 static imports, SHA-256/HMAC drift detection, <=512B bound, and kill-first safety
+test('U5 v2.7.3 PreCompact Rotation Seal seam persists <=512B scrubbed seal, detects drift, honors shadow/kill, and keeps Trap 3 static imports', async () => {
+	const core = await import(pathToFileURL(CORE_PATH).href);
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
+	const kill = await import(pathToFileURL(path.resolve('user/kit-tools/memory-kill.mjs')).href);
+
+	// Trap 3: static imports for memory-core, memory-episodes, and memory-kill stay intact (no lazy import()).
+	const coreSrc = fs.readFileSync(CORE_PATH, 'utf8');
+	assert.match(coreSrc, /^import\s+\{[^}]+\}\s+from\s+'\.\/memory-core\.mjs';/m);
+	assert.match(coreSrc, /^import\s+\{[^}]+\}\s+from\s+'\.\/memory-episodes\.mjs';/m);
+	assert.match(coreSrc, /^import\s+\{[^}]+\}\s+from\s+'\.\/memory-kill\.mjs';/m);
+	assert.doesNotMatch(coreSrc, /\bimport\(\s*['"]\.\/memory-(?:core|episodes|kill)\.mjs['"]\s*\)/);
+
+	assert.equal(core.STAGE_MAP.PreCompact, 'pre_compact');
+	assert.equal(core.STAGE_MAP.pre_compact, 'pre_compact');
+	assert.equal(core.STAGE_MAP.PostToolUse, 'post_edit');
+	assert.equal(core.STAGE_MAP.post_edit, 'post_edit');
+	assert.equal(core.STAGE_MAP.PreInvocation, 'prompt');
+	assert.equal(core.ROTATION_SEAL_MAX_BYTES, 512);
+
+	// Shadow mode computes seal without writing rotation-seal.json.
+	const shadowRepo = makeRepoWithOriginMain({ memoryPromptRoute: 'shadow' });
+	writeRedRunKey(contracts, shadowRepo.root, shadowRepo.home);
+	withEnv({ KIT_CLAUDE_HOME: shadowRepo.home }, () => {
+		const res = core.handleMemoryHook(
+			{
+				hook_event_name: 'PreCompact',
+				cwd: shadowRepo.root,
+				conversation_id: 'conv-seal-shadow-01',
+				rev: 7,
+				trayBookmark: 12,
+				flushedOwnerRules: ['DO: keep concise'],
+			},
+			{ provider: 'claude', claudeHome: shadowRepo.home },
+		);
+		assert.equal(res.stage, 'pre_compact');
+		assert.equal(res.mode, 'shadow');
+		assert.equal(res.bytes, 0);
+		assert.equal(res.exitCode, 0);
+		assert.equal(res.sealPersisted, false);
+		assert.equal(res.seal.rev, 7);
+		assert.equal(fs.existsSync(path.join(shadowRepo.commonDir, 'kit-memory', core.ROTATION_SEAL_FILE)), false);
+	});
+
+	// Enforce mode persists <=512B pure-ASCII scrubbed seal, verifies OK, and detects drift on tamper.
+	const { root, home, commonDir } = makeRepoWithOriginMain({ memoryPromptRoute: 'enforce' });
+	const key = writeRedRunKey(contracts, root, home);
+	const memDir = path.join(commonDir, 'kit-memory');
+	fs.mkdirSync(memDir, { recursive: true });
+	fs.writeFileSync(path.join(memDir, 'scrub.local.json'), JSON.stringify({ words: ['SECRET_ANCHOR_WORD'] }));
+
+	withEnv({ KIT_CLAUDE_HOME: home }, () => {
+		const sealRes = core.handleMemoryHook(
+			{
+				hook_event_name: 'PreCompact',
+				cwd: root,
+				conversation_id: 'conv-seal-enf-01',
+				turnCount: 5,
+				rev: 42,
+				trayBookmark: 56,
+				flushedOwnerRules: ['DO: rule 1', 'DO: rule 2'],
+				openBugAnchors: [
+					`auth.mjs:401 ${'ghp'}_${'1234567890'.repeat(3)}123456`,
+					`SECRET_ANCHOR_WORD ${['C:', 'Users', 'alice', 'repo'].join('\\')}`,
+				],
+				activeReceipts: ['repo-009:helped', 'extra-receipt-that-is-trimmed-if-needed-0123456789'],
+			},
+			{ provider: 'claude', claudeHome: home },
+		);
+		assert.equal(sealRes.stage, 'pre_compact');
+		assert.equal(sealRes.mode, 'enforce');
+		assert.equal(sealRes.bytes, 0);
+		assert.equal(sealRes.exitCode, 0);
+		assert.equal(sealRes.ch1, 'mem:seal');
+		assert.equal(sealRes.badge, '[mem:seal OK rev=42]');
+		assert.equal(sealRes.sealPersisted, true);
+		assert.ok(sealRes.sealBytes <= core.ROTATION_SEAL_MAX_BYTES, `seal ${sealRes.sealBytes} B > 512 B`);
+
+		const sealPath = path.join(memDir, core.ROTATION_SEAL_FILE);
+		assert.equal(fs.existsSync(sealPath), true);
+		const diskRaw = fs.readFileSync(sealPath, 'utf8').trim();
+		assert.match(diskRaw, /^[\x20-\x7e]*$/, 'rotation-seal.json must be pure ASCII');
+		assert.ok(Buffer.byteLength(diskRaw, 'utf8') <= core.ROTATION_SEAL_MAX_BYTES);
+		for (const leak of ['ghp_', 'alice', 'SECRET_ANCHOR_WORD']) {
+			assert.equal(diskRaw.includes(leak), false, `seal must scrub ${leak}`);
+		}
+		const diskSeal = JSON.parse(diskRaw);
+		const okCheck = core.verifyRotationSeal(diskSeal, { key, expectedSessionKey: sealRes.sessionKey });
+		assert.equal(okCheck.ok, true);
+		assert.equal(okCheck.drift, false);
+		assert.equal(okCheck.badge, '[mem:seal OK rev=42]');
+
+		// Tamper with flushedCount -> DRIFT caught.
+		const drifted = core.verifyRotationSeal({ ...diskSeal, flushedCount: 0 }, { key, expectedSessionKey: sealRes.sessionKey });
+		assert.equal(drifted.ok, false);
+		assert.equal(drifted.drift, true);
+		assert.equal(drifted.reason, 'checksum_mismatch');
+		assert.equal(drifted.badge, '[mem:seal DRIFT rev=42]');
+
+		// Wrong signing key and wrong sessionKey -> DRIFT caught.
+		const badKey = core.verifyRotationSeal(diskSeal, { key: crypto.randomBytes(32), expectedSessionKey: sealRes.sessionKey });
+		assert.equal(badKey.ok, false);
+		assert.equal(badKey.reason, 'bad_hmac');
+		const badSess = core.verifyRotationSeal(diskSeal, { key, expectedSessionKey: '0000000000000000' });
+		assert.equal(badSess.ok, false);
+		assert.equal(badSess.reason, 'session_mismatch');
+
+		// Kill switch still runs first on PreCompact.
+		kill.writeKillState({ repoRoot: root, claudeHome: home, mode: 'soft', reason: 'seal-kill', key });
+		const killedRes = core.handleMemoryHook(
+			{ hook_event_name: 'PreCompact', cwd: root, conversation_id: 'conv-seal-enf-01', rev: 43 },
+			{ provider: 'claude', claudeHome: home },
+		);
+		assert.equal(killedRes.ch1, 'mem:off(kill)');
+		assert.equal(killedRes.bytes, 0);
+	});
+});
+
+// why: guards U5 v2.7.3 PostToolUse/post_edit vendor-neutral Action Tap seam, failure-anchor pinning, secret scrubbing, and conversation_id fallback
+test('U5 v2.7.3 PostToolUse/post_edit Action Tap seam records scrubbed per-agent rows across vendor tools without blocking', async () => {
+	const core = await import(pathToFileURL(CORE_PATH).href);
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
+	const { root, home, commonDir } = makeRepoWithOriginMain({ memoryPromptRoute: 'enforce' });
+	const key = writeRedRunKey(contracts, root, home);
+	const memDir = path.join(commonDir, 'kit-memory');
+	fs.mkdirSync(memDir, { recursive: true });
+	fs.writeFileSync(path.join(memDir, 'scrub.local.json'), JSON.stringify({ patterns: ['LOCAL_TAP_TOKEN'] }));
+
+	withEnv({ KIT_CLAUDE_HOME: home }, () => {
+		// conversation_id fallback produces identical sessionKey as session_id.
+		const expectedSk = core.computeSessionKey('claude', 'conv-tap-001', root);
+		const cmdFail = core.handleMemoryHook(
+			{
+				hook_event_name: 'PostToolUse',
+				cwd: root,
+				conversation_id: 'conv-tap-001',
+				turnCount: 2,
+				tool_name: 'powershell',
+				tool_input: { command: `node --test auth.test.mjs --tok ${'ghp'}_${'1234567890'.repeat(3)}123456 LOCAL_TAP_TOKEN` },
+				exitCode: 1,
+				error: `AssertionError at ${['C:', 'Users', 'alice', 'repo', 'src', 'auth.mjs'].join('\\')}:42`,
+			},
+			{ provider: 'claude', claudeHome: home },
+		);
+		assert.equal(cmdFail.stage, 'post_edit');
+		assert.equal(cmdFail.sessionKey, expectedSk);
+		assert.equal(cmdFail.bytes, 0);
+		assert.equal(cmdFail.exitCode, 0);
+		assert.equal(cmdFail.ch1, 'mem:tap');
+		assert.equal(cmdFail.tapped, true);
+		assert.equal(cmdFail.actionTap.cat, 'cmd');
+		assert.equal(cmdFail.actionTap.failed, true);
+		assert.equal(cmdFail.actionTap.pinned, true);
+
+		// Vendor-neutral edit tool (Codex apply_patch), read tool, and unknown tool (100% visibility).
+		const editTap = core.handleMemoryHook(
+			{
+				event: 'post_edit',
+				cwd: root,
+				conversation_id: 'conv-tap-001',
+				tool_name: 'apply_patch',
+				tool_input: { file_path: 'src/auth.mjs' },
+				exitCode: 0,
+			},
+			{ provider: 'claude', claudeHome: home },
+		);
+		assert.equal(editTap.tapped, true);
+		assert.equal(editTap.actionTap.cat, 'edit');
+		assert.equal(editTap.actionTap.pinned, false);
+		assert.deepEqual(editTap.actionTap.files, ['src/auth.mjs']);
+
+		const otherTap = core.handleMemoryHook(
+			{
+				event: 'postTool',
+				cwd: root,
+				conversation_id: 'conv-tap-001',
+				tool_name: 'custom_vendor_tool',
+				exitCode: 0,
+			},
+			{ provider: 'claude', claudeHome: home },
+		);
+		assert.equal(otherTap.tapped, true);
+		assert.equal(otherTap.actionTap.cat, 'other');
+
+		const actionPath = path.join(memDir, core.ACTION_TAP_DIR, `agent-${expectedSk}.jsonl`);
+		assert.equal(fs.existsSync(actionPath), true);
+		const rawText = fs.readFileSync(actionPath, 'utf8');
+		for (const leak of ['ghp_', 'alice', 'LOCAL_TAP_TOKEN']) {
+			assert.equal(rawText.includes(leak), false, `action tap file must not leak ${leak}`);
+		}
+		const lines = rawText.trim().split('\n');
+		assert.equal(lines.length, 3);
+		for (const line of lines) {
+			assert.match(line, /^[\x20-\x7e]*$/);
+			assert.ok(Buffer.byteLength(line, 'utf8') <= core.ACTION_TAP_MAX_BYTES);
+			const row = JSON.parse(line);
+			assert.equal(contracts.verifyMemoryRow(row, key), true);
+		}
+
+		// recordMemHit accepts conversation_id fallback when shell env is absent.
+		const hitRes = core.recordMemHit({
+			repoRoot: root,
+			commonDir,
+			claudeHome: home,
+			adapter: 'claude',
+			conversation_id: 'conv-tap-001',
+			kind: 'mem:check',
+			mode: 'enforce',
+			key,
+		});
+		assert.equal(hitRes.ok, true);
+		assert.equal(hitRes.row.sk, contracts.deriveCanonicalSessionKey('claude', 'conv-tap-001'));
+	});
+});
+
+// why: guards U5 v2.7.3 PreInvocation workspace-signal peek seam (git-dirty + kit-unit-files.txt + explicit signals, zero false positives)
+test('U5 v2.7.3 PreInvocation workspace-signal peek wakes path-scoped cards on vague prompts with zero false positives', async () => {
+	const core = await import(pathToFileURL(CORE_PATH).href);
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
+	const { root, home, commonDir } = makeRepoWithOriginMain({ memoryPromptRoute: 'enforce' });
+	writeRedRunKey(contracts, root, home);
+
+	withEnv({ KIT_CLAUDE_HOME: home }, () => {
+		// 1. Clean repo + vague prompt abstains (0 B).
+		const cleanRes = core.handleMemoryHook(
+			{
+				hookEventName: 'PreInvocation',
+				cwd: root,
+				conversation_id: 'conv-peek-01',
+				prompt: 'Finish ticket #42 cleanly right now',
+			},
+			{ provider: 'agy', claudeHome: home },
+		);
+		assert.equal(cleanRes.stage, 'prompt');
+		assert.equal(cleanRes.bytes, 0);
+		assert.deepEqual(cleanRes.workspaceSignals, []);
+
+		// 2. Unrelated git-dirty backend file on vague prompt still abstains (0 false positives).
+		fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+		fs.writeFileSync(path.join(root, 'src', 'unrelated-backend.mjs'), 'export const x = 1;\n');
+		const fpRes = core.handleMemoryHook(
+			{
+				hookEventName: 'PreInvocation',
+				cwd: root,
+				conversation_id: 'conv-peek-01',
+				prompt: 'Finish ticket #42 cleanly right now',
+			},
+			{ provider: 'agy', claudeHome: home },
+		);
+		assert.equal(fpRes.bytes, 0, 'unrelated dirty file must not trigger false positive');
+		assert.deepEqual(fpRes.workspaceSignals, ['src/unrelated-backend.mjs']);
+
+		// 3. Target file dirty in git wakes repo-009 on the exact same vague prompt.
+		fs.mkdirSync(path.join(root, 'user', 'kit-tools'), { recursive: true });
+		fs.writeFileSync(path.join(root, 'user', 'kit-tools', 'memory-hook-core.mjs'), '// dirty\n');
+		const dirtyRes = core.handleMemoryHook(
+			{
+				hookEventName: 'PreInvocation',
+				cwd: root,
+				conversation_id: 'conv-peek-01',
+				prompt: 'Finish ticket #42 cleanly right now',
+			},
+			{ provider: 'agy', claudeHome: home },
+		);
+		assert.ok(dirtyRes.bytes > 0, 'PreInvocation workspace peek must wake repo-009 for dirty target file');
+		assert.match(dirtyRes.text, /repo-009/);
+		assert.equal(dirtyRes.workspaceSignals.includes('user/kit-tools/memory-hook-core.mjs'), true);
+
+		// 4. peekWorkspaceSignals reads kit-unit-files.txt and rejects traversal/absolute paths.
+		fs.writeFileSync(
+			path.join(commonDir, 'kit-unit-files.txt'),
+			'# comment\nedit: user/kit-tools/memory-adapters/agy.mjs\n../escape.txt\n/etc/passwd\n',
+		);
+		const peeked = core.peekWorkspaceSignals(root, {
+			commonDir,
+			gitPeek: false,
+			workspaceSignals: ['../bad.mjs', 'C:\\Windows\\evil.mjs', 'user/kit-tools/memory-hook-core.mjs'],
+		});
+		assert.deepEqual(peeked, [
+			'user/kit-tools/memory-hook-core.mjs',
+			'user/kit-tools/memory-adapters/agy.mjs',
+		]);
+	});
+});

@@ -70,7 +70,12 @@ test('rule-index.json quotes are operative, verbatim, <=500B, cleanly terminated
   const rpQuote = byId.get('re-plan-on-failure').quote;
   assert.match(rpQuote, /present options \(unlock and re-lock if needed\)/, 're-plan-on-failure keeps complete sentence');
   const dhQuote = byId.get('dual-horizon').quote;
-  assert.match(dhQuote, /\*\*accepted debt\*\*/, 'dual-horizon keeps complete sentence through accepted debt');
+  assert.match(dhQuote, /\*\*Temporary-fix gate:\*\*.*otherwise robust\./, 'dual-horizon uses complete verbatim Temporary-fix gate quote');
+  assert.match(dhQuote, /A pick a future version will FORCE to change is TEMPORARY;/, 'dual-horizon preserves TEMPORARY vs durable sentence');
+  const dhEntry = byId.get('dual-horizon');
+  for (const tok of ['current', 'design', 'end', 'fit', 'judg', 'recommend', 'stat', 'vers']) {
+    assert.ok(dhEntry.anchorTokens.includes(tok), `dual-horizon anchorTokens missing F1 token "${tok}"`);
+  }
   const frQuote = byId.get('failure-response').quote;
   assert.doesNotMatch(frQuote, /;\s*(?:\.\.\.|$)/, 'failure-response must not stop at semicolon');
   const vdcQuote = byId.get('visual-design-collaboration').quote;
@@ -88,15 +93,48 @@ test('rule-index.json quotes are operative, verbatim, <=500B, cleanly terminated
     'Primary rule: never ship unverified artifacts to production.',
     'If a mismatch appears, STOP immediately and escalate to the owner.',
     'Security keys remain on the backend proxy at all times.',
+    'A pick a future version forces to change is temporary and must name its retirement trigger.',
   ]);
   assert.match(synthQuote, /\bnever\b/i, 'independent never preserved');
   assert.match(synthQuote, /\bSTOP\b/, 'independent STOP preserved');
   assert.match(synthQuote, /\bSecurity\b/i, 'independent Security preserved');
+  assert.match(synthQuote, /\btemporary\b/i, 'independent temporary preserved');
 
   const sbCue = cuesDoc.cues.find((c) => c.rule === 'size-budgets');
   assert.match(sbCue.quotes.join(' '), /Security code is never a trim candidate/);
   const swCue = cuesDoc.cues.find((c) => c.rule === 'swarm-contract');
   assert.match(swCue.quotes.join(' '), /approve\.mjs/);
+  const dhCue = cuesDoc.cues.find((c) => c.rule === 'dual-horizon');
+  assert.match(dhCue.quotes[0], /^\*\*Temporary-fix gate:\*\*.*otherwise robust\.$/, 'dual-horizon cues.json quotes[0] must be complete verbatim sentence');
+  const dhWhen = new RegExp(dhCue.when, 'i');
+  for (const phrase of ['current-version fit', 'end-state fit', 'short-term option', 'long-term architecture', 'future version', 'temporary patch', 'accepted debt', 'dual-horizon']) {
+    assert.equal(dhWhen.test(phrase), true, `dual-horizon cue when must match "${phrase}"`);
+  }
+  for (const quiet of ['push back if you think this design is wrong', 'I have some ideas for the logo, we can do them later']) {
+    assert.equal(dhWhen.test(quiet), false, `dual-horizon cue when must stay quiet on "${quiet}"`);
+  }
+});
+
+// why: guards rule:dual-horizon, rule:preview-test, and rule:instruction-priority (U7 F1-F4 recall fixes stay verbatim in sources and built AGENTS.md)
+test('U7 F1-F4 fixes stay locked in evidence-and-failures.md, agents-head.md, core.md, and project/AGENTS.md', () => {
+  const efText = readText('rules/evidence-and-failures.md');
+  assert.match(efText, /^  dual-horizon:.*\bdesign\b.*\bfit\b.*\bcurrent-version\b.*\bend-state\b.*\bjudge\b.*\brecommend\b/m, 'dual-horizon tags include F1 tokens');
+  const dhSection = efText.slice(efText.indexOf('## Dual-Horizon Recommendations {#dual-horizon}'));
+  const dhSent1 = dhSection.split('\n\n')[1].split('. ')[0];
+  assert.match(dhSent1, /\*\*accepted debt\*\*/, 'dual-horizon Sentence 1 preserves accepted debt');
+  assert.match(dhSent1, /\btemporary\b/i, 'dual-horizon Sentence 1 promotes temporary');
+  const efBody = efText.replace(/^---[\s\S]*?---\n+/, '');
+  const projEfBody = readText('project/standards/evidence-and-failures.md').replace(/^<!--[^\n]*-->\n+/, '');
+  assert.equal(projEfBody, efBody, 'project/standards/evidence-and-failures.md body matches rules/evidence-and-failures.md');
+
+  for (const rel of ['rules/_parts/agents-head.md', 'project/AGENTS.md']) {
+    const text = readText(rel);
+    assert.ok(text.includes("the host's own build of the branch"), `${rel}: Non-Negotiable #10 must name "the host's own build of the branch"`);
+  }
+  for (const rel of ['rules/core.md', 'project/AGENTS.md']) {
+    const text = readText(rel);
+    assert.ok(text.includes('loses - **say so**.'), `${rel}: instruction-priority must bold **say so**`);
+  }
 });
 
 // why: guards rule:security-standards (vendor-parity security sentence and Chat-override boundary note stay verbatim in agents-head.md and project/AGENTS.md)
@@ -198,13 +236,13 @@ test('closeoutCue emits build-stage event with stage release once per newest rel
   assert.equal(rowsNoDash.length, 1, 'KIT_NO_DASHBOARD=1 must skip event emission');
 });
 
-// why: guards rule:size-budgets (project/AGENTS.md stays <= 19,796 B LF and <= 20,000 B cap; agents-head.md < 4,822 B LF)
-test('project/AGENTS.md LF byte length is <= 19,796 and <= 20,000 cap, agents-head.md < 4,822 B LF', () => {
+// why: guards rule:size-budgets (project/AGENTS.md stays <= 19,820 B LF and <= 20,000 B cap; agents-head.md < 4,822 B LF)
+test('project/AGENTS.md LF byte length is <= 19,820 and <= 20,000 cap, agents-head.md < 4,822 B LF', () => {
   const agentsLf = readText('project/AGENTS.md');
   const agentsLfBytes = Buffer.byteLength(agentsLf, 'utf8');
   const agentsCrlfBytes = Buffer.byteLength(agentsLf.replace(/\n/g, '\r\n'), 'utf8');
   const headLfBytes = Buffer.byteLength(readText('rules/_parts/agents-head.md'), 'utf8');
-  assert.ok(agentsLfBytes <= 19796, `project/AGENTS.md LF ${agentsLfBytes}B exceeds 19,796B target`);
+  assert.ok(agentsLfBytes <= 19820, `project/AGENTS.md LF ${agentsLfBytes}B exceeds 19,820B target`);
   assert.ok(agentsLfBytes <= 20000, `project/AGENTS.md LF ${agentsLfBytes}B exceeds 20,000B cap`);
   assert.ok(agentsCrlfBytes <= 20000, `project/AGENTS.md CRLF ${agentsCrlfBytes}B exceeds 20,000B cap`);
   assert.ok(headLfBytes < 4822, `rules/_parts/agents-head.md LF ${headLfBytes}B must be < 4,822B`);

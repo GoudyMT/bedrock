@@ -4004,3 +4004,183 @@ test('U10 #215 recall-arms parseArmsArgs takes --preflight-only with no --probe'
   assert.equal(p.preflightOnly, true);
   assert.equal(p.probe, null);
 });
+
+// why: guards rule:instruments-and-evals - catches checkHeadCiGreenForRecall blocking recall on the post-recall human-signoff check "Owner label for protected paths" while keeping all real CI checks fail-closed
+test('V273 U3: checkHeadCiGreenForRecall excludes human-signoff Owner label for protected paths without weakening real checks', async () => {
+  const r = await import(pathToFileURL(path.join(KIT_DIR_U10, 'scripts', 'recall.mjs')).href);
+  const sha = 'd'.repeat(40);
+  const tree = 'e'.repeat(64);
+  const ciTree = 'f'.repeat(64);
+  const fakeGh = (runs) => () => ({ status: 0, stdout: JSON.stringify([{ check_runs: runs }]) });
+
+  // kit-tests green + Owner label for protected paths failed -> allowed (no early owner signoff required).
+  const okWithOwnerRed = r.checkHeadCiGreenForRecall({
+    headSha: sha,
+    cwd: KIT_DIR_U10,
+    env: {},
+    run: fakeGh([
+      { id: 1, name: 'kit-tests (ubuntu-latest)', status: 'completed', conclusion: 'success' },
+      { id: 2, name: 'Owner label for protected paths', status: 'completed', conclusion: 'failure' },
+    ]),
+  });
+  assert.deepEqual([okWithOwnerRed.ok, okWithOwnerRed.ciGreenAtRecall, okWithOwnerRed.exitCode], [true, true, 0]);
+
+  // Case-insensitive match and in_progress status on the human-signoff check are also excluded.
+  const okWithOwnerPending = r.checkHeadCiGreenForRecall({
+    headSha: sha,
+    cwd: KIT_DIR_U10,
+    env: {},
+    run: fakeGh([
+      { id: 1, name: 'kit-tests', status: 'completed', conclusion: 'success' },
+      { id: 2, name: 'owner label for protected paths', status: 'in_progress', conclusion: null },
+    ]),
+  });
+  assert.equal(okWithOwnerPending.ok, true);
+
+  // Real CI check failure is still refused AND cannot be overridden by a cached green tree.
+  const common = kitTemp.makeTemp('u3-ci-owner-cache-');
+  const seedGreen = r.checkHeadCiGreenForRecall({
+    headSha: sha,
+    gradedTreeHash: tree,
+    ciTreeHash: ciTree,
+    commonDir: common,
+    cwd: KIT_DIR_U10,
+    env: {},
+    nowMs: 1000,
+    run: fakeGh([{ id: 1, name: 'kit-tests', status: 'completed', conclusion: 'success' }]),
+  });
+  assert.equal(seedGreen.ok, true);
+
+  const realFail = r.checkHeadCiGreenForRecall({
+    headSha: sha,
+    gradedTreeHash: tree,
+    ciTreeHash: ciTree,
+    commonDir: common,
+    cwd: KIT_DIR_U10,
+    env: {},
+    nowMs: 2000,
+    run: fakeGh([
+      { id: 1, name: 'kit-tests', status: 'completed', conclusion: 'success' },
+      { id: 2, name: 'Owner label for protected paths', status: 'completed', conclusion: 'failure' },
+      { id: 3, name: 'test-integrity', status: 'completed', conclusion: 'failure' },
+    ]),
+  });
+  assert.deepEqual([realFail.ok, realFail.code, realFail.exitCode], [false, 'CI_NOT_GREEN', 1]);
+
+  // Lookalike check name is NOT excluded (exact match only).
+  const lookalikeFail = r.checkHeadCiGreenForRecall({
+    headSha: sha,
+    cwd: KIT_DIR_U10,
+    env: {},
+    run: fakeGh([
+      { id: 1, name: 'kit-tests', status: 'completed', conclusion: 'success' },
+      { id: 2, name: 'Owner label for protected paths extra', status: 'completed', conclusion: 'failure' },
+    ]),
+  });
+  assert.equal(lookalikeFail.ok, false);
+
+  // Owner label check alone without kit-tests success is still refused.
+  const onlyOwner = r.checkHeadCiGreenForRecall({
+    headSha: sha,
+    cwd: KIT_DIR_U10,
+    env: {},
+    run: fakeGh([{ id: 2, name: 'Owner label for protected paths', status: 'completed', conclusion: 'failure' }]),
+  });
+  assert.equal(onlyOwner.ok, false);
+});
+
+// why: guards rule:instruments-and-evals - locks runArm classification in recall.mjs so released base arms never regress to cand and SECOND_SWEEP_LOCK / HEAD_BURN_CAP invariants hold
+test('V273 U3: recall.mjs locks runArm = noKit ? control : (isReleasedBaseKit ? base : cand) and preserves SECOND_SWEEP_LOCK and HEAD_BURN_CAP invariants', async () => {
+  const src = fs.readFileSync(path.join(KIT_DIR_U10, 'scripts', 'recall.mjs'), 'utf8');
+  assert.match(
+    src,
+    /const\s+runArm\s*=\s*noKit\s*\?\s*'control'\s*:\s*\(isReleasedBaseKit\s*\?\s*'base'\s*:\s*'cand'\)\s*;/,
+    'recall.mjs must classify runArm as control / base / cand',
+  );
+  assert.match(
+    src,
+    /reserveQuota\([^)]*\barm:\s*runArm\b/,
+    'reserveQuota must receive arm: runArm (never hardcoded cand)',
+  );
+
+  const r = await import(pathToFileURL(path.join(KIT_DIR_U10, 'scripts', 'recall.mjs')).href);
+  const head = 'a'.repeat(40);
+  const tree = 'b'.repeat(64);
+  const now = 500000;
+  const ledger = {
+    calls: [{ at: now - 1000, n: r.HEAD_BURN_CAP, headSha: head, gradedTreeHash: tree, arm: 'cand' }],
+    failedHeads: [],
+    failedRuns: [],
+    sweeps: [{ gradedTreeHash: tree, at: now - 2000, completedArms: 6 }],
+    sweepProgress: { [tree]: ['cand-1', 'cand-2', 'cand-3', 'cand-4', 'cand-5', 'cuesoff-1'] },
+  };
+
+  // Released base arm: exempt from both HEAD_BURN_CAP and SECOND_SWEEP_LOCK, still subject to DAY_CAP.
+  const baseDecision = r.quotaDecision({
+    ledger,
+    plannedCalls: 29,
+    headSha: head,
+    gradedTreeHash: tree,
+    arm: 'base',
+    fullSweep: true,
+    nowMs: now,
+    dayCap: 1000,
+  });
+  assert.equal(baseDecision.ok, true, 'base arm must bypass HEAD_BURN_CAP and SECOND_SWEEP_LOCK');
+  assert.equal(baseDecision.baseArmExempt, true);
+
+  const baseDayCap = r.quotaDecision({
+    ledger,
+    plannedCalls: 29,
+    headSha: head,
+    gradedTreeHash: tree,
+    arm: 'base',
+    fullSweep: true,
+    nowMs: now,
+    dayCap: r.HEAD_BURN_CAP + 10,
+  });
+  assert.equal(baseDayCap.ok, false, 'base arm must still respect DAY_CAP');
+  assert.equal(baseDayCap.code, 'DAY_CAP');
+
+  // Candidate arm: blocked by HEAD_BURN_CAP when at cap, and by SECOND_SWEEP_LOCK when under burn cap.
+  const candBurn = r.quotaDecision({
+    ledger,
+    plannedCalls: 29,
+    headSha: head,
+    gradedTreeHash: tree,
+    arm: 'cand',
+    fullSweep: true,
+    nowMs: now,
+    dayCap: 1000,
+  });
+  assert.equal(candBurn.ok, false);
+  assert.equal(candBurn.code, 'HEAD_BURN_CAP');
+  assert.equal(candBurn.baseArmExempt, false);
+
+  const candSweep = r.quotaDecision({
+    ledger: { ...ledger, calls: [] },
+    plannedCalls: 29,
+    headSha: head,
+    gradedTreeHash: tree,
+    arm: 'cand',
+    fullSweep: true,
+    nowMs: now,
+    dayCap: 1000,
+  });
+  assert.equal(candSweep.ok, false);
+  assert.equal(candSweep.code, 'SECOND_SWEEP_LOCK');
+
+  // Control arm (fullSweep: false as in fullSweep && !noKit): not blocked by SECOND_SWEEP_LOCK, not base-exempt.
+  const controlDecision = r.quotaDecision({
+    ledger: { ...ledger, calls: [] },
+    plannedCalls: 29,
+    headSha: head,
+    gradedTreeHash: tree,
+    arm: 'control',
+    fullSweep: false,
+    nowMs: now,
+    dayCap: 1000,
+  });
+  assert.equal(controlDecision.ok, true);
+  assert.equal(controlDecision.baseArmExempt, false);
+});

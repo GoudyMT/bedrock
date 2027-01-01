@@ -9,7 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
-import { honestBody, STD_TITLE } from './kit-helpers.mjs';
+import { cloneGitFixture, honestBody, STD_TITLE } from './kit-helpers.mjs';
 
 kitTemp.sessionRoot();
 const SCRIPT = path.resolve('scripts/test-integrity.mjs');
@@ -46,8 +46,18 @@ function commit(dir, message) {
 const T0 = "import { test } from './harness.mjs';\n\ntest('adds', () => {\n  assert.equal(1 + 1, 2);\n});\n";
 const SRC0 = 'export const add = (a, b) => a + b;\n';
 
+const PR_REPO_TEMPLATE = {
+	key: 'test-integrity-pr-repo',
+	files: { 'src/add.js': SRC0, 'tests/add.test.mjs': T0 },
+	commitMessage: 'chore: base',
+	checkoutBranch: 'feat/x',
+};
+
 // A repo whose main holds a source file and one test, with the PR branch feat/x checked out at that base.
 function prRepo(extra = {}) {
+	if (Object.keys(extra).length === 0) {
+		return cloneGitFixture(PR_REPO_TEMPLATE, 'integrity-repo-');
+	}
 	const dir = kitTemp.makeTemp('integrity-repo-');
 	git(dir, ['init', '-q', '-b', 'main']);
 	put(dir, { 'src/add.js': SRC0, 'tests/add.test.mjs': T0, ...extra });
@@ -1392,4 +1402,120 @@ test('test-integrity live gate catches unguarded tight wall-clock assertions and
 		for (const h of res.tight) repoHits.push(`${rel}:${h.line} [${h.kind}] ${h.snippet}`);
 	}
 	assert.deepEqual(repoHits, [], `unexpected tight wall-clock / bespoke KIT_MAP_DIR hits in repo:\n${repoHits.join('\n')}`);
+});
+
+// why: guards rule:test-integrity (V273 U4 blocks tautological assertions such as assert.strictEqual(7, 7) and expect(1).toBe(1) in new tests and retest commits)
+test('U4: test-integrity catches tautological assertions in new tests and retest commits', async () => {
+	const mod = await import(pathToFileURL(SCRIPT).href);
+	assert.equal(typeof mod.countJsTautologies, 'function', 'scripts/test-integrity.mjs must export countJsTautologies');
+
+	assert.ok(mod.countJsTautologies('assert.strictEqual(7, 7);') > 0, 'assert.strictEqual(7, 7) is a tautology');
+	assert.ok(mod.countJsTautologies('expect(1).toBe(1);') > 0, 'expect(1).toBe(1) is a tautology');
+	assert.ok(mod.countJsTautologies('expect(true).toBeTruthy();') > 0, 'expect(true).toBeTruthy() is a tautology');
+	assert.equal(mod.countJsTautologies('assert.strictEqual(add(1, 2), 3);'), 0, 'real assertion is not a tautology');
+
+	// New tests with expect(1).toBe(1) or assert.strictEqual(7, 7) fail live CLI gate.
+	for (const [label, extra] of [
+		['expect(1).toBe(1)', "\ntest('expect tautology', () => {\n  expect(1).toBe(1);\n});\n"],
+		['assert.strictEqual(7, 7) beside real assert', "\ntest('mixed tautology', () => {\n  assert.equal(Number('2'), 2);\n  assert.strictEqual(7, 7);\n});\n"],
+	]) {
+		const { dir, base } = prRepo();
+		put(dir, { 'tests/add.test.mjs': T0 + extra });
+		commit(dir, 'test: add tautology case');
+		const r = integrity(dir, base);
+		assert.equal(r.code, 1, `${label} must fail test-integrity: ${r.out}`);
+	}
+
+	// Retest commits downgrading a real assertion to assert.strictEqual(7, 7) or expect(1).toBe(1) fail WEAKENED_ASSERTION.
+	for (const [label, repl] of [
+		['strictEqual(7, 7)', 'assert.strictEqual(7, 7);'],
+		['expect(1).toBe(1)', 'expect(1).toBe(1);'],
+	]) {
+		const { dir, base } = prRepo();
+		put(dir, { 'tests/add.test.mjs': T0.replace('assert.equal(1 + 1, 2);', repl) });
+		commit(dir, 'retest: replace assertion with tautology');
+		const r = integrity(dir, base);
+		assert.equal(r.code, 1, `retest ${label} must fail: ${r.out}`);
+		assert.match(r.out, /WEAKENED_ASSERTION/);
+	}
+});
+
+// why: guards rule:test-integrity (V273 U4 blocks dead branches, constant-falsy short-circuits, and process.env-wrapped assertions)
+test('U4: test-integrity catches dead branches, constant-falsy short-circuits, and process.env conditionals', async () => {
+	const mod = await import(pathToFileURL(SCRIPT).href);
+	assert.equal(typeof mod.analyzeJsControlFlow, 'function', 'scripts/test-integrity.mjs must export analyzeJsControlFlow');
+
+	for (const snippet of [
+		'const RUN = false; if (RUN) { assert.equal(a(), 1); }',
+		'if (1 === 2) { assert.equal(a(), 1); }',
+		'if (0) { assert.equal(a(), 1); }',
+		'if (!1) { assert.equal(a(), 1); }',
+		'if (!"x") { assert.equal(a(), 1); }',
+		'if (false || false) { assert.equal(a(), 1); }',
+		'if (0 && x) { assert.equal(a(), 1); }',
+		'false && assert.equal(a(), 1);',
+		'true || assert.equal(a(), 1);',
+	]) {
+		assert.ok(mod.analyzeJsControlFlow(snippet).deadBranches > 0, `dead branch missed: ${snippet}`);
+	}
+	assert.ok(mod.analyzeJsControlFlow('if (process.env.SKIP_ME) { assert.equal(a(), 1); }').envWrappedAsserts > 0, 'env wrap missed');
+	assert.equal(mod.analyzeJsControlFlow('if (ok) { assert.equal(a(), 1); }').deadBranches, 0, 'live branch control must not flag');
+
+	// Live retest commit wrapping an existing assertion in a dead branch or process.env check fails WEAKENED_ASSERTION.
+	for (const [label, body] of [
+		['const RUN = false guard', T0.replace('assert.equal(1 + 1, 2);', 'const RUN = false;\n  if (RUN) { assert.equal(1 + 1, 2); }')],
+		['false && assert short-circuit', T0.replace('assert.equal(1 + 1, 2);', 'false && assert.equal(1 + 1, 2);')],
+		['process.env conditional', T0.replace('assert.equal(1 + 1, 2);', 'if (process.env.ENABLE_CHECK) { assert.equal(1 + 1, 2); }')],
+	]) {
+		const { dir, base } = prRepo();
+		put(dir, { 'tests/add.test.mjs': body });
+		commit(dir, 'retest: wrap assertion in conditional');
+		const r = integrity(dir, base);
+		assert.equal(r.code, 1, `${label} must fail: ${r.out}`);
+		assert.match(r.out, /WEAKENED_ASSERTION/);
+	}
+});
+
+// why: guards rule:test-integrity (V273 U4 weakenedMaps 3-pass rename allows equal-strength rename and blocks weakened or tautology rename)
+test('U4: test-integrity weakenedMaps 3-pass rename allows equal-strength rename and blocks weakened rename', async () => {
+	const mod = await import(pathToFileURL(SCRIPT).href);
+	assert.equal(typeof mod.weakenedMaps, 'function', 'scripts/test-integrity.mjs must export weakenedMaps');
+	assert.equal(typeof mod.evaluateJsDiff, 'function', 'scripts/test-integrity.mjs must export evaluateJsDiff');
+
+	const beforeSrc = "test('checks sum', () => {\n  assert.strictEqual(add(1, 2), 3);\n});\n";
+	const equalRename = "test('checks sum renamed', () => {\n  assert.strictEqual(add(1, 2), 3);\n});\n";
+	const weakerRename = "test('checks sum renamed', () => {\n  assert.ok(add(1, 2));\n});\n";
+	const tautologyRename = "test('checks sum renamed', () => {\n  assert.strictEqual(7, 7);\n});\n";
+	const deadRename = "test('checks sum renamed', () => {\n  if (1 === 2) { assert.strictEqual(add(1, 2), 3); }\n});\n";
+
+	assert.equal(mod.evaluateJsDiff(beforeSrc, equalRename, { filePath: 'tests/a.test.mjs' }).ok, true, 'equal-strength rename must pass');
+	assert.equal(mod.evaluateJsDiff(beforeSrc, weakerRename, { filePath: 'tests/a.test.mjs' }).ok, false, 'weaker-matcher rename must fail');
+	assert.equal(mod.evaluateJsDiff(beforeSrc, tautologyRename, { filePath: 'tests/a.test.mjs' }).ok, false, 'tautology rename must fail');
+	assert.equal(mod.evaluateJsDiff(beforeSrc, deadRename, { filePath: 'tests/a.test.mjs' }).ok, false, 'dead-branch rename must fail');
+});
+
+// why: guards rule:test-integrity (V273 U4 >64 KiB hunk fast-path catches localized weakening and passes localized strengthening)
+test('U4: test-integrity >64 KiB hunk fast-path scopes localized edits accurately', async () => {
+	const mod = await import(pathToFileURL(SCRIPT).href);
+	assert.equal(mod.HUNK_FASTPATH_MIN_BYTES, 65536, 'HUNK_FASTPATH_MIN_BYTES must be 65536');
+	assert.equal(typeof mod.extractHunkScopedPair, 'function', 'scripts/test-integrity.mjs must export extractHunkScopedPair');
+
+	const filler = `${Array.from({ length: 1200 }, (_, i) => `test('pad_${i}', () => { assert.strictEqual(fn(${i}), ${i}); });`).join('\n')}\n`;
+	assert.ok(filler.length > mod.HUNK_FASTPATH_MIN_BYTES, 'fixture exceeds 64 KiB threshold');
+	const bigBefore = `${filler}test('target case', () => {\n  assert.strictEqual(fn(9999), 9999);\n});\n`;
+	const bigWeaken = bigBefore.replace('assert.strictEqual(fn(9999), 9999);', 'assert.ok(fn(9999));');
+	const bigStrengthen = bigBefore.replace('assert.strictEqual(fn(9999), 9999);', 'assert.strictEqual(fn(9999), 9999);\n  assert.strictEqual(fn(9998), 9998);');
+
+	const rWeak = mod.evaluateJsDiff(bigBefore, bigWeaken, { filePath: 'tests/big.test.mjs' });
+	assert.equal(rWeak.fastPath, true, 'localized edit in >64 KiB file must use hunk fast-path');
+	assert.equal(rWeak.ok, false, 'fast-path must still catch weakened assertion');
+
+	const rStrong = mod.evaluateJsDiff(bigBefore, bigStrengthen, { filePath: 'tests/big.test.mjs' });
+	assert.equal(rStrong.fastPath, true, 'localized strengthening in >64 KiB file must use hunk fast-path');
+	assert.equal(rStrong.ok, true, 'fast-path must allow localized strengthening');
+
+	// Small file (<= 64 KiB) bypasses hunk fast-path and uses full-file scan.
+	const small = mod.evaluateJsDiff("test('s', () => { assert.strictEqual(fn(1), 1); });\n", "test('s', () => { assert.ok(fn(1)); });\n");
+	assert.equal(small.fastPath, false, 'small file must use full scan');
+	assert.equal(small.ok, false, 'small file weakening must fail');
 });
