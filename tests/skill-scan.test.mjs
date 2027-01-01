@@ -773,6 +773,7 @@ test('ui-craft six-gap closure, design principles/subsystem goals, and 14KB caps
 
   // rules/design-and-ux.md keeps its when: line and mirrors cleanly into project/.claude/rules/design-and-ux.md.
   const ruleSrc = read('rules/design-and-ux.md');
+  // pin: 3 frozen text (design-and-ux.md frontmatter when: line)
   assert.match(ruleSrc, /^when: Before visual\/UX decisions or opening UI files\.$/m);
   const ruleBody = ruleSrc.replace(/^---[\s\S]*?---\r?\n/, '').trimStart();
   const ruleMirror = read('project/.claude/rules/design-and-ux.md');

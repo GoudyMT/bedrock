@@ -1417,6 +1417,7 @@ test('K549 and C5 agent-model: create_threads is judged per thread, log mode onl
 		const hookDir = path.join(root, 'kit-hooks');
 		fs.mkdirSync(hookDir);
 		fs.copyFileSync(AGENT_MODEL_HOOK, path.join(hookDir, 'agent-model.cjs'));
+		fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(hookDir, 'hook-shadow-core.cjs'));
 		if (mode === 'enforce') fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
 		else for (const f of ['hold-mode.cjs', 'holds.json']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hookDir, f));
 		fs.mkdirSync(path.join(root, 'kit-tools'));
@@ -1547,6 +1548,7 @@ test('R2-F6 and R2-F8 agent-model: a top-level vs per-thread conflict is refused
 		const hookDir = path.join(root, 'kit-hooks');
 		fs.mkdirSync(hookDir);
 		fs.copyFileSync(AGENT_MODEL_HOOK, path.join(hookDir, 'agent-model.cjs'));
+		fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(hookDir, 'hook-shadow-core.cjs'));
 		fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
 		fs.mkdirSync(path.join(root, 'kit-tools'));
 		fs.copyFileSync(path.resolve('user/kit-tools/model-table.mjs'), path.join(root, 'kit-tools', 'model-table.mjs'));
@@ -1837,7 +1839,7 @@ test('Pre-PR sweep U2: TIER2_OFFLOAD_EXEMPT overrides valid licences and handBac
 	const hookDir = path.join(root, 'kit-hooks');
 	fs.mkdirSync(hookDir);
 	fs.copyFileSync(AGENT_MODEL_HOOK, path.join(hookDir, 'agent-model.cjs'));
-	for (const f of ['hold-mode.cjs', 'holds.json']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hookDir, f));
+	for (const f of ['hold-mode.cjs', 'holds.json', 'hook-shadow-core.cjs']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hookDir, f));
 	fs.mkdirSync(path.join(root, 'kit-tools'));
 	fs.copyFileSync(path.resolve('user/kit-tools/model-table.mjs'), path.join(root, 'kit-tools', 'model-table.mjs'));
 	const hookCopy = path.join(hookDir, 'agent-model.cjs');

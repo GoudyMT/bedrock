@@ -361,6 +361,7 @@ function runHookRaw(prompt, { type = 'checker', mode = 'log' } = {}) {
 	assert.ok(fs.existsSync(AGENT_MODEL), 'agent-model.cjs exists');
 	const hookDir = tmp('flow-hook-');
 	fs.copyFileSync(AGENT_MODEL, path.join(hookDir, 'agent-model.cjs'));
+	fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(hookDir, 'hook-shadow-core.cjs'));
 	fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), `'use strict';\nmodule.exports = { mode() { return ${JSON.stringify(mode)}; } };\n`);
 	const config = tmp('flow-config-');
 	for (const t of ['checker', 'builder']) put(config, `agents/${t}.md`, `---\nname: ${t}\nmodel: opus\n---\nrole\n`);

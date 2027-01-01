@@ -2954,7 +2954,7 @@ test('agent-model.cjs verifies HMAC gateRunnerAuthorized before roundGate and de
 	const home = fs.realpathSync.native(kitTemp.makeTemp('u2-home-'));
 	for (const d of ['kit-hooks', 'kit-tools']) fs.cpSync(path.resolve('user', d), path.join(home, d), { recursive: true });
 	fs.mkdirSync(path.join(home, 'scripts'), { recursive: true });
-	for (const f of ['test-integrity.mjs', 'spawn-check.mjs']) fs.copyFileSync(path.resolve('scripts', f), path.join(home, 'scripts', f));
+	for (const f of ['test-integrity.mjs', 'spawn-check.mjs', 'script-util-core.mjs']) fs.copyFileSync(path.resolve('scripts', f), path.join(home, 'scripts', f));
 	fs.rmSync(path.join(home, 'kit-hooks', 'holds.json'), { force: true });
 	fs.mkdirSync(path.join(home, 'agents'), { recursive: true });
 	for (const [name, model] of Object.entries({ checker: 'opus', builder: 'haiku', tester: 'sonnet' })) fs.writeFileSync(path.join(home, 'agents', `${name}.md`), `---\nname: ${name}\nmodel: ${model}\n---\nrole\n`);

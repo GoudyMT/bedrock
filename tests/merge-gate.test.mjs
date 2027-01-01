@@ -76,6 +76,9 @@ function setup() {
 		fs.mkdirSync(path.join(config, 'skills', s), { recursive: true });
 		fs.copyFileSync(path.join(KIT, 'user/skills', s, 'audit.mjs'), path.join(config, 'skills', s, 'audit.mjs'));
 	}
+	if (fs.existsSync(path.join(KIT, 'user/skills/skill-path-core.mjs'))) {
+		fs.copyFileSync(path.join(KIT, 'user/skills/skill-path-core.mjs'), path.join(config, 'skills', 'skill-path-core.mjs'));
+	}
 	// The release-notes audit starts git through the helper install lays beside the PR audits (build 23).
 	if (fs.existsSync(path.join(KIT, 'user/kit-tools/audits/safe-spawn.cjs'))) {
 		fs.mkdirSync(path.join(config, 'kit-tools', 'audits'), { recursive: true });

@@ -86,6 +86,7 @@ test('S2 agent-model logs resolved model rather than null on warm-lane policy ho
 	const hookDir = path.join(cfg, 'kit-hooks');
 	fs.mkdirSync(hookDir, { recursive: true });
 	fs.copyFileSync(path.resolve('user/kit-hooks/agent-model.cjs'), path.join(hookDir, 'agent-model.cjs'));
+	fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(hookDir, 'hook-shadow-core.cjs'));
 	fs.copyFileSync(path.resolve('user/kit-hooks/hold-mode.cjs'), path.join(hookDir, 'hold-mode.cjs'));
 	fs.writeFileSync(path.join(hookDir, 'holds.json'), JSON.stringify({ holds: [
 		{ id: 'agent-model', hook: 'agent-model.cjs', mode: 'log', tier: 'process' },

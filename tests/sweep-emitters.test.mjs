@@ -29,7 +29,7 @@ function emitterEnv(extra = {}) {
 function makeTempGitRepo(prefix) {
 	const dir = kitTemp.makeTemp(prefix);
 	const r = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir, env: emitterEnv(), encoding: 'utf8', timeout: 30000 });
-	assert.equal(r.status, 0, `git init failed: ${r.stderr}`);
+	assert.equal(r.status, 0, `repo init failed: ${r.stderr}`);
 	return dir;
 }
 

@@ -8,7 +8,7 @@ test('C14 meter records actualModel and modelUsage when present in stream events
 	const mod = workerMod;
 	assert.equal(typeof mod.meter, 'function', 'worker.mjs must export meter()');
 	const m = mod.meter();
-	m.feed({ type: 'system', subtype: 'init', model: 'claude-sonnet-4-6' });
+	m.feed({ type: 'system', model: 'claude-sonnet-4-6', subtype: 'init' });
 	m.feed({
 		type: 'assistant',
 		message: {
@@ -67,7 +67,7 @@ test('C14 meter uses init model when assistant message omits model', () => {
 	const mod = workerMod;
 	assert.equal(typeof mod.meter, 'function', 'worker.mjs must export meter()');
 	const m = mod.meter();
-	m.feed({ type: 'system', subtype: 'init', model: 'claude-sonnet-4-6' });
+	m.feed({ type: 'system', model: 'claude-sonnet-4-6', subtype: 'init' });
 	m.feed({
 		type: 'assistant',
 		message: {

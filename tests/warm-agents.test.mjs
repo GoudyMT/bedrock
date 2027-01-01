@@ -70,10 +70,8 @@ function guardRun(cwd, s, tool_name, tool_input) {
 	for (const f of ['guard.cjs', 'owner-proof.cjs', 'task-gate.cjs', 'guard-outward.cjs', 'guard-delete.cjs', 'guard-read.cjs', 'owner-yes.cjs']) fs.copyFileSync(path.resolve('project/.claude', f), path.join(dir, f));
 	const cfg = kitTemp.makeTemp('warm-cfg-');
 	fs.mkdirSync(path.join(cfg, 'kit-hooks'));
-	for (const f of ['agent-model.cjs', 'hold-mode.cjs', 'holds.json', 'safe-spawn.cjs']) if (fs.existsSync(path.join(HOOK_DIR, f))) fs.copyFileSync(path.join(HOOK_DIR, f), path.join(cfg, 'kit-hooks', f));
-	fs.mkdirSync(path.join(cfg, 'kit-tools'));
-	if (fs.existsSync(WARM)) fs.copyFileSync(WARM, path.join(cfg, 'kit-tools', 'warm.mjs'));
-	fs.copyFileSync(path.resolve('user/kit-tools/tool-helpers.cjs'), path.join(cfg, 'kit-tools', 'tool-helpers.cjs'));
+	for (const f of ['agent-model.cjs', 'hold-mode.cjs', 'holds.json', 'safe-spawn.cjs', 'hook-shadow-core.cjs']) if (fs.existsSync(path.join(HOOK_DIR, f))) fs.copyFileSync(path.join(HOOK_DIR, f), path.join(cfg, 'kit-hooks', f));
+	fs.cpSync(path.resolve('user/kit-tools'), path.join(cfg, 'kit-tools'), { recursive: true });
 	const files = {};
 	for (const f of fs.readdirSync(path.join(cfg, 'kit-hooks'))) files[`kit-hooks/${f}`] = require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(cfg, 'kit-hooks', f))).digest('hex');
 	fs.writeFileSync(path.join(cfg, 'kit-install.json'), JSON.stringify({ files }));

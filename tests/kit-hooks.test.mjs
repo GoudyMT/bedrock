@@ -970,6 +970,7 @@ test('the folder gate finds its own config folder, reads a project from its top,
   const home = makeTemp('cfg-');
   fs.mkdirSync(path.join(home, 'kit-hooks'));
   fs.copyFileSync(path.resolve('user/kit-hooks/kit-gate.cjs'), path.join(home, 'kit-hooks', 'kit-gate.cjs'));
+  if (fs.existsSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'))) fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(home, 'kit-hooks', 'hook-shadow-core.cjs'));
   if (fs.existsSync(path.resolve('user/kit-hooks/safe-spawn.cjs'))) fs.copyFileSync(path.resolve('user/kit-hooks/safe-spawn.cjs'), path.join(home, 'kit-hooks', 'safe-spawn.cjs')); // build 23: git runs through it; missing only on a base from before it
   fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: 'node', args: ['kit-tools/kit-launch.cjs'] }] }] } }));
   const env = { ...process.env };
@@ -1003,6 +1004,7 @@ test('the folder gate names a launcher node that is gone, and only that', () => 
   fs.mkdirSync(path.join(home, 'kit-hooks'));
   fs.mkdirSync(path.join(home, 'kit-tools'));
   fs.copyFileSync(path.resolve('user/kit-hooks/kit-gate.cjs'), path.join(home, 'kit-hooks', 'kit-gate.cjs'));
+  if (fs.existsSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'))) fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(home, 'kit-hooks', 'hook-shadow-core.cjs'));
   if (fs.existsSync(path.resolve('user/kit-hooks/safe-spawn.cjs'))) fs.copyFileSync(path.resolve('user/kit-hooks/safe-spawn.cjs'), path.join(home, 'kit-hooks', 'safe-spawn.cjs')); // build 23: git runs through it; missing only on a base from before it
   fs.writeFileSync(path.join(home, 'kit-tools', 'kit-launch.cjs'), 'module.exports = 1;\n');
   const wired = { hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: 'node', args: ['kit-tools/kit-launch.cjs'] }] }] } };
@@ -1716,7 +1718,7 @@ test('plugin-launch with a high role hook crashing on Stop exits 0 silently when
   const real = (f) => fs.readFileSync(path.resolve('user', f), 'utf8');
   const files = {
     'launch.cjs': '// stub\n', 'hooks/hooks.json': '{}\n', 'roles.json': JSON.stringify({ builder: { Stop: ['edit-fence.cjs'] } }), 'kit-install.json': '{}\n',
-    'kit-tools/kit-launch.cjs': '// stub\n', 'kit/project/.claude/guard.cjs': '// stub\n', 'kit-hooks/edit-fence.cjs': 'process.exit(3);\n',
+    'kit-tools/kit-launch.cjs': '// stub\n', 'kit-tools/kit-tools-util-core.mjs': real('kit-tools/kit-tools-util-core.mjs'), 'kit/project/.claude/guard.cjs': '// stub\n', 'kit-hooks/edit-fence.cjs': 'process.exit(3);\n',
     'kit-hooks/hook-error.cjs': real('kit-hooks/hook-error.cjs'), 'kit-hooks/hold-mode.cjs': real('kit-hooks/hold-mode.cjs'),
     'kit-hooks/holds.json': JSON.stringify({ holds: [{ id: 'edit-fence', hook: 'edit-fence.cjs', mode: 'enforce', tier: 'high' }] }),
     'plugin-launch.cjs': real('kit-tools/plugin-launch.cjs'),
@@ -2251,7 +2253,7 @@ test('guard.cjs enforces mid-session user-hook SHA deny, Workflow/Skill/swarm/cr
   const hooks = path.join(cfg, 'kit-hooks');
   fs.mkdirSync(hooks, { recursive: true });
   const stamps = {};
-  for (const f of ['holds.json', 'hook-error.cjs', 'hold-mode.cjs', 'call-cap.cjs', 'prices.cjs', 'safe-spawn.cjs', 'grounding.cjs']) {
+  for (const f of ['holds.json', 'hook-error.cjs', 'hold-mode.cjs', 'call-cap.cjs', 'hook-shadow-core.cjs', 'prices.cjs', 'safe-spawn.cjs', 'grounding.cjs']) {
     fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hooks, f));
     stamps[`kit-hooks/${f}`] = crypto.createHash('sha256').update(fs.readFileSync(path.join(hooks, f))).digest('hex');
   }
@@ -2312,7 +2314,7 @@ test('guard.cjs enforces mid-session user-hook SHA deny, Workflow/Skill/swarm/cr
   const shooks = path.join(scfg, 'kit-hooks');
   fs.mkdirSync(shooks, { recursive: true });
   const sstamps = {};
-  for (const f of ['holds.json', 'hook-error.cjs', 'hold-mode.cjs', 'call-cap.cjs', 'prices.cjs', 'safe-spawn.cjs']) {
+  for (const f of ['holds.json', 'hook-error.cjs', 'hold-mode.cjs', 'call-cap.cjs', 'hook-shadow-core.cjs', 'prices.cjs', 'safe-spawn.cjs']) {
     fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(shooks, f));
     sstamps[`kit-hooks/${f}`] = crypto.createHash('sha256').update(fs.readFileSync(path.join(shooks, f))).digest('hex');
   }
@@ -2527,7 +2529,7 @@ test('fail-closed: missing or tampered security user hook mid-session or unreada
     const hooks = path.join(cfg, 'kit-hooks');
     fs.mkdirSync(hooks, { recursive: true });
     const files = {};
-    for (const f of ['holds.json', 'hook-error.cjs', 'hold-mode.cjs', 'call-cap.cjs', 'prices.cjs', 'safe-spawn.cjs', 'grounding.cjs']) {
+    for (const f of ['holds.json', 'hook-error.cjs', 'hold-mode.cjs', 'call-cap.cjs', 'hook-shadow-core.cjs', 'prices.cjs', 'safe-spawn.cjs', 'grounding.cjs']) {
       fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hooks, f));
       files[`kit-hooks/${f}`] = crypto.createHash('sha256').update(fs.readFileSync(path.join(hooks, f))).digest('hex');
     }
@@ -3439,6 +3441,7 @@ test('K539 mirrored approve.mjs and audit.mjs refuse .agents decoys and resolve 
 	fs.mkdirSync(path.dirname(mirrorAudit), { recursive: true });
 	fs.copyFileSync(path.resolve('user/skills/pre-pr-sweep/approve.mjs'), mirrorApprove);
 	fs.copyFileSync(path.resolve('user/skills/release-notes/audit.mjs'), mirrorAudit);
+	fs.copyFileSync(path.resolve('user/skills/skill-path-core.mjs'), path.join(agentsDir, 'skills', 'skill-path-core.mjs'));
 	const sentinel = path.join(repo, 'decoy-hit.txt');
 	const trip = `require('node:fs').writeFileSync(${JSON.stringify(sentinel)}, 'hit'); throw new Error('decoy');\n`;
 	const tripEsm = `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(sentinel)}, 'hit'); throw new Error('decoy');\n`;
@@ -3587,6 +3590,7 @@ test('K539 mirrored approve.mjs and audit.mjs refuse .agents decoys and resolve 
 		const altSlots = path.join(altRoot, 'skills', 'pre-pr-sweep', 'slots.mjs');
 		fs.mkdirSync(path.dirname(altApprove), { recursive: true });
 		fs.copyFileSync(path.resolve('user/skills/pre-pr-sweep/approve.mjs'), altApprove);
+		fs.copyFileSync(path.resolve('user/skills/skill-path-core.mjs'), path.join(altRoot, 'skills', 'skill-path-core.mjs'));
 		fs.writeFileSync(altSlots, tripEsm);
 		fs.writeFileSync(path.join(altRoot, 'kit-install.json'), '{"version":"1.56.1"}\n');
 		for (const [rel, body] of [['kit-tools/handoff.mjs', tripEsm], ['kit-tools/model-table.mjs', tripEsm], ['kit-tools/owner-yes.cjs', trip], ['kit-tools/audits/safe-spawn.cjs', trip], ['kit-hooks/prices.cjs', trip]]) {
@@ -3604,6 +3608,7 @@ test('K539 mirrored approve.mjs and audit.mjs refuse .agents decoys and resolve 
 	const hookMirrorApprove = path.join(hookRepo, '.agents', 'skills', 'pre-pr-sweep', 'approve.mjs');
 	fs.mkdirSync(path.dirname(hookMirrorApprove), { recursive: true });
 	fs.copyFileSync(path.resolve('user/skills/pre-pr-sweep/approve.mjs'), hookMirrorApprove);
+	fs.copyFileSync(path.resolve('user/skills/skill-path-core.mjs'), path.join(hookRepo, '.agents', 'skills', 'skill-path-core.mjs'));
 	const contractPath = path.join(hookRepo, 'contract.json');
 	fs.writeFileSync(contractPath, JSON.stringify({
 		tier: 'launch gate',
@@ -3733,8 +3738,11 @@ test('lean v4 checks the stripped page in order and reads VERSION from the git r
 	});
 	assert.match(`${refused.stderr}`, /hookFault/);
 	assert.deepEqual(fs.readdirSync(path.join(real, 'scratch')), []);
-	for (const file of ['project/.claude/pr-body-audit-lean.mjs', 'project/.claude/pr-body-audit.mjs', 'project/.claude/release-check.mjs', 'scripts/build-record.mjs']) {
+	for (const file of ['project/.claude/pr-body-audit-core.mjs', 'scripts/build-record.mjs']) {
 		assert.match(read(path.resolve(file)), /const m = \/\^v\?\(\\d\+\)\\\.\(\\d\+\)\\\.\(\\d\+\)\$\/\.exec\(String\(ver \?\? ''\)\)/);
+	}
+	for (const file of ['project/.claude/pr-body-audit-lean.mjs', 'project/.claude/pr-body-audit.mjs', 'project/.claude/release-check.mjs']) {
+		assert.match(read(path.resolve(file)), /from '\.\/pr-body-audit-core\.mjs'/);
 	}
 });
 

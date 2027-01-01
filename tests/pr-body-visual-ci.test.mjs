@@ -50,6 +50,7 @@ test('live-PNG parity check is present in U14 owner-tty patch or applied pr-body
   const auditPath = path.join(REPO_ROOT, 'project', '.claude', 'pr-body-audit.mjs');
   if (fs.existsSync(patchPath)) {
     const patch = fs.readFileSync(patchPath, 'utf8').replace(/\r\n/g, '\n');
+    // pin: 1 a machine reads it (git diff header)
     assert.match(patch, /^diff --git a\/project\/\.claude\/pr-body-audit\.mjs b\/project\/\.claude\/pr-body-audit\.mjs$/m);
     assert.match(patch, /\+.*live PNG parity/i, 'patch must add live PNG parity check row');
     assert.match(patch, /\+.*mockup-only \.svg/i, 'patch must block mockup-only .svg embeds');

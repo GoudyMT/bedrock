@@ -304,6 +304,7 @@ test('the gate holds a PR to the bar of its own keys, not the base\'s', () => {
   const version = (n, median) => '<!-- recall v' + n + ' -->\nPass: median ' + median + ' of 14.\n\n';
   git('init', '-q', '-b', 'main');
   put('scripts/recall.mjs', read(RECALL));
+  put('scripts/script-util-core.mjs', read(path.resolve('scripts/script-util-core.mjs')));
   put('docs/evals/recall-scorer-brief.md', 'Current version: v1\n');
   put(KEYS, 'Current version: v3\n\n' + version(3, 5));
   put(SCORES, '# Scores\n');
