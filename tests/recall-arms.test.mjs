@@ -1288,6 +1288,8 @@ test('#224-C2: live --second-sweep exits 1 SECOND_SWEEP_LOCK before the login pr
 // why: guards rule:security-standards - unified run-slot indexer catches .behave dirs, .ckpt.json, control-/cuesoff-, or KIT/reports/evals split-brain causing silent overwrite of paid runs
 test('U11: unified slot indexer counts .md, .behave, .ckpt.json, control-, and cuesoff- across outDir and KIT/reports/evals', async () => {
 	const m = await import('../scripts/recall-arms.mjs');
+	assert.equal(typeof m.scanDirsForArms, 'function', 'scanDirsForArms must be exported');
+	assert.equal(typeof m.nextNumber, 'function', 'nextNumber must be exported');
 	const tmp = kitTemp.makeTemp('recall-arms-u11-idx-');
 	const d1 = path.join(tmp, 'out');
 	const d2 = path.join(tmp, 'kit', 'reports', 'evals');
@@ -1336,6 +1338,7 @@ test('U11: unified slot indexer counts .md, .behave, .ckpt.json, control-, and c
 test('U11: canonical NTFS slot lockdir serializes runs, reclaims only stale dead locks, and checkPreSpawnOverwrite fails closed', async () => {
 	const m = await import('../scripts/recall-arms.mjs');
 	const tmp = kitTemp.makeTemp('recall-arms-u11-lock-');
+	assert.equal(typeof m.canonicalSlotLockRoot, 'function', 'canonicalSlotLockRoot must be exported');
 	const lockRoot = m.canonicalSlotLockRoot(tmp);
 	assert.equal(lockRoot, path.join(path.resolve(tmp), 'docs', 'evals', '.slot-locks'), 'canonical lock root is fixed under <repoRoot>/docs/evals/.slot-locks');
 
@@ -1344,6 +1347,7 @@ test('U11: canonical NTFS slot lockdir serializes runs, reclaims only stale dead
 	const lbl = 'locktest';
 
 	// Live lock held by alive PID -> second acquire bumps to n=2.
+	assert.equal(typeof m.acquireSlotLock, 'function', 'acquireSlotLock must be exported');
 	const l1 = m.acquireSlotLock({ label: lbl, dirs: [runsDir], lockRoot, nowMs: 1_000_000 });
 	assert.equal(l1.ok, true);
 	assert.equal(l1.n, 1);
@@ -1384,6 +1388,7 @@ test('U11: canonical NTFS slot lockdir serializes runs, reclaims only stale dead
 	l4.release();
 
 	// Pre-spawn overwrite refusal checks exact name and <name>.* across scanned dirs.
+	assert.equal(typeof m.checkPreSpawnOverwrite, 'function', 'checkPreSpawnOverwrite must be exported');
 	assert.equal(m.checkPreSpawnOverwrite([`cand-${lbl}-1`, `base-${lbl}-1`], [runsDir]).ok, true);
 	fs.mkdirSync(path.join(runsDir, `base-${lbl}-1.behave`));
 	const hit = m.checkPreSpawnOverwrite([`cand-${lbl}-1`, `base-${lbl}-1`], [runsDir]);

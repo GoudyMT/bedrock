@@ -2208,6 +2208,7 @@ test('merge gate: kit-ci-state.json records failing checks accurately and preser
 	assert.equal(doc.fixCostUsd, 0.12);
 	assert.equal(doc.roundsCount, 2);
 	assert.deepEqual(doc.priorRounds, existing.priorRounds);
+	assert.ok(doc.mergeGateChecks && Array.isArray(doc.mergeGateChecks.checks), 'mergeGateChecks.checks must be an array');
 	const byLabel = Object.fromEntries(doc.mergeGateChecks.checks.map((c) => [c.label, c.ok]));
 	assert.equal(byLabel['Auto-merge not paused'], false);
 	assert.equal(byLabel['CI & branch protection green'], false);
@@ -2234,5 +2235,6 @@ test('merge gate: kit-ci-state.json bridge is fail-open and never breaks merge-g
 	assert.equal(fs.readFileSync(path.join(s2.work, '.git', 'kit-ci-state.json'), 'utf8'), '{corrupt-json');
 
 	// Direct call with missing cwd returns false and never throws.
+	assert.equal(typeof trackB.writeCiStateBridge, 'function', 'writeCiStateBridge must be exported');
 	assert.equal(trackB.writeCiStateBridge({ cwd: '', pr: 7 }), false);
 });

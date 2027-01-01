@@ -9,7 +9,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
-import { cloneGitFixture, honestBody, STD_TITLE } from './kit-helpers.mjs';
+import * as kitHelpers from './kit-helpers.mjs';
+const { honestBody, STD_TITLE } = kitHelpers;
 
 kitTemp.sessionRoot();
 const SCRIPT = path.resolve('scripts/test-integrity.mjs');
@@ -56,7 +57,8 @@ const PR_REPO_TEMPLATE = {
 // A repo whose main holds a source file and one test, with the PR branch feat/x checked out at that base.
 function prRepo(extra = {}) {
 	if (Object.keys(extra).length === 0) {
-		return cloneGitFixture(PR_REPO_TEMPLATE, 'integrity-repo-');
+		assert.equal(typeof kitHelpers.cloneGitFixture, 'function', 'cloneGitFixture must be exported');
+		return kitHelpers.cloneGitFixture(PR_REPO_TEMPLATE, 'integrity-repo-');
 	}
 	const dir = kitTemp.makeTemp('integrity-repo-');
 	git(dir, ['init', '-q', '-b', 'main']);

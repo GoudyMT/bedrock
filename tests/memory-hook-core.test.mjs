@@ -770,6 +770,8 @@ test('U5 v2.7.3 PreCompact Rotation Seal seam persists <=512B scrubbed seal, det
 	assert.match(coreSrc, /^import\s+\{[^}]+\}\s+from\s+'\.\/memory-kill\.mjs';/m);
 	assert.doesNotMatch(coreSrc, /\bimport\(\s*['"]\.\/memory-(?:core|episodes|kill)\.mjs['"]\s*\)/);
 
+	assert.ok(core.STAGE_MAP && typeof core.STAGE_MAP === 'object', 'STAGE_MAP must be exported');
+	assert.equal(typeof core.verifyRotationSeal, 'function', 'verifyRotationSeal must be exported');
 	assert.equal(core.STAGE_MAP.PreCompact, 'pre_compact');
 	assert.equal(core.STAGE_MAP.pre_compact, 'pre_compact');
 	assert.equal(core.STAGE_MAP.PostToolUse, 'post_edit');
