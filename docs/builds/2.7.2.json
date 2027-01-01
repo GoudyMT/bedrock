@@ -1,0 +1,308 @@
+{
+  "version": "2.7.2",
+  "date": "2026-12-31",
+  "level": "patch",
+  "buildTitle": "Rule Router and Hardening",
+  "brand": "Bedrock",
+  "area": "Rule Router with 19,796 B rulebook cap relief, 41 to 0 duplicate cleanup, all remaining live dashboard emitters, patch-only round 2+ reverify gate, team review hardening, effort policy enforce, shift-left parity, UI craft pack, and Visual PR checks",
+  "title": "feat: v2.7.2 rule router, 0 slop, live emitters, crit hardening",
+  "headline": "Ships the Rule Router under the 20 KB rulebook cap, clears all 41 duplicate warnings to zero, completes live dashboard emitters, and hardens recall, reverify, team guards, and Visual PR checks.",
+  "alignment": "Delivers all 15 V272-ROUTER-CRIT units across W0..W4 plus W5 patch and build sync atop 7c5d9211 with zero new dependencies, zero duplicate warnings, 26/26 twin parity, and rollbackLatchPath null.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "rule-router-and-cap-relief",
+    "zero-slop-and-live-dashboard-emitters",
+    "crit-hardening-and-visual-pr-ci"
+  ],
+  "noMetricItems": [],
+  "card": {
+    "brief": "Bedrock v2.7.2 adds the Stage-2 Rule Router with safe rulebook headroom and clears all 41 duplicate warnings to zero. It also completes live dashboard emitters and enforces patch-only follow-up reviews and visual craft checks.",
+    "areas": [
+      {
+        "title": "Rule Router and Fail-Closed Recall Contract",
+        "what": "Adds rule-router-core.mjs and rule-index.json with Stage-2 cap 2 and 47/47 clean quotes, trims the core rulebook to 19,796 B LF, emits release stage cues, and enforces fail-closed recall contracts.",
+        "why": "The core rulebook sat 48 B under its 20,000 B cap and recall gates needed fail-closed model and run count enforcement.",
+        "before": "The core rulebook was 19,952 B LF with 48 B headroom and recall gates lacked fail-closed model and run checks.",
+        "after": "The core rulebook is 19,796 B LF (204 B headroom, +0 B core) with 47/47 clean quotes and fail-closed recall contracts.",
+        "impact": "Restores safe cap headroom while improving rule routing precision and recall integrity.",
+        "itemIds": [
+          "rule-router-and-cap-relief"
+        ]
+      },
+      {
+        "title": "Zero Duplicate Cleanup and Live Dashboard Emitters",
+        "what": "Extracts shared hook, skill, audit, script, and tool cores to cut duplicate warnings from 41 to 0, and wires the last 4 live dashboard emitters for sweep, scorecard, telemetry, and memory hooks.",
+        "why": "Duplicated helper copies caused 41 warnings and 4 dashboard telemetry classes still relied on fallback gaps.",
+        "before": "The audit reported 41 duplicate groups (667 lines, 1 dead export) and 4 dashboard emitter classes had partial coverage.",
+        "after": "The audit reports 0 groups, 0 dead exports, and 0 redundant lines across 298 files with 26/26 twin parity and 49/49 live emitters.",
+        "impact": "Eliminates copy-paste drift across hooks and tools and completes live dashboard telemetry piping.",
+        "itemIds": [
+          "zero-slop-and-live-dashboard-emitters"
+        ]
+      },
+      {
+        "title": "Security Hardening, Shift-Left, and Visual PR Checks",
+        "what": "Adds patch-only reverify-gate.mjs with a dropped finding ledger, hardens team guards, enforces effort policy, adds bounded local check parity, closes 6 UI craft gaps, and wires craft and image checks into CI.",
+        "why": "Multi-round sweeps needed mechanical patch-only scoping, effort policy cleared soak for enforcement, and visual PRs needed automated checks in CI.",
+        "before": "Round 2+ reverify was prose-only, effort policy ran in log mode, local test-check was blocked, and visual craft checks were not wired into CI.",
+        "after": "Reverify enforces monotonic rounds and sealed manifests, effort policy enforces medium defaults, local parity runs fast, and CI runs craft and image checks.",
+        "impact": "Prevents scope drift, silent finding drops, and visual regressions mechanically before merge.",
+        "itemIds": [
+          "crit-hardening-and-visual-pr-ci"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Duplicate code groups across all 6 layers",
+        "before": 41,
+        "after": 0,
+        "unit": "groups",
+        "basis": "measured",
+        "source": "scripts/slop-audit.mjs",
+        "itemIds": [
+          "zero-slop-and-live-dashboard-emitters"
+        ]
+      },
+      {
+        "name": "Core rulebook LF byte size under 20,000 B cap",
+        "before": 19952,
+        "after": 19796,
+        "unit": "bytes",
+        "basis": "measured",
+        "source": "tests/router-recall-gate.test.mjs",
+        "itemIds": [
+          "rule-router-and-cap-relief"
+        ]
+      },
+      {
+        "name": "Verified twin pairs matching byte-for-byte",
+        "before": 24,
+        "after": 26,
+        "unit": "twins",
+        "basis": "measured",
+        "source": "scripts/verify.mjs",
+        "itemIds": [
+          "zero-slop-and-live-dashboard-emitters"
+        ]
+      }
+    ],
+    "supportingMetrics": [
+      {
+        "name": "Redundant lines and dead exports removed",
+        "before": 667,
+        "after": 0,
+        "unit": "lines",
+        "basis": "measured",
+        "source": "scripts/slop-audit.mjs",
+        "itemIds": [
+          "zero-slop-and-live-dashboard-emitters"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Bedrock 2.7.2 overview walkthrough across routing, cleanup, emitters, and hardening",
+        "src": "https://github.com/GoudyMT/bedrock/raw/1ffb4d0be9b74bf2719f7342051d0d7b18b97bf7/docs/visuals/v2.7.2-walkthrough.svg",
+        "look": "How Bedrock 2.7.2 connects rule routing, zero duplicate cleanup, live dashboard feeds, and tighter follow-up verification."
+      },
+      {
+        "alt": "Chart: Bedrock 2.7.2 before and after measured gains",
+        "src": "https://github.com/GoudyMT/bedrock/raw/1ffb4d0be9b74bf2719f7342051d0d7b18b97bf7/docs/visuals/v2.7.2-before-after.svg",
+        "look": "Before and after view of duplicate groups, rulebook cap headroom, live dashboard emitters, and patch-only follow-up checks."
+      }
+    ]
+  },
+  "decisions": [
+    {
+      "decision": "Keep user/kit-tools/audits/pr-body-audit{,-core,-lean}.mjs as build outputs only",
+      "why": "Preserves single-source ownership in the canonical folder and avoids twin drift before sync."
+    },
+    {
+      "decision": "Enforce monotonic rounds, write-once manifest seals, and forbidden CLI path overrides in reverify-gate.mjs",
+      "why": "Closes all three round-replay, re-seal, and ledger-override bypass vectors caught during security review."
+    },
+    {
+      "decision": "Graduate effort-policy from log to enforce in user/kit-hooks/holds.json",
+      "why": "Completes follow-through with zero rollback latch and synced test expectations."
+    }
+  ],
+  "verification": [
+    "All 15 units plus final patch and build sync passed security review with zero open high or critical issues.",
+    "Static checks report 0 duplicate groups, 0 dead exports, 26/26 twin parity, 15/15 coherence checks, clean security contract, clean word check, and 19,796 B rulebook size."
+  ],
+  "items": [
+    {
+      "id": "rule-router-and-cap-relief",
+      "kind": "added",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds Stage-2 Rule Router, shrinks the core rulebook to 19,796 B LF, adds release stage cue emission, and enforces fail-closed recall contracts.",
+      "evidence": "user/kit-tools/rule-router-core.mjs, rules/rule-index.json, scripts/kit.mjs, scripts/recall.mjs, tests/router-recall-gate.test.mjs, tests/kit-recall.test.mjs",
+      "where": "Rule routing, rulebook generator, cues, and recall gate scripts",
+      "before": "The core rulebook was 19,952 B LF with 48 B margin and recall gates did not fail closed on missing model or run counts",
+      "after": "The core rulebook is 19,796 B LF with 204 B margin, 47/47 clean quotes, and fail-closed recall contracts",
+      "tests": [
+        "tests/router-recall-gate.test.mjs::rule-index.json quotes are operative, verbatim, <=500B, cleanly terminated across all 47 indexed rules",
+        "tests/router-recall-gate.test.mjs::project/AGENTS.md LF byte length is <= 19,796 and <= 20,000 cap, agents-head.md < 4,822 B LF",
+        "tests/router-recall-gate.test.mjs::closeoutCue emits build-stage event with stage release once per newest release tag",
+        "tests/router-recall-gate.test.mjs::vendor-parity security sentence and Chat-override boundary note remain verbatim in AGENTS.md",
+        "tests/router-recall-gate.test.mjs::KIT_RULE_ROUTER=shadow measures real collision and crash records with Stage-2 cap 2",
+        "tests/kit-rules-block.test.mjs::project/AGENTS.md is 19,952 B in LF, agents-head.md is 4,822 B, and the size baseline records 19,952 B",
+        "tests/stage-scorecard.test.mjs::closeoutCue stage release event closes Release phase and unifies with branch-slug buildKey"
+      ]
+    },
+    {
+      "id": "zero-slop-and-live-dashboard-emitters",
+      "kind": "changed",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Clears all 41 duplicate code groups and 1 dead export to 0 across hooks, skills, audits, scripts, and tools, and wires live sweep, scorecard, telemetry, and memory emitters.",
+      "evidence": "user/kit-hooks/hook-shadow-core.cjs, user/skills/skill-path-core.mjs, project/.claude/pr-body-audit-core.mjs, scripts/script-util-core.mjs, user/kit-tools/kit-tools-util-core.mjs, user/kit-tools/agent-telemetry-discover.mjs, tests/slop-audit-tty.test.mjs, tests/slop-audit-lead.test.mjs, tests/sweep-emitters.test.mjs, tests/scorecard-emitters.test.mjs, tests/agent-telemetry-live.test.mjs",
+      "where": "Hooks, skills, audit twins, build scripts, tools, and dashboard stream emitters",
+      "before": "41 duplicate code groups (667 lines, 1 dead export) and 4 remaining dashboard emitter gaps",
+      "after": "0 duplicate groups, 0 dead exports, 26/26 identical twins, and 100% live dashboard emitters",
+      "tests": [
+        "tests/slop-audit-tty.test.mjs::slop-audit reports zero duplicate groups in user/kit-hooks and user/skills",
+        "tests/slop-audit-tty.test.mjs::hook-shadow-core.cjs exports behave consistently for canonical JSON, plain dirs, git common dir, and failedHook",
+        "tests/slop-audit-tty.test.mjs::skill-path-core.mjs exports behave consistently for path and mirror helpers",
+        "tests/slop-audit-tty.test.mjs::pr-body-audit-core.mjs twin is registered consistently across round-zero, why-rule, and rule-enforcers.json",
+        "tests/slop-audit-lead.test.mjs::slop-audit reports zero scripts groups, zero non-audit kit-tools groups, and zero dead fileKey warnings",
+        "tests/slop-audit-lead.test.mjs::isUserTool guards depth-1 and depth-2 skill scripts as well as kit-tools and kit-hooks",
+        "tests/agent-telemetry-live.test.mjs::discoverAgentTelemetry extracts contextPct, cacheHitPct, model, and contextTokens from session JSONL",
+        "tests/agent-telemetry-live.test.mjs::discoverAgentTelemetry returns empty array cleanly when nothing exists",
+        "tests/agent-telemetry-live.test.mjs::discoverAgentTelemetry rejects symlinks and enforces 512 KiB cap",
+        "tests/agent-telemetry-live.test.mjs::parseContextJsonl redacts secret shapes in string fields",
+        "tests/agent-telemetry-live.test.mjs::stream-readers readAgentsStream clears gaps.perAgentTelemetry when live sources populate",
+        "tests/coherence-audit.test.mjs::ledger-honesty checks pr-body-audit-core.mjs twin parity once present or imported",
+        "tests/scorecard-emitters.test.mjs::event-log emitters write contracts-valid ctx-knee and scorecard metric events",
+        "tests/scorecard-emitters.test.mjs::warm.mjs summarizes cache metrics and emits turn, cache, and ctx-knee events from a transcript",
+        "tests/scorecard-emitters.test.mjs::build-totals.mjs aggregates all emitted scorecard metrics, derives repPct from repUsd/cost, and writes runs.jsonl via stage-scorecard --write-totals",
+        "tests/settings-hardening.test.mjs::provisionRedRunKey creates an idempotent 32-byte key, refuses symlinked guard dirs, replaces symlink/hardlink keys, and round-trips with readRedRunKey",
+        "tests/settings-hardening.test.mjs::isUserTool covers memory-adapters/claude.mjs",
+        "tests/sweep-emitters.test.mjs::verify.mjs registers pr-body-audit-core.mjs and skill-path-core.mjs in TWINS",
+        "tests/sweep-emitters.test.mjs::verify.mjs --quick emits verify-quick event to kit-events.jsonl",
+        "tests/sweep-emitters.test.mjs::coherence-audit.mjs emits coherence-audit event to kit-events.jsonl",
+        "tests/sweep-emitters.test.mjs::user/skills/pre-pr-sweep/audit.mjs emits audit events on pass and fail without changing exit codes",
+        "tests/sweep-emitters.test.mjs::mirror copy of pre-pr-sweep/audit.mjs never imports planted .agents/kit-tools or parent user/kit-tools event-log.mjs",
+        "tests/test-contract.test.mjs::TWINS has 15 pairs incl canary-phrase, no-attribution, version-bump-check, visuals, pr-body-audit-core; GRADED_FILES equals scripts/recall.mjs GRADED",
+        "tests/worker-model-usage.test.mjs::C14 meter records actualModel and modelUsage when present in stream events",
+        "tests/worker-model-usage.test.mjs::C14 meter omits actualModel and modelUsage when absent from stream events",
+        "tests/worker-model-usage.test.mjs::C14 meter uses init model when assistant message omits model"
+      ]
+    },
+    {
+      "id": "crit-hardening-and-visual-pr-ci",
+      "kind": "security",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds patch-only reverify gate with dropped finding ledger, hardens team guards, enforces effort policy, adds local lane parity, closes 6 UI craft gaps, and wires craft and image parity checks into CI.",
+      "evidence": "user/kit-tools/reverify-gate.mjs, user/kit-hooks/holds.json, user/kit-hooks/test-scope.cjs, scripts/verify.mjs, scripts/ui-craft-check.mjs, .github/workflows/ci.yml, .github/workflows/pr-body.yml, tests/reverify-gate.test.mjs, tests/team-review-ua.test.mjs, tests/verify-lane-parity.test.mjs, tests/ui-craft-check.test.mjs, tests/pr-body-visual-ci.test.mjs",
+      "where": "Reverify gate, team review hooks, test scope, verify, UI craft rules, and CI workflows",
+      "before": "No mechanical patch-only gate, effort policy in log mode, no local bounded test check, and no CI craft or image audit",
+      "after": "Sealed monotonic reverify gate, enforced effort policy, bounded local parity checks, and automated visual CI checks",
+      "tests": [
+        "tests/hold-modes.test.mjs::holds.json lists agent-model in log mode and effort-policy, spend-breaker and handoff-gate in enforce mode",
+        "tests/reverify-gate.test.mjs::manifest HMAC verification rejects missing or tampered manifestHmac",
+        "tests/reverify-gate.test.mjs::write-once baseSha forbids resealing ledger with a different baseSha",
+        "tests/reverify-gate.test.mjs::out-of-scope R2 hunts quarantine to deferred[] and clean R1 fixes return PASS",
+        "tests/reverify-gate.test.mjs::absorbed #248 C3 dropped[] preserves explicit reason+round and blocks silent drops",
+        "tests/reverify-gate.test.mjs::real git diff subset check rejects caller patchFiles outside baseSha..HEAD",
+        "tests/reverify-gate.test.mjs::PATCH_REGRESSION hatch enforces strict evidence and <=2 per-round cap",
+        "tests/reverify-gate.test.mjs::MAX_ROUNDS=2 blocks R3+ without owner-grant.cjs grant, pattern-break, and hard-stop",
+        "tests/reverify-gate.test.mjs::symlink refusal rejects symlinked ledger and key files",
+        "tests/reverify-gate.test.mjs::re-running round 2 fails closed (strictly monotonic round progression)",
+        "tests/reverify-gate.test.mjs::re-sealing an existing sealed ledger fails closed even with the same baseSha",
+        "tests/reverify-gate.test.mjs::CLI rejects --ledger and --hmac-key bypass flags",
+        "tests/shell-lint-bg.test.mjs::C19 findBgOrPollIssue flags sleep/poll loops and unmanaged nohup/& background jobs",
+        "tests/shell-lint-bg.test.mjs::C19 findBgOrPollIssue has zero false positives on normal shell commands and quoted strings",
+        "tests/shell-lint-bg.test.mjs::C19 shell-lint logs sleep/poll and unmanaged bg findings in shadow mode without blocking",
+        "tests/skill-scan.test.mjs::ui-craft six-gap closure, design principles/subsystem goals, and 14KB caps hold",
+        "tests/team-review-ua.test.mjs::C5 edit-on-main blocks a subagent write in the main checkout on a non-main branch and allows linked worktree and lead",
+        "tests/team-review-ua.test.mjs::C5 edit-fence blocks non-listed subagents in the main checkout and allows linked worktrees",
+        "tests/team-review-ua.test.mjs::C3 kit-launch settingsProblem catches fail-open and slow mcp_tool hooks and allows onFailure block with timeout <= 10",
+        "tests/team-review-ua.test.mjs::C3 and C11-res round-zero catches settings.local mcp_tool faults and exit-1 Stop scripts while passing exit-2 and block+10s",
+        "tests/team-review-ua.test.mjs::C1 agent-model broadPromptFlag flags unscoped prompts non-blocking and passes File/Symptom/Expected scoped prompts",
+        "tests/test-scope.test.mjs::K150 carveout: test-check.mjs --files allows 1..2 safe paths and blocks strict, all, >2, bare, globs, and traversal",
+        "tests/ui-craft-check.test.mjs::Rule 1 (no-pill-soup): flags border-radius 999px and 9999px, allows concentric radii and craft-allow",
+        "tests/ui-craft-check.test.mjs::Rule 2 (no-uppercase-css): flags text-transform: uppercase, ignores comments and sentence case",
+        "tests/ui-craft-check.test.mjs::Rule 3 (no-middot-chains): flags middot and &middot; in UI copy, ignores comments and JS regex literals",
+        "tests/ui-craft-check.test.mjs::Rule 4 (no-em-dash): flags em dashes and &mdash; in UI/SVG copy, ignores comments, regexes, and marked empty cells",
+        "tests/ui-craft-check.test.mjs::Rule 5 (no-thick-left-border): flags border-left >= 2px solid, allows 1px solid and comments",
+        "tests/ui-craft-check.test.mjs::Rule 6 (no-svg-jargon): flags internal jargon tokens in .svg only, ignores XML comments",
+        "tests/ui-craft-check.test.mjs::isUiCraftFile classifies UI files and excludes tests and checker itself",
+        "tests/ui-craft-check.test.mjs::CLI exits 1 on violations and 0 on clean files",
+        "tests/verify-lane-parity.test.mjs::verify --lane-parity passes clean ASCII JS changes and outputs valid JSON",
+        "tests/verify-lane-parity.test.mjs::verify --lane-parity fails on syntax errors, non-ASCII files, and drifted twins",
+        "tests/pr-body-visual-ci.test.mjs::ci.yml wires ui-craft-check.mjs into the static job before PR-copy steps and preserves Base-copy faults last",
+        "tests/pr-body-visual-ci.test.mjs::pr-body.yml enforces live-PNG parity when visual UI files changed without PNG proof",
+        "tests/pr-body-visual-ci.test.mjs::live-PNG parity check is present in U14 owner-tty patch or applied pr-body-audit.mjs without hand-editing generated copy"
+      ]
+    }
+  ],
+  "upgrading": "Run install user from the v2.7.2 tag first, then install project in each repo to pick up the Rule Router, 0-slop shared cores, reverify gate, enforced effort-policy, and live dashboard emitters.",
+  "limits": "Requires Node 20.19+ / 22.12+ for CJS require of shared ESM core modules; rollbackLatchPath is null (standard git revert + install user).",
+  "tests": {
+    "before": 5110,
+    "after": 5175,
+    "flips": "Added 15 new test suites and updated 12 existing suites across all 15 build units; synced 4 effort-policy hold assertions from log to enforce"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.7.2 ships the Rule Router, 0 duplicate warnings, complete live dashboard emitters, and security hardening.",
+    "items": [
+      "Adds the Rule Router with 204 B of cap headroom and enforces fail-closed recall contracts.",
+      "Clears all 41 duplicate warnings and 1 dead export to 0 and completes 49/49 live Bedrock dashboard emitters."
+    ],
+    "supportingItems": [
+      "Adds sealed patch-only round 2+ reverify checks, hardens team guards, and enforces medium effort defaults.",
+      "Adds bounded local parity checks, 6-gap UI craft rules, and automated Visual PR checks in CI."
+    ],
+    "safety": "Fail-closed sealed reverify gate, read-only telemetry discovery with secret redaction, and zero new packages.",
+    "visualCaption": "Walkthrough and measured before and after gains for rule routing, duplicate cleanup, live dashboard feeds, and tighter follow-up reviews."
+  },
+  "sweep": {
+    "tier": "Feature (security)",
+    "commit": "1ffb4d0be9b74bf2719f7342051d0d7b18b97bf7",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Pure ASCII across all modified files; secret redaction and read-only 512 KB bounds enforced in telemetry discovery and shadow logs."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new packages; Node built-ins only; rollbackLatchPath null."
+      },
+      {
+        "name": "Legal",
+        "result": "Apache-2.0 preserved; pure ASCII across all modified files; clean human authorship."
+      },
+      {
+        "name": "Code security",
+        "result": "All W0..W4 security checks passed after fixing hook crash-guard load, reverify round, seal, and CLI flag bypasses, and test-scope argument parsing."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Audit reports 0 groups, 0 dead exports, 0 redundant lines, 26/26 twin parity, 15/15 coherence checks, and clean security contract."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0
+    },
+    "deferred": [],
+    "accepted": [],
+    "fixes": []
+  }
+}

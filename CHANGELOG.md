@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.7.2 - Rule Router and Hardening (2026-12-31)
+
+Ships the Rule Router under the 20 KB rulebook cap, clears all 41 duplicate warnings to zero, completes live dashboard emitters, and hardens recall, reverify, team guards, and Visual PR checks.
+
+### Added
+- Adds Stage-2 Rule Router, shrinks the core rulebook to 19,796 B LF, adds release stage cue emission, and enforces fail-closed recall contracts.
+
+### Changed
+- Clears all 41 duplicate code groups and 1 dead export to 0 across hooks, skills, audits, scripts, and tools, and wires live sweep, scorecard, telemetry, and memory emitters.
+
+### Security
+- Adds patch-only reverify gate with dropped finding ledger, hardens team guards, enforces effort policy, adds local lane parity, closes 6 UI craft gaps, and wires craft and image parity checks into CI.
+
 ## 2.7.1 - Dashboard Parity (2026-12-31)
 
 Locks the seven-tab dashboard to canonical 712x662 wireframe geometry, wires all 49 live telemetry pipes and real SSE streams, and adds mechanical contract parity and zero-mock 7-tab E2E verification.

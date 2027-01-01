@@ -73,6 +73,7 @@
     "tests/overwatch.test.mjs",
     "tests/review-gate.test.mjs",
     "tests/size-band.test.mjs",
+    "tests/team-review-ua.test.mjs",
     "tests/test-count.test.mjs",
     "tests/test-lock.test.mjs",
     "tests/worker.test.mjs"
@@ -109,7 +110,10 @@
     "tests/call-cap-reserve.test.mjs",
     "tests/flow-lock.test.mjs",
     "tests/gate-plan.test.mjs",
-    "tests/pre-grade.test.mjs"
+    "tests/pre-grade.test.mjs",
+    "tests/shell-lint-bg.test.mjs",
+    "tests/slop-audit-lead.test.mjs",
+    "tests/slop-audit-tty.test.mjs"
    ],
    "workflows": []
   },
@@ -128,6 +132,7 @@
     "tests/overwatch.test.mjs",
     "tests/pre-grade.test.mjs",
     "tests/recall-v250-flips.test.mjs",
+    "tests/router-recall-gate.test.mjs",
     "tests/size-band.test.mjs",
     "tests/use-check.test.mjs"
    ],
@@ -226,6 +231,7 @@
     "tests/recovery-rail.test.mjs",
     "tests/release-check.test.mjs",
     "tests/release-verify.test.mjs",
+    "tests/router-recall-gate.test.mjs",
     "tests/rule-map.test.mjs",
     "tests/run-records-kept.test.mjs",
     "tests/safe-spawn.test.mjs",
@@ -259,7 +265,8 @@
    "tests": [
     "tests/board-ledger.test.mjs",
     "tests/board.test.mjs",
-    "tests/kit-install.test.mjs"
+    "tests/kit-install.test.mjs",
+    "tests/skill-scan.test.mjs"
    ],
    "workflows": []
   },
@@ -302,7 +309,9 @@
     "tests/recall-downshift-shadow.test.mjs",
     "tests/recall-pool-ledger.test.mjs",
     "tests/recall-v250-flips.test.mjs",
-    "tests/run-records-kept.test.mjs"
+    "tests/run-records-kept.test.mjs",
+    "tests/scorecard-emitters.test.mjs",
+    "tests/worker-model-usage.test.mjs"
    ],
    "workflows": []
   },
@@ -516,10 +525,14 @@
     "tests/pr-body-optical-lens.test.mjs",
     "tests/recall-v250-flips.test.mjs",
     "tests/release-check.test.mjs",
+    "tests/router-recall-gate.test.mjs",
     "tests/rule-cues-quiet.test.mjs",
+    "tests/settings-hardening.test.mjs",
+    "tests/slop-audit-tty.test.mjs",
     "tests/slots.test.mjs",
     "tests/springboard-core.test.mjs",
     "tests/task-gate.test.mjs",
+    "tests/team-review-ua.test.mjs",
     "tests/test-check.test.mjs",
     "tests/use-check.test.mjs",
     "tests/vendor-prose.test.mjs"
@@ -615,6 +628,7 @@
     "tests/plan-check.test.mjs",
     "tests/rule-cues-quiet.test.mjs",
     "tests/size-band.test.mjs",
+    "tests/sweep-emitters.test.mjs",
     "tests/sweep-resume.test.mjs",
     "tests/worker-cloud.test.mjs"
    ],
@@ -656,6 +670,7 @@
     "tests/drift-emit.test.mjs",
     "tests/event-log.test.mjs",
     "tests/gap-telemetry.test.mjs",
+    "tests/gate-seen-twice.test.mjs",
     "tests/guards-hold.test.mjs",
     "tests/guards-outside.test.mjs",
     "tests/harvest-fleet-evals.test.mjs",
@@ -693,15 +708,18 @@
     "tests/recall-v250-flips.test.mjs",
     "tests/release-visuals-gate.test.mjs",
     "tests/resume-packet.test.mjs",
+    "tests/router-recall-gate.test.mjs",
     "tests/safe-read.test.mjs",
     "tests/script-helpers.test.mjs",
     "tests/security-contract-verify.test.mjs",
     "tests/settings-hardening.test.mjs",
+    "tests/shell-lint.test.mjs",
     "tests/skill-scan.test.mjs",
     "tests/slop-audit.test.mjs",
     "tests/spawn-list.test.mjs",
     "tests/spof20-core.test.mjs",
     "tests/springboard-core.test.mjs",
+    "tests/sweep-emitters.test.mjs",
     "tests/sweep-s2-hardening.test.mjs",
     "tests/test-check-a1.test.mjs",
     "tests/test-env-sandbox.test.mjs",
@@ -710,6 +728,7 @@
     "tests/v262-seam-adversarial.test.mjs",
     "tests/vendor-parity.test.mjs",
     "tests/what-holds.test.mjs",
+    "tests/why-at-write.test.mjs",
     "tests/worker.test.mjs"
    ],
    "workflows": []
@@ -766,17 +785,20 @@
     "tests/map-merge-parity.test.mjs",
     "tests/map-trace.test.mjs",
     "tests/memory-bridge.test.mjs",
+    "tests/merge-gate-server.test.mjs",
     "tests/merge-gate.test.mjs",
     "tests/mine-rules.test.mjs",
     "tests/model-override.test.mjs",
     "tests/model-table-enforcers.test.mjs",
     "tests/mutation-job.test.mjs",
     "tests/pr-body-hotfix-exempt.test.mjs",
+    "tests/pr-body-visual-ci.test.mjs",
     "tests/pr-scope.test.mjs",
     "tests/pre-grade.test.mjs",
     "tests/recall-behave.test.mjs",
     "tests/release-tag-verify.test.mjs",
     "tests/release-verify.test.mjs",
+    "tests/sweep-emitters.test.mjs",
     "tests/test-check-a1.test.mjs",
     "tests/test-lock.test.mjs",
     "tests/test-scope.test.mjs",
@@ -886,7 +908,8 @@
     "tests/drift-emit.test.mjs",
     "tests/kit-install.test.mjs",
     "tests/kit-rules.test.mjs",
-    "tests/resume-packet.test.mjs"
+    "tests/resume-packet.test.mjs",
+    "tests/router-recall-gate.test.mjs"
    ],
    "workflows": []
   },
