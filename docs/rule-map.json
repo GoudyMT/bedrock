@@ -734,6 +734,7 @@
     "tests/tool-helpers.test.mjs",
     "tests/v262-seam-adversarial.test.mjs",
     "tests/vendor-parity.test.mjs",
+    "tests/verify-ci-parity.test.mjs",
     "tests/what-holds.test.mjs",
     "tests/why-at-write.test.mjs",
     "tests/worker.test.mjs"
