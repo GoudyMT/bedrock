@@ -1,5 +1,5 @@
 // The methodology kit's hooks, so the kit check cannot be missed by mistake.
-// Usage (settings.json): command "node", args [<this file>, "session-start" | "prompt" | "pre-compact" | "skill-gate"].
+// Usage (settings.json): command "node '<this file>' <session-start|prompt|pre-compact|skill-gate>" (or legacy args form).
 //   session-start: tells Claude (as context) when the kit has newer rules, and which skills apply to the cases this
 //                  project turned on; the same text is shown to the owner.
 //   prompt:        on each message, says once per new kit version that the kit was released while this session
@@ -22,6 +22,13 @@ const HOME = process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || pat
 const PROJECT = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 // The hook input, read once: stdin can be read only once.
 const INPUT = (() => { try { return JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { return {}; } })();
+
+function sessionIdOf(input) {
+	if (!input || typeof input !== 'object') return '';
+	const sid = String(input.session_id || '').trim();
+	if (sid) return sid;
+	return String(input.conversation_id || '').trim();
+}
 
 function emit(text) {
 	const out = { systemMessage: text };
@@ -46,7 +53,7 @@ function emitSkillDeny(reason) {
 // that matches the files even when the kit is missing or a later step throws (T3).
 function writePacket() {
 	try {
-		const session = String(INPUT.session_id || '');
+		const session = sessionIdOf(INPUT);
 		const script = path.join(PROJECT, '.claude', 'resume-packet.mjs');
 		if (!fs.existsSync(script)) return 'resume packet: .claude/resume-packet.mjs is missing (install project).';
 		const r = require('child_process').spawnSync(process.execPath, [script, 'write', '--session', session], { cwd: PROJECT, encoding: 'utf8', timeout: 15000 });
@@ -64,7 +71,7 @@ function loopMode() {
 		const script = path.join(PROJECT, '.claude', 'loop.mjs');
 		if (!fs.existsSync(script)) return;
 		const { spawnSync } = require('child_process');
-		const sid = String(INPUT.session_id || '');
+		const sid = sessionIdOf(INPUT);
 		if (MODE !== 'pre-compact' && /^[0-9a-f-]{36}$/i.test(sid)) {
 			// git from node's own folder, never the project (build 23).
 			const git = require('./safe-spawn.cjs').gitRead(PROJECT, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', timeout: 3000 });
@@ -164,18 +171,20 @@ function skillRootsOf(projectDir) {
 }
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const FRESH_START_SOURCES = new Set(['', 'startup', 'new']);
 
-function skillBaselineScopeKey(projectDir) {
+function skillBaselineScopeKey(projectDir, sessionId = '') {
 	const p = path.resolve(String(projectDir || process.cwd())).replace(/\\/g, '/');
 	const h = path.resolve(String(HOME || '')).replace(/\\/g, '/');
-	const raw = `${p}\0${h}`;
-	return process.platform === 'win32' ? raw.toLowerCase() : raw;
+	const base = process.platform === 'win32' ? `${p}\0${h}`.toLowerCase() : `${p}\0${h}`;
+	const s = String(sessionId || '').trim();
+	return s ? `${base}\0${s}` : base;
 }
 
-function skillBaselineFile(projectDir) {
+function skillBaselineFile(projectDir, sessionId = '') {
 	const common = commonDirFs(projectDir);
 	const baseDir = common || HOME;
-	const hash = crypto.createHash('sha256').update(skillBaselineScopeKey(projectDir)).digest('hex').slice(0, 16);
+	const hash = crypto.createHash('sha256').update(skillBaselineScopeKey(projectDir, sessionId)).digest('hex').slice(0, 16);
 	return path.join(baseDir, `kit-skill-hashes-${hash}.json`);
 }
 
@@ -183,11 +192,48 @@ function skillHmacKeyFile() {
 	return path.join(os.homedir(), 'kit-guard', 'skill-hmac.key');
 }
 
-function baselineCommonDirKey(projectDir) {
+function baselineCommonDirKey(projectDir, sessionId = '') {
 	const common = commonDirFs(projectDir);
 	const base = path.resolve(common || HOME).replace(/\\/g, '/');
-	const scoped = `${base}\0${skillBaselineScopeKey(projectDir)}`;
-	return process.platform === 'win32' ? scoped.toLowerCase() : scoped;
+	const normBase = process.platform === 'win32' ? base.toLowerCase() : base;
+	return `${normBase}\0${skillBaselineScopeKey(projectDir, sessionId)}`;
+}
+
+// Verify that the project's tracked skills tree matches clean committed HEAD (no uncommitted skill drift)
+// before allowing a fresh session_id / conversation_id to establish its own HMAC-signed baseline.
+function verifyCleanHeadSkillsTree(kit, projectDir) {
+	if (!commonDirFs(projectDir)) return { ok: true };
+	const safeSpawn = (() => {
+		try { return require('./safe-spawn.cjs'); } catch { /* fallback below */ }
+		if (kit) {
+			try { return require(path.join(kit, 'project', '.claude', 'safe-spawn.cjs')); } catch { /* none */ }
+		}
+		return null;
+	})();
+	if (!safeSpawn || typeof safeSpawn.gitRead !== 'function') {
+		const hasProjectSkills = [path.join(projectDir, '.claude', 'skills'), path.join(projectDir, '.agents', 'skills')].some((d) => fs.existsSync(d));
+		if (hasProjectSkills) return { ok: false, error: 'safe-spawn.cjs missing; cannot verify committed HEAD skills tree' };
+		return { ok: true };
+	}
+	const headRes = safeSpawn.gitRead(projectDir, ['rev-parse', '--verify', 'HEAD'], { encoding: 'utf8', timeout: 3000 });
+	if (!headRes || headRes.error) {
+		return { ok: false, error: `git HEAD verification failed (${headRes && headRes.error ? headRes.error.message : 'no result'})` };
+	}
+	if (headRes.status !== 0) {
+		// Unborn repo (git init with no commits yet) or empty .git dir: no committed HEAD exists yet.
+		return { ok: true };
+	}
+	const stRes = safeSpawn.gitRead(projectDir, ['status', '--porcelain', '--untracked-files=all', '--', '.claude/skills', '.agents/skills'], { encoding: 'utf8', timeout: 3000 });
+	if (!stRes || stRes.error || stRes.status !== 0) {
+		const errMsg = stRes && stRes.error ? stRes.error.message : String((stRes && stRes.stderr) || '').trim() || `exit ${stRes ? stRes.status : 'unknown'}`;
+		return { ok: false, error: `git skills tree verification failed (${errMsg})` };
+	}
+	const dirty = String(stRes.stdout || '').split(/\r?\n/).map((l) => l.trimEnd()).filter(Boolean);
+	if (dirty.length) {
+		const preview = dirty.slice(0, 5).map((l) => l.trim()).join(', ');
+		return { ok: false, error: `uncommitted skill drift against committed HEAD (${preview})` };
+	}
+	return { ok: true };
 }
 
 function canonicalJson(v) {
@@ -345,9 +391,9 @@ function buildBaselinePayload(snap, vendorIndexSha256, commonDir) {
 	};
 }
 
-function signSkillBaseline(snap, vendorIndexSha256, projectDir) {
+function signSkillBaseline(snap, vendorIndexSha256, projectDir, sessionId = '') {
 	const key = loadOrCreateHmacKey(true);
-	const payload = buildBaselinePayload(snap, vendorIndexSha256, baselineCommonDirKey(projectDir));
+	const payload = buildBaselinePayload(snap, vendorIndexSha256, baselineCommonDirKey(projectDir, sessionId));
 	const canon = canonicalJson(payload);
 	const baselineSha256 = crypto.createHash('sha256').update(canon).digest('hex');
 	const hmacSha256 = crypto.createHmac('sha256', key).update(canon).digest('hex');
@@ -361,7 +407,7 @@ function timingEqualHex(aHex, bHex) {
 	return a.length === 32 && b.length === 32 && crypto.timingSafeEqual(a, b);
 }
 
-function verifySignedBaseline(rawText, projectDir) {
+function verifySignedBaseline(rawText, projectDir, sessionId = '') {
 	const doc = JSON.parse(rawText);
 	if (!doc || typeof doc !== 'object' || !doc.skills || typeof doc.skills !== 'object') {
 		return { ok: false, error: 'skill hash baseline has invalid structure' };
@@ -369,7 +415,7 @@ function verifySignedBaseline(rawText, projectDir) {
 	if (!SHA256_HEX_RE.test(String(doc.baselineSha256 || '')) || !SHA256_HEX_RE.test(String(doc.hmacSha256 || ''))) {
 		return { ok: false, error: 'skill hash baseline missing valid SHA-256 or HMAC-SHA256 signature' };
 	}
-	const expectedCommon = baselineCommonDirKey(projectDir);
+	const expectedCommon = baselineCommonDirKey(projectDir, sessionId);
 	if (doc.commonDir !== expectedCommon) {
 		return { ok: false, error: 'skill hash baseline commonDir binding mismatch' };
 	}
@@ -397,28 +443,37 @@ async function loadSkillScanCore(kit) {
 	return await import(pathToFileURL(found).href);
 }
 
-// R2: at SessionStart, record a signed 64-hex SHA-256 baseline ONLY on source === 'startup' (or initial absent
-// baseline with no source). On compact/resume/clear, NEVER overwrite the baseline -- verify against it and fail closed.
-async function recordSkillSessionStart(kit, projectDir, source) {
+// R2 / v2.7.3 U8: per-session baseline keying (session_id || conversation_id) + vendor-neutral fresh-start
+// ('' / 'startup' / 'new'). A fresh session establishes its own HMAC-signed baseline ONLY when the tracked skills
+// tree matches clean committed HEAD (no uncommitted skill drift). Any uncommitted skill tamper between sessions OR
+// any mid-session compact/resume/clear/load/repeat SessionStart drift for the same session MUST fail closed.
+async function recordSkillSessionStart(kit, projectDir, source, sessionId = '') {
 	const notices = [];
 	try {
 		const src = String(source || '').trim().toLowerCase();
-		const target = skillBaselineFile(projectDir);
+		const sid = String(sessionId || '').trim();
+		const target = skillBaselineFile(projectDir, sid);
 		let targetStat = null;
 		try {
 			targetStat = fs.lstatSync(target);
 		} catch (e) {
 			if (e && e.code !== 'ENOENT') throw e;
 		}
-		const isNonStartup = src === 'compact' || src === 'resume' || src === 'clear' || (src !== '' && src !== 'startup');
-		const allowWrite = src === 'startup' || (src === '' && !targetStat);
-		if (isNonStartup || !allowWrite) {
-			const drift = await checkSkillRehash(kit, projectDir, true);
+		const isFreshSource = FRESH_START_SOURCES.has(src);
+		const allowWrite = isFreshSource && (sid ? !targetStat : (src !== '' || !targetStat));
+		if (!allowWrite) {
+			const drift = await checkSkillRehash(kit, projectDir, true, sid);
 			if (drift) return { notices: [drift], block: drift };
 			return { notices, block: null };
 		}
 		const core = await loadSkillScanCore(kit);
 		if (!core) return { notices, block: null };
+		const headCheck = verifyCleanHeadSkillsTree(kit, projectDir);
+		if (!headCheck.ok) {
+			logHookOpen(projectDir, headCheck.error || 'uncommitted skill drift against HEAD');
+			const msg = `Skill supply-chain block: ${headCheck.error} (fail-closed).`;
+			return { notices: [msg], block: msg };
+		}
 		const vendorCheck = verifyCommittedVendorIndex(kit, projectDir, core);
 		if (!vendorCheck.ok) {
 			logHookOpen(projectDir, vendorCheck.error || 'corrupt vendor-index.json');
@@ -432,7 +487,7 @@ async function recordSkillSessionStart(kit, projectDir, source) {
 		}
 		const roots = skillRootsOf(projectDir);
 		const snap = core.computeSkillSnapshot(roots);
-		const signed = signSkillBaseline(snap, vendorCheck.sha256, projectDir);
+		const signed = signSkillBaseline(snap, vendorCheck.sha256, projectDir, sid);
 		fs.mkdirSync(path.dirname(target), { recursive: true });
 		const tmp = `${target}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
 		try {
@@ -459,8 +514,9 @@ async function recordSkillSessionStart(kit, projectDir, source) {
 }
 
 // R2: re-hash live skills against the HMAC-authenticated SessionStart baseline and cross-check committed vendor-index.json.
-async function checkSkillRehash(kit, projectDir, strict) {
-	const target = skillBaselineFile(projectDir);
+async function checkSkillRehash(kit, projectDir, strict, sessionId = '') {
+	const sid = String(sessionId || '').trim();
+	const target = skillBaselineFile(projectDir, sid);
 	let st = null;
 	try {
 		st = fs.lstatSync(target);
@@ -489,7 +545,7 @@ async function checkSkillRehash(kit, projectDir, strict) {
 			return reason;
 		}
 		const raw = readRegularFileSafe(target);
-		const verified = verifySignedBaseline(raw, projectDir);
+		const verified = verifySignedBaseline(raw, projectDir, sid);
 		if (!verified.ok) {
 			const reason = `Skill gate blocked: ${verified.error} (fail-closed).`;
 			logHookOpen(projectDir, reason);
@@ -657,16 +713,17 @@ async function main() {
 	if (!kit || !fs.existsSync(path.join(kit, 'VERSION'))) {
 		kit = installed && fs.existsSync(path.join(runtimeRoot, 'VERSION')) ? runtimeRoot : (kit || path.join(HOME, 'kit-tools'));
 	}
-	// Claude Code passes the hook input on stdin; for SessionStart, source is startup, resume, clear or compact.
-	const ctx = { kit, home: HOME, projectDir: PROJECT, source: INPUT.source, session: INPUT.session_id };
+	// Claude Code / Cursor / Grok pass the hook input on stdin; fresh start sources are startup, new, or empty.
+	const sessionId = sessionIdOf(INPUT);
+	const ctx = { kit, home: HOME, projectDir: PROJECT, source: INPUT.source, session: sessionId };
 	if (MODE === 'skill-gate') {
-		const gateErr = await checkSkillRehash(kit, PROJECT, true);
+		const gateErr = await checkSkillRehash(kit, PROJECT, true, sessionId);
 		if (gateErr) emitSkillDeny(gateErr);
 		return;
 	}
 	if (MODE === 'session-start') {
 		const text = lib.sessionStartReport(ctx);
-		const skillRes = await recordSkillSessionStart(kit, PROJECT, INPUT.source);
+		const skillRes = await recordSkillSessionStart(kit, PROJECT, INPUT.source, sessionId);
 		const combined = [text, ...sessionStartNotices(kit, PROJECT), ...(skillRes.notices || [])].filter(Boolean).join('\n');
 		if (skillRes.block) {
 			process.stdout.write(JSON.stringify({
@@ -686,7 +743,7 @@ async function main() {
 		}
 		if (combined) emit(combined);
 	} else if (MODE === 'prompt') {
-		const tamper = await checkSkillRehash(kit, PROJECT, false);
+		const tamper = await checkSkillRehash(kit, PROJECT, false, sessionId);
 		if (tamper) {
 			process.stdout.write(JSON.stringify({
 				decision: 'block',

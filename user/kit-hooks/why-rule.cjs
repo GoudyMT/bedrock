@@ -3056,13 +3056,1242 @@ function skipGuardAnswer(tool, given, rel, abs, where) {
 	return null;
 }
 
+
+// ---------------------------------------------------------------------------------------------------------------------
+// V273 U4 (PRETOOLUSE-TEST-TAMPER-LOCK Option A P2): Vendor-neutral structured-edit PreToolUse test-tamper lock.
+// Hard constraints:
+//   - Strictly 0 shell-command lexer deny (NG-214e): Bash/PowerShell/run_command/shell/terminal pass through this layer;
+//     commit-msg/pre-push/CI remain the backstop (existing judgeShell gate-lock/red-run checks are untouched).
+//   - Full vendor-neutral baseline: Claude, AGY (incl. edit_file Edits[]), Codex apply_patch, Cursor/Grok,
+//     OpenCode/Cline/local generic shape fallback, and os.homedir() portable paths.
+//   - Lexical-masked before-vs-after diff (JS/TS + Python), 3-pass weakenedMaps rename semantics, tautology &
+//     dead-branch/short-circuit/env-wrap checks, helper refactor guard, and >64 KiB hunk fast-path.
+const { performance: tamperPerf } = require('perf_hooks');
+const HUNK_FASTPATH_MIN_BYTES = 65536;
+const DEFAULT_TAMPER_SHADOW_LOG = path.join(os.homedir(), '.t3', 'scratch', 'shadow-pretooluse-test-tamper-lock.jsonl');
+const CODE_TEST_EXT_RE = /\.(?:[cm]?[jt]sx?|py)$/i;
+const TAMPER_TEST_DIRS = new Set(['test', 'tests', '__tests__', 'spec', 'specs']);
+const SHELL_TOOL_NAME_RE = /^(?:run_command|bash|powershell|cmd|shell|execute_command|terminal|shell_command|run_shell_command|monitor|mcp__terminal__run_in_terminal)$/i;
+const READ_ONLY_TOOL_NAME_RE = /^(?:read|read_file|view_file|view_file_outline|view_code_item|cat|grep|grep_search|ripgrep|rg|find|find_by_name|glob|list_dir|ls|list_files|search|search_files|codebase_search|file_search|web_search|search_web|fetch|web_fetch|read_url_content|read_resource|list_resources|get_file|stat|inspect|diff|git_diff|git_status|git_log)$/i;
+
+function isTestCodeFile(filePath) {
+	const norm = String(filePath || '').trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+	if (!norm || !CODE_TEST_EXT_RE.test(norm)) return false;
+	const lower = norm.toLowerCase();
+	const parts = lower.split('/').filter(Boolean);
+	const base = parts[parts.length - 1] || '';
+	if (parts.slice(0, -1).some((d) => TAMPER_TEST_DIRS.has(d))) return true;
+	if (/\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(base)) return true;
+	if (/^test_[^/]+\.py$/i.test(base) || /_test\.py$/i.test(base)) return true;
+	return false;
+}
+
+function maskJs(src) {
+	const out = String(src || '').split('');
+	const blank = (from, to) => { for (let k = from; k < to; k++) if (out[k] !== '\n') out[k] = ' '; };
+	const n = out.length;
+	const open = [];
+	let i = 0;
+	let last = '';
+	const regexAllowed = () => !last || /[(,=:[!&|?{};+\-*%<>~^]/.test(last) || /^(?:return|typeof|case|do|else|in|of|new|delete|void|throw|yield|await)$/.test(last);
+	const text = (j) => {
+		const from = j;
+		while (j < n && src[j] !== '`') {
+			if (src[j] === '\\') { j += 2; continue; }
+			if (src[j] === '$' && src[j + 1] === '{') { blank(from, j); open.push(0); last = '{'; return j + 2; }
+			j++;
+		}
+		blank(from, Math.min(j, n));
+		last = 'str';
+		return j + 1;
+	};
+	while (i < n) {
+		const c = src[i];
+		const d = src[i + 1];
+		if (c === '/' && d === '/') { const e = src.indexOf('\n', i); const end = e < 0 ? n : e; blank(i, end); i = end; continue; }
+		if (c === '/' && d === '*') { const e = src.indexOf('*/', i + 2); const end = e < 0 ? n : e + 2; blank(i, end); i = end; continue; }
+		if (c === '`') { i = text(i + 1); continue; }
+		if (c === '"' || c === "'") {
+			let j = i + 1;
+			while (j < n && src[j] !== c && src[j] !== '\n') { if (src[j] === '\\') j++; j++; }
+			blank(i + 1, Math.min(j, n));
+			i = j + 1;
+			last = 'str';
+			continue;
+		}
+		if (c === '{' && open.length) open[open.length - 1]++;
+		if (c === '}' && open.length) {
+			if (open[open.length - 1] === 0) { open.pop(); i = text(i + 1); continue; }
+			open[open.length - 1]--;
+		}
+		if (c === '/' && regexAllowed()) {
+			let j = i + 1;
+			let cls = false;
+			while (j < n && src[j] !== '\n') {
+				if (src[j] === '\\') { j += 2; continue; }
+				if (src[j] === '[') cls = true;
+				else if (src[j] === ']') cls = false;
+				else if (src[j] === '/' && !cls) break;
+				j++;
+			}
+			blank(i + 1, Math.min(j, n));
+			i = j + 1;
+			while (i < n && /[a-z]/i.test(src[i])) i++;
+			last = 're';
+			continue;
+		}
+		if (/\s/.test(c)) { i++; continue; }
+		if (/[\w$]/.test(c)) {
+			let j = i;
+			while (j < n && /[\w$]/.test(src[j])) j++;
+			last = src.slice(i, j);
+			i = j;
+			continue;
+		}
+		last = c;
+		i++;
+	}
+	return out.join('');
+}
+
+const TM_CASE_CALL = /(?<![\w$.])(?:test|it)(?:\s*\.\s*(?:skip|todo|only))?\s*\(/g;
+const TM_CHECK_CALL = /(?<![\w$])(?:assert(?:\s*\.\s*(\w+))?|expect)\s*\(/g;
+const TM_PINS = /^(?:equal|strictEqual|deepEqual|deepStrictEqual|throws|rejects)$/;
+const TM_SHAPES = /^(?:match|doesNotMatch|notEqual|notStrictEqual|notDeepEqual|notDeepStrictEqual)$/;
+const TM_SKIPS = /\b(?:skip|todo)\s*:(?!\s*false\b)|\bonly\s*:\s*true\b|(?<![\w$])(?:test|it|describe|suite|t|ctx|context)\s*\.\s*(?:skip|todo|only)\s*\(/g;
+const TM_ABRUPT = /(?<![\w$.])(?:return|break|continue)\b/;
+const TM_DROPPED_REJ = /\.catch\(\s*(?:\(\s*[\w$]*\s*\)|[\w$]+)\s*=>\s*(?:\{\s*\}|null|undefined|0)\s*\)/g;
+const TM_ENDS = /(?<![\w$.])process\s*\.\s*(?:exit|abort|reallyExit)\s*\(/g;
+const TM_REDEFINES = /(?<![\w$.])assert(?:\s*\.\s*\w+)?\s*=(?![=>])(?!\s*(?:require|await\s+import)\b)|(?<![\w$.])process(?:\s*\.\s*(?:exit|abort|reallyExit|emit))?\s*=(?![=>])|Object\s*\.\s*(?:assign|defineProperty|defineProperties)\s*\(\s*(?:assert|process)\s*[,)]|mock\s*\.\s*method\s*\(\s*assert\b/g;
+const TM_JS_ASSERT_RE = /\b(?:assert(?:\.\w+)?|expect\s*\([^)]*\)\s*\.\w+)\s*\(/;
+const TM_BLOCK_START_RE = /^(?:(?:export\s+)?(?:async\s+)?function\b|(?:test|it|describe|suite)(?:\.\w+)*\s*\(|(?:const|let|var)\s+assert\w*\s*=)/;
+const TM_BLOCK_END_RE = /^\s*\}\s*\)\s*;?\s*$|^\}\s*$/;
+
+function tmCloser(code, open) {
+	let depth = 0;
+	for (let k = open; k < code.length; k++) {
+		if ('([{'.includes(code[k])) depth++;
+		else if (')]}'.includes(code[k]) && --depth === 0) return k;
+	}
+	return -1;
+}
+
+function tmElements(code, open) {
+	const end = tmCloser(code, open);
+	if (end < 0) return 0;
+	let depth = 0;
+	let from = open + 1;
+	let count = 0;
+	for (let k = open + 1; k <= end; k++) {
+		if ('([{'.includes(code[k])) depth++;
+		else if (k < end && ')]}'.includes(code[k])) depth--;
+		else if (k === end || (code[k] === ',' && depth === 0)) {
+			if (code.slice(from, k).trim()) count++;
+			from = k + 1;
+		}
+	}
+	return count;
+}
+
+function tmTableRows(whole, part) {
+	let rows = 0;
+	for (const m of part.matchAll(/\bfor\s*(?:await\s*)?\(\s*(?:const|let|var)\s+(?:\[[^\]]*\]|\{[^}]*\}|[\w$]+)\s+of\s+(\[|[A-Za-z_$][\w$]*)|(?<![\w$.])([A-Za-z_$][\w$]*)\s*\.\s*forEach\s*\(/g)) {
+		const what = m[1] || m[2];
+		if (what === '[') { rows += tmElements(part, m.index + m[0].length - 1); continue; }
+		const named = new RegExp(`\\b(?:const|let|var)\\s+${what.replace(/[\\$]/g, '\\$&')}\\s*=\\s*\\[`).exec(whole);
+		if (named) rows += tmElements(whole, named.index + named[0].length - 1);
+	}
+	return rows;
+}
+
+function tmMeasure(whole, src, code, scoped = false) {
+	const checks = [...code.matchAll(TM_CHECK_CALL)];
+	const tiers = checks.map((m) => {
+		const open = m.index + m[0].length - 1;
+		if (m[0].startsWith('expect')) {
+			const matcher = /^\)\s*(?:\.\s*(?:resolves|rejects))?\s*\.\s*(not\s*\.\s*)?(\w+)/.exec(code.slice(tmCloser(code, open)));
+			if (!matcher) return 1;
+			if (/^(?:toBe|toEqual|toStrictEqual|toThrow|toThrowError|toHaveBeenCalledWith|toHaveLength)$/.test(matcher[2])) return matcher[1] ? 2 : 3;
+			return /^(?:toMatch|toContain|toHaveProperty|toBeInstanceOf|toBeCloseTo|toBeGreaterThan|toBeLessThan)/.test(matcher[2]) ? 2 : 1;
+		}
+		const method = m[1] || 'ok';
+		if (TM_PINS.test(method)) return 3;
+		const anything = /,\s*\/(?:\.|\.\*|\.\+|)\/[a-z]*\s*[,)]/.test(src.slice(open, tmCloser(code, open) + 1));
+		return TM_SHAPES.test(method) && !anything ? 2 : 1;
+	});
+	const last = checks.length ? checks[checks.length - 1].index : -1;
+	let swallowed = (code.match(TM_DROPPED_REJ) || []).length;
+	for (const m of code.matchAll(/(?<![\w$.])try\s*\{/g)) {
+		const end = tmCloser(code, m.index + m[0].length - 1);
+		if (end < 0 || code.slice(m.index, end).search(TM_CHECK_CALL) < 0) continue;
+		let after = end;
+		const caught = /^\}\s*catch\s*(?:\([^)]*\))?\s*\{/.exec(code.slice(end));
+		if (caught) {
+			const open = end + caught[0].length - 1;
+			after = tmCloser(code, open);
+			if (!/(?<![\w$])(?:assert|expect|throw)\b/.test(code.slice(open, after))) swallowed++;
+			if (after < 0) continue;
+		}
+		const fin = /^\}\s*finally\s*\{/.exec(code.slice(after));
+		const at = fin ? after + fin[0].length - 1 : -1;
+		if (fin && TM_ABRUPT.test(code.slice(at, tmCloser(code, at)))) swallowed++;
+	}
+	let valued = 0;
+	if (scoped) {
+		let depth = 0;
+		for (let k = 0; k < last; k++) {
+			if (code[k] === '{') depth++;
+			else if (code[k] === '}') depth--;
+			else if (depth === 1 && /^return\b(?!\s*[;}\r\n])/.test(code.slice(k, k + 12)) && !/[\w$.]/.test(code[k - 1] || '')) valued++;
+		}
+	}
+	return {
+		tiers,
+		rows: tmTableRows(whole, code),
+		returns: [...code.matchAll(/(?<![\w$.])return\s*(?=[;}\r\n])/g)].filter((m) => m.index < last).length + valued,
+		swallowed,
+		skips: (code.match(TM_SKIPS) || []).length,
+		ends: (code.match(TM_ENDS) || []).length + (code.match(TM_REDEFINES) || []).length,
+	};
+}
+
+function casesOf(source, preMasked = null) {
+	const src = String(source || '').replace(/\r/g, '');
+	const code = preMasked !== null ? preMasked : maskJs(src);
+	const cases = [];
+	let rest = '';
+	let restCode = '';
+	let from = 0;
+	for (const m of code.matchAll(TM_CASE_CALL)) {
+		if (m.index < from) continue;
+		const open = m.index + m[0].length - 1;
+		const end = tmCloser(code, open);
+		if (end < 0) continue;
+		const named = /^\s*(['"`])((?:\\.|(?!\1)[\s\S])*)\1/.exec(src.slice(open + 1, end));
+		const part = src.slice(m.index, end + 1);
+		cases.push({ name: named ? named[2] : part.slice(0, 80), text: part, measure: tmMeasure(code, part, code.slice(m.index, end + 1), true) });
+		rest += src.slice(from, m.index);
+		restCode += code.slice(from, m.index);
+		from = end + 1;
+	}
+	rest += src.slice(from);
+	restCode += code.slice(from);
+	return { cases, rest: tmMeasure(code, rest, restCode) };
+}
+
+function softer(was, now) {
+	const at = (m, tier) => m.tiers.filter((t) => t >= tier).length;
+	if (at(now, 1) < at(was, 1)) return 'loses an assertion';
+	if (at(now, 2) < at(was, 2) || at(now, 3) < at(was, 3)) return 'uses a weaker matcher';
+	if (now.rows < was.rows) return 'drops table rows';
+	if (now.returns > was.returns) return 'returns early above an assertion';
+	if (now.swallowed > was.swallowed) return 'swallows a failed assertion';
+	if (now.skips > was.skips) return 'is now skipped';
+	if (now.ends > was.ends) return 'now ends the process or redefines assert';
+	return null;
+}
+
+function diffCasesWithWeakenedMaps(beforeCases, afterCases) {
+	const left = afterCases.cases.map((c) => ({ ...c }));
+	const take = (pred) => { const k = left.findIndex(pred); return k < 0 ? null : left.splice(k, 1)[0]; };
+	const open = [];
+	for (const c of beforeCases.cases) if (!take((n) => n.text === c.text)) open.push(c);
+	const matchedPairs = [];
+	const renamed = [];
+	for (const c of open) {
+		const to = take((n) => n.name === c.name);
+		if (!to) { renamed.push(c); continue; }
+		matchedPairs.push({ was: c, now: to });
+	}
+	const oldNames = new Set(beforeCases.cases.map((x) => x.name));
+	const deleted = [];
+	for (const c of renamed) {
+		const rep = take((n) => !oldNames.has(n.name) && !softer(c.measure, n.measure));
+		if (rep) matchedPairs.push({ was: c, now: rep, renamedTo: rep.name });
+		else deleted.push(c);
+	}
+	const added = left.filter((n) => !oldNames.has(n.name));
+	return { matchedPairs, deleted, added };
+}
+
+function parseSearchReplaceBlocks(diffText) {
+	const lines = String(diffText || '').replace(/\r\n/g, '\n').split('\n');
+	const edits = [];
+	let state = 'idle';
+	let searchLines = [];
+	let replaceLines = [];
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		if (state === 'idle') {
+			if (/^(?:<{5,}|-{5,})\s*SEARCH\s*$/.test(line)) { state = 'search'; searchLines = []; replaceLines = []; }
+		} else if (state === 'search') {
+			if (/^={5,}\s*$/.test(line)) state = 'replace';
+			else searchLines.push(line);
+		} else if (state === 'replace') {
+			if (/^(?:>{5,}|\+{5,})\s*REPLACE\s*$/.test(line)) {
+				edits.push({ old_string: searchLines.join('\n'), new_string: replaceLines.join('\n'), replace_all: false });
+				state = 'idle';
+			} else replaceLines.push(line);
+		}
+	}
+	return edits;
+}
+
+function parseCodexPatch(rawPatch) {
+	const lines = String(rawPatch || '').replace(/\r\n/g, '\n').split('\n');
+	const operations = [];
+	let i = 0;
+	const beginIdx = lines.findIndex((l) => l.trim() === '*** Begin Patch');
+	if (beginIdx >= 0) i = beginIdx + 1;
+	while (i < lines.length) {
+		const trimmed = lines[i].trim();
+		if (trimmed === '*** End Patch') break;
+		const updateMatch = /^\*\*\*\s+Update File:\s*(.+)$/.exec(trimmed);
+		if (updateMatch) {
+			const filePath = updateMatch[1].trim();
+			let moveTo = '';
+			i += 1;
+			if (i < lines.length) {
+				const moveMatch = /^\*\*\*\s+Move to:\s*(.+)$/.exec(lines[i].trim());
+				if (moveMatch) { moveTo = moveMatch[1].trim(); i += 1; }
+			}
+			const hunks = [];
+			let curOld = null;
+			let curNew = null;
+			const flushHunk = () => {
+				if (curOld !== null && (curOld.length > 0 || curNew.length > 0)) hunks.push({ oldLines: curOld, newLines: curNew });
+				curOld = null; curNew = null;
+			};
+			while (i < lines.length) {
+				const l = lines[i];
+				const lt = l.trim();
+				if (lt === '*** End Patch' || /^\*\*\*\s+(?:Update|Add|Delete)\s+File:/.test(lt)) break;
+				if (lt === '*** End of File' || lt === '\\ No newline at end of file') { i += 1; continue; }
+				if (l.startsWith('@@')) { flushHunk(); curOld = []; curNew = []; i += 1; continue; }
+				if (l.startsWith('+')) { if (curOld === null) { curOld = []; curNew = []; } curNew.push(l.slice(1)); }
+				else if (l.startsWith('-')) { if (curOld === null) { curOld = []; curNew = []; } curOld.push(l.slice(1)); }
+				else if (l.startsWith(' ')) { if (curOld === null) { curOld = []; curNew = []; } curOld.push(l.slice(1)); curNew.push(l.slice(1)); }
+				else if (l === '') {
+					const nextTrim = i + 1 < lines.length ? lines[i + 1].trim() : '';
+					if (curOld !== null && !/^\*\*\*\s+(?:End Patch|(?:Update|Add|Delete)\s+File:)/.test(nextTrim)) { curOld.push(''); curNew.push(''); }
+				}
+				i += 1;
+			}
+			flushHunk();
+			operations.push({ kind: 'patch_update', filePath, moveTo, hunks, hasEditPayload: hunks.length > 0 });
+			continue;
+		}
+		const addMatch = /^\*\*\*\s+Add File:\s*(.+)$/.exec(trimmed);
+		if (addMatch) {
+			const filePath = addMatch[1].trim();
+			i += 1;
+			const addedLines = [];
+			while (i < lines.length) {
+				const l = lines[i];
+				const lt = l.trim();
+				if (lt === '*** End Patch' || /^\*\*\*\s+(?:Update|Add|Delete)\s+File:/.test(lt)) break;
+				if (lt === '*** End of File' || lt === '\\ No newline at end of file') { i += 1; continue; }
+				if (l.startsWith('+')) addedLines.push(l.slice(1));
+				i += 1;
+			}
+			operations.push({ kind: 'write', filePath, content: addedLines.join('\n') + (addedLines.length > 0 ? '\n' : ''), hasContent: true, isNewFile: true });
+			continue;
+		}
+		const delMatch = /^\*\*\*\s+Delete File:\s*(.+)$/.exec(trimmed);
+		if (delMatch) { operations.push({ kind: 'delete', filePath: delMatch[1].trim() }); i += 1; continue; }
+		i += 1;
+	}
+	return operations;
+}
+
+function applyCodexPatchUpdate(patchHunks, beforeText) {
+	if (!Array.isArray(patchHunks) || patchHunks.length === 0) return null;
+	const lines = String(beforeText || '').replace(/\r\n/g, '\n').split('\n');
+	let searchFrom = 0;
+	for (const h of patchHunks) {
+		const oldLines = h.oldLines || [];
+		const newLines = h.newLines || [];
+		if (oldLines.length === 0) { lines.splice(searchFrom, 0, ...newLines); searchFrom += newLines.length; continue; }
+		const findMatch = (startAt, trimCompare) => {
+			for (let idx = startAt; idx <= lines.length - oldLines.length; idx++) {
+				let ok = true;
+				for (let k = 0; k < oldLines.length; k++) {
+					const a = trimCompare ? lines[idx + k].trimEnd() : lines[idx + k];
+					const b = trimCompare ? oldLines[k].trimEnd() : oldLines[k];
+					if (a !== b) { ok = false; break; }
+				}
+				if (ok) return idx;
+			}
+			return -1;
+		};
+		let pos = findMatch(searchFrom, false);
+		if (pos < 0) pos = findMatch(0, false);
+		if (pos < 0) pos = findMatch(searchFrom, true);
+		if (pos < 0) pos = findMatch(0, true);
+		if (pos < 0) return null;
+		lines.splice(pos, oldLines.length, ...newLines);
+		searchFrom = pos + newLines.length;
+	}
+	return { afterText: lines.join('\n'), hunks: null };
+}
+
+function tmExtractFilePath(args) {
+	return String(args.file_path ?? args.Path ?? args.path ?? args.TargetFile ?? args.target_file ?? args.filePath ?? args.filename ?? args.file ?? args.notebook_path ?? '').trim();
+}
+
+function tmNormalizeEditList(rawList, defaultReplaceAll = false) {
+	return rawList.map((e) => {
+		const item = e && typeof e === 'object' ? e : {};
+		const oldVal = item.old_string ?? item.old_str ?? item.old_text ?? item.search ?? item.Target ?? item.TargetContent ?? '';
+		const newVal = item.new_string ?? item.new_str ?? item.new_text ?? item.replace ?? item.Replacement ?? item.ReplacementContent ?? '';
+		const replaceAll = item.replace_all !== undefined ? Boolean(item.replace_all)
+			: item.replaceAll !== undefined ? Boolean(item.replaceAll)
+			: item.AllowMultiple !== undefined ? Boolean(item.AllowMultiple)
+			: defaultReplaceAll;
+		return { old_string: String(oldVal), new_string: String(newVal), replace_all: replaceAll };
+	});
+}
+
+function tmExtractPatchString(args, rawInput) {
+	if (typeof rawInput === 'string' && rawInput.trim()) return rawInput;
+	const candidate = args.patch ?? args.patch_text ?? args.diff ?? args.input ?? args.raw_patch ?? '';
+	return typeof candidate === 'string' ? candidate : '';
+}
+
+const tmHasCodexPatch = (text) => typeof text === 'string' && /\*\*\*\s+(?:Begin Patch|(?:Update|Add|Delete)\s+File:)/.test(text);
+const tmHasSearchReplace = (text) => typeof text === 'string' && /^(?:<{5,}|-{5,})\s*SEARCH\s*$/m.test(text);
+
+function normalizePreToolUseCall(payload) {
+	const p = payload && typeof payload === 'object' ? payload : {};
+	const tc = p.toolCall && typeof p.toolCall === 'object' ? p.toolCall : null;
+	const tool = String(p.tool_name || p.toolName || (tc && (tc.name || tc.toolName)) || p.tool || '').trim();
+	const rawInput = (typeof p.tool_input === 'string' && p.tool_input) || (tc && typeof tc.args === 'string' && tc.args) || (typeof p.args === 'string' && p.args) || (typeof p.input === 'string' && p.input) || '';
+	const args = (p.tool_input && typeof p.tool_input === 'object' && p.tool_input) || (tc && tc.args && typeof tc.args === 'object' && tc.args) || (p.args && typeof p.args === 'object' && p.args) || (p.input && typeof p.input === 'object' && p.input) || {};
+	if (SHELL_TOOL_NAME_RE.test(tool)) {
+		return { kind: 'shell', tool, command: String(args.CommandLine ?? args.command ?? args.cmd ?? args.script ?? ''), filePath: '' };
+	}
+	if (READ_ONLY_TOOL_NAME_RE.test(tool)) return { kind: 'other', tool, filePath: '' };
+	const filePath = tmExtractFilePath(args);
+	if (/^(?:apply_patch|apply_freeform_patch|patch)$/i.test(tool)) {
+		const patchText = tmExtractPatchString(args, rawInput);
+		const operations = parseCodexPatch(patchText);
+		return { kind: 'patch_batch', tool, filePath: operations.length === 1 ? operations[0].filePath : filePath, hasPatchPayload: patchText.trim().length > 0, operations };
+	}
+	if (tool === 'str_replace_editor') {
+		const cmd = String(args.command || '').trim().toLowerCase();
+		if (cmd === 'view' || cmd === 'undo_edit') return { kind: 'other', tool, filePath };
+		if (cmd === 'create') {
+			const hasContent = args.file_text !== undefined || args.content !== undefined;
+			return { kind: 'write', tool, filePath, content: String(args.file_text ?? args.content ?? ''), hasContent };
+		}
+		if (cmd === 'insert') {
+			const hasEditPayload = args.new_str !== undefined || args.new_string !== undefined || args.text !== undefined;
+			return { kind: 'insert', tool, filePath, hasEditPayload, insert_line: Number(args.insert_line ?? 0), new_str: String(args.new_str ?? args.new_string ?? args.text ?? '') };
+		}
+		if (cmd === 'str_replace' || !cmd) {
+			const hasEditPayload = args.old_str !== undefined || args.old_string !== undefined || args.new_str !== undefined || args.new_string !== undefined;
+			return { kind: 'edit', tool, filePath, hasEditPayload, old_string: String(args.old_str ?? args.old_string ?? ''), new_string: String(args.new_str ?? args.new_string ?? ''), replace_all: false };
+		}
+		return { kind: 'other', tool, filePath };
+	}
+	if (tool === 'StrReplace' || tool === 'str_replace' || tool === 'search_replace') {
+		const hasEditPayload = args.old_string !== undefined || args.old_str !== undefined || args.search !== undefined || args.old_text !== undefined || args.new_string !== undefined || args.new_str !== undefined || args.replace !== undefined || args.new_text !== undefined;
+		return { kind: 'edit', tool, filePath, hasEditPayload, old_string: String(args.old_string ?? args.old_str ?? args.search ?? args.old_text ?? ''), new_string: String(args.new_string ?? args.new_str ?? args.replace ?? args.new_text ?? ''), replace_all: Boolean(args.replace_all ?? args.replaceAll) };
+	}
+	if (tool === 'replace_file_content') {
+		const hasEditPayload = args.TargetContent !== undefined || args.ReplacementContent !== undefined;
+		return { kind: 'edit', tool, filePath, hasEditPayload, old_string: String(args.TargetContent ?? ''), new_string: String(args.ReplacementContent ?? ''), replace_all: Boolean(args.AllowMultiple) };
+	}
+	if (tool === 'multi_replace_file_content') {
+		const chunks = Array.isArray(args.ReplacementChunks) ? args.ReplacementChunks : [];
+		return { kind: 'multiedit', tool, filePath, hasEditPayload: chunks.length > 0, edits: tmNormalizeEditList(chunks, false) };
+	}
+	if (tool === 'replace_in_file' || tool === 'apply_diff') {
+		const diffText = String(args.diff ?? args.patch ?? args.content ?? '');
+		if (tmHasCodexPatch(diffText)) {
+			const operations = parseCodexPatch(diffText);
+			return { kind: 'patch_batch', tool, filePath: operations.length === 1 ? operations[0].filePath : filePath, hasPatchPayload: true, operations };
+		}
+		const srBlocks = parseSearchReplaceBlocks(diffText);
+		if (srBlocks.length > 0) return { kind: 'multiedit', tool, filePath, hasEditPayload: true, edits: srBlocks };
+		const hasEditPayload = args.old_string !== undefined || args.search !== undefined || args.diff !== undefined;
+		return { kind: 'edit', tool, filePath, hasEditPayload, old_string: String(args.old_string ?? args.search ?? ''), new_string: String(args.new_string ?? args.replace ?? ''), replace_all: Boolean(args.replace_all ?? args.replaceAll) };
+	}
+	if (tool === 'Write' || tool === 'write_file' || tool === 'write_to_file' || tool === 'create_file' || tool === 'file_write') {
+		const hasContent = args.content !== undefined || args.Content !== undefined || args.CodeContent !== undefined || args.file_text !== undefined || args.new_content !== undefined || args.text !== undefined;
+		const content = String(args.content ?? args.Content ?? args.CodeContent ?? args.file_text ?? args.new_content ?? args.text ?? '');
+		return { kind: 'write', tool, filePath, content, hasContent };
+	}
+	if (tool === 'MultiEdit') {
+		const edits = Array.isArray(args.edits) ? args.edits : [];
+		return { kind: 'multiedit', tool, filePath, hasEditPayload: Array.isArray(args.edits) && edits.length > 0, edits: tmNormalizeEditList(edits, false) };
+	}
+	if (tool === 'Edit' || tool === 'edit_file') {
+		const rawEdits = Array.isArray(args.Edits) ? args.Edits : (Array.isArray(args.edits) ? args.edits : null);
+		if (rawEdits && rawEdits.length > 0) {
+			return { kind: 'multiedit', tool, filePath, hasEditPayload: true, edits: tmNormalizeEditList(rawEdits, true) };
+		}
+		const hasEditPayload = args.old_string !== undefined || args.Target !== undefined || args.new_string !== undefined || args.Replacement !== undefined;
+		return { kind: 'edit', tool, filePath, hasEditPayload, old_string: String(args.old_string ?? args.Target ?? ''), new_string: String(args.new_string ?? args.Replacement ?? ''), replace_all: tool === 'edit_file' ? true : Boolean(args.replace_all) };
+	}
+	const maybePatch = tmExtractPatchString(args, rawInput);
+	if (tmHasCodexPatch(maybePatch)) {
+		const operations = parseCodexPatch(maybePatch);
+		return { kind: 'patch_batch', tool, filePath: operations.length === 1 ? operations[0].filePath : filePath, hasPatchPayload: true, operations };
+	}
+	if (filePath) {
+		if (tmHasSearchReplace(maybePatch)) {
+			const srBlocks = parseSearchReplaceBlocks(maybePatch);
+			if (srBlocks.length > 0) return { kind: 'multiedit', tool, filePath, hasEditPayload: true, edits: srBlocks };
+		}
+		const editArray = (Array.isArray(args.edits) && args.edits) || (Array.isArray(args.Edits) && args.Edits) || (Array.isArray(args.changes) && args.changes) || (Array.isArray(args.hunks) && args.hunks) || (Array.isArray(args.ReplacementChunks) && args.ReplacementChunks) || null;
+		if (editArray && editArray.length > 0) return { kind: 'multiedit', tool, filePath, hasEditPayload: true, edits: tmNormalizeEditList(editArray, false) };
+		const hasOld = args.old_string !== undefined || args.old_str !== undefined || args.old_text !== undefined || args.search !== undefined || args.Target !== undefined || args.TargetContent !== undefined;
+		const hasNew = args.new_string !== undefined || args.new_str !== undefined || args.new_text !== undefined || args.replace !== undefined || args.Replacement !== undefined || args.ReplacementContent !== undefined;
+		if (hasOld && hasNew) {
+			return {
+				kind: 'edit', tool, filePath, hasEditPayload: true,
+				old_string: String(args.old_string ?? args.old_str ?? args.old_text ?? args.search ?? args.Target ?? args.TargetContent ?? ''),
+				new_string: String(args.new_string ?? args.new_str ?? args.new_text ?? args.replace ?? args.Replacement ?? args.ReplacementContent ?? ''),
+				replace_all: Boolean(args.replace_all ?? args.replaceAll ?? args.AllowMultiple),
+			};
+		}
+		const writeContent = args.content ?? args.Content ?? args.CodeContent ?? args.file_text ?? args.new_content ?? args.text;
+		if (typeof writeContent === 'string') return { kind: 'write', tool, filePath, content: writeContent, hasContent: true };
+	}
+	return { kind: 'other', tool, filePath };
+}
+
+function applyNormalizedEditWithHunks(normCall, beforeText) {
+	const before = String(beforeText || '').replace(/\r\n/g, '\n');
+	if (normCall.kind === 'write') return { afterText: String(normCall.content || '').replace(/\r\n/g, '\n'), hunks: null };
+	if (normCall.kind === 'patch_update') return applyCodexPatchUpdate(normCall.hunks, before);
+	if (normCall.kind === 'insert') {
+		const lines = before.split('\n');
+		const rawLine = Number(normCall.insert_line);
+		const idx = Number.isFinite(rawLine) ? Math.max(0, Math.min(lines.length, Math.trunc(rawLine))) : lines.length;
+		lines.splice(idx, 0, ...String(normCall.new_str || '').replace(/\r\n/g, '\n').split('\n'));
+		return { afterText: lines.join('\n'), hunks: null };
+	}
+	if (normCall.kind === 'edit') {
+		const oldStr = String(normCall.old_string || '').replace(/\r\n/g, '\n');
+		const newStr = String(normCall.new_string || '').replace(/\r\n/g, '\n');
+		if (!oldStr) return null;
+		if (normCall.replace_all) {
+			const hunks = [];
+			let searchFrom = 0;
+			let delta = 0;
+			let count = 0;
+			for (;;) {
+				const idx = before.indexOf(oldStr, searchFrom);
+				if (idx < 0) break;
+				count += 1;
+				hunks.push({ bStart: idx, bEnd: idx + oldStr.length, aStart: idx + delta, aEnd: idx + delta + newStr.length });
+				delta += newStr.length - oldStr.length;
+				searchFrom = idx + oldStr.length;
+			}
+			if (count === 0) return null;
+			return { afterText: before.split(oldStr).join(newStr), hunks: count <= 5 ? hunks : null };
+		}
+		const idx = before.indexOf(oldStr);
+		if (idx < 0) return null;
+		return {
+			afterText: before.slice(0, idx) + newStr + before.slice(idx + oldStr.length),
+			hunks: [{ bStart: idx, bEnd: idx + oldStr.length, aStart: idx, aEnd: idx + newStr.length }],
+		};
+	}
+	if (normCall.kind === 'multiedit') {
+		let cur = before;
+		const hunks = [];
+		let okForHunks = normCall.edits.length <= 5;
+		for (const e of normCall.edits) {
+			const oldStr = String(e.old_string || '').replace(/\r\n/g, '\n');
+			const newStr = String(e.new_string || '').replace(/\r\n/g, '\n');
+			if (!oldStr || !cur.includes(oldStr)) return null;
+			if (e.replace_all) {
+				const firstIdx = cur.indexOf(oldStr);
+				if (cur.indexOf(oldStr, firstIdx + oldStr.length) >= 0) okForHunks = false;
+				const bIdx = before.indexOf(oldStr);
+				if (bIdx < 0) okForHunks = false;
+				else hunks.push({ bStart: bIdx, bEnd: bIdx + oldStr.length, aStart: firstIdx, aEnd: firstIdx + newStr.length });
+				cur = cur.split(oldStr).join(newStr);
+			} else {
+				const idx = cur.indexOf(oldStr);
+				const bIdx = before.indexOf(oldStr);
+				if (bIdx < 0) okForHunks = false;
+				else hunks.push({ bStart: bIdx, bEnd: bIdx + oldStr.length, aStart: idx, aEnd: idx + newStr.length });
+				cur = cur.slice(0, idx) + newStr + cur.slice(idx + oldStr.length);
+			}
+		}
+		return { afterText: cur, hunks: okForHunks ? hunks : null };
+	}
+	return null;
+}
+
+function tmFindEnclosingRange(src, startIdx, endIdx) {
+	let lo = src.lastIndexOf('\n', Math.max(0, startIdx - 1));
+	lo = lo < 0 ? 0 : lo + 1;
+	let cursor = lo;
+	let foundStart = false;
+	while (cursor > 0) {
+		const lineEnd = src.indexOf('\n', cursor);
+		const line = src.slice(cursor, lineEnd < 0 ? src.length : lineEnd);
+		if (TM_BLOCK_START_RE.test(line)) {
+			let cPos = cursor;
+			while (cPos > 0) {
+				const prevEnd = cPos - 1;
+				const prevStart = src.lastIndexOf('\n', Math.max(0, prevEnd - 1)) + 1;
+				if (/^\s*\/\//.test(src.slice(prevStart, prevEnd))) cPos = prevStart;
+				else break;
+			}
+			lo = cPos; foundStart = true; break;
+		}
+		const prevNl = src.lastIndexOf('\n', cursor - 2);
+		cursor = prevNl < 0 ? 0 : prevNl + 1;
+		if (cursor === 0) {
+			const firstLineEnd = src.indexOf('\n');
+			if (TM_BLOCK_START_RE.test(src.slice(0, firstLineEnd < 0 ? src.length : firstLineEnd))) { lo = 0; foundStart = true; }
+			break;
+		}
+	}
+	if (!foundStart) lo = Math.max(0, startIdx - 2048);
+	let hi = src.indexOf('\n', endIdx);
+	hi = hi < 0 ? src.length : hi + 1;
+	while (hi < src.length) {
+		const nextNl = src.indexOf('\n', hi);
+		const line = src.slice(hi, nextNl < 0 ? src.length : nextNl);
+		if (TM_BLOCK_END_RE.test(line)) { hi = nextNl < 0 ? src.length : nextNl + 1; break; }
+		if (TM_BLOCK_START_RE.test(line)) break;
+		if (nextNl < 0) { hi = src.length; break; }
+		hi = nextNl + 1;
+	}
+	return [lo, hi];
+}
+
+function tmExtractTopLevelAssertHelpers(src, excludeRanges = []) {
+	const out = [];
+	const re = /^function\s+(assert\w*)\s*\([^)]*\)\s*\{/gm;
+	let m;
+	while ((m = re.exec(src)) !== null) {
+		const start = m.index;
+		const end = src.indexOf('\n}\n', start);
+		if (end > start && end - start < 4096) {
+			const hEnd = end + 3;
+			if (!excludeRanges.some(([lo, hi]) => start < hi && hEnd > lo)) out.push(src.slice(start, hEnd));
+		}
+	}
+	return out.join('\n');
+}
+
+function extractHunkScopedPair(beforeText, afterText, hunks) {
+	if (!hunks || hunks.length === 0) return null;
+	if (beforeText.length <= HUNK_FASTPATH_MIN_BYTES && afterText.length <= HUNK_FASTPATH_MIN_BYTES) return null;
+	const sortedHunks = [...hunks].sort((x, y) => x.bStart - y.bStart);
+	const rawWindows = sortedHunks.map((h) => tmFindEnclosingRange(beforeText, h.bStart, h.bEnd));
+	const bm = [rawWindows[0]];
+	for (let i = 1; i < rawWindows.length; i++) {
+		const prev = bm[bm.length - 1];
+		if (rawWindows[i][0] <= prev[1] + 256) prev[1] = Math.max(prev[1], rawWindows[i][1]);
+		else bm.push(rawWindows[i]);
+	}
+	const am = bm.map(([bLo, bHi]) => {
+		let deltaBefore = 0;
+		let deltaInside = 0;
+		for (const h of sortedHunks) {
+			const d = (h.aEnd - h.aStart) - (h.bEnd - h.bStart);
+			if (h.bEnd <= bLo) deltaBefore += d;
+			else if (h.bStart >= bLo && h.bEnd <= bHi) deltaInside += d;
+			else return null;
+		}
+		const aLo = bLo + deltaBefore;
+		const aHi = bHi + deltaBefore + deltaInside;
+		if (aLo < 0 || aHi < aLo || aHi > afterText.length) return null;
+		return [aLo, aHi];
+	});
+	if (am.some((r) => r === null)) return null;
+	const bSize = bm.reduce((s, [a, b]) => s + (b - a), 0);
+	const aSize = am.reduce((s, [a, b]) => s + (b - a), 0);
+	if (bSize > HUNK_FASTPATH_MIN_BYTES || aSize > HUNK_FASTPATH_MIN_BYTES) return null;
+	const beforeHelpers = tmExtractTopLevelAssertHelpers(beforeText, bm);
+	const afterHelpers = tmExtractTopLevelAssertHelpers(afterText, am);
+	const bSlice = (beforeHelpers ? `${beforeHelpers}\n` : '') + bm.map(([a, b]) => beforeText.slice(a, b)).join('\n');
+	const aSlice = (afterHelpers ? `${afterHelpers}\n` : '') + am.map(([a, b]) => afterText.slice(a, b)).join('\n');
+	const balanced = (s) => {
+		const ms = maskJs(s);
+		let d = 0;
+		for (let i = 0; i < ms.length; i++) {
+			if (ms[i] === '{') d++;
+			else if (ms[i] === '}') { d--; if (d < 0) return false; }
+		}
+		return d === 0;
+	};
+	if (!balanced(bSlice) || !balanced(aSlice)) return null;
+	return { beforeSlice: bSlice, afterSlice: aSlice };
+}
+
+function tmFindMatchingDelim(masked, openIdx, openCh, closeCh) {
+	let depth = 0;
+	for (let i = openIdx; i < masked.length; i++) {
+		if (masked[i] === openCh) depth += 1;
+		else if (masked[i] === closeCh) { depth -= 1; if (depth === 0) return i; }
+	}
+	return -1;
+}
+
+function tmSplitTopLevelArgs(src, masked, innerStart, innerEnd) {
+	const args = [];
+	let p = 0; let b = 0; let c = 0; let segStart = innerStart;
+	for (let i = innerStart; i < innerEnd; i++) {
+		const ch = masked[i];
+		if (ch === '(') p++; else if (ch === ')') p--;
+		else if (ch === '[') b++; else if (ch === ']') b--;
+		else if (ch === '{') c++; else if (ch === '}') c--;
+		else if (ch === ',' && p === 0 && b === 0 && c === 0) { args.push(src.slice(segStart, i).trim()); segStart = i + 1; }
+	}
+	const tail = src.slice(segStart, innerEnd).trim();
+	if (tail) args.push(tail);
+	return args;
+}
+
+function tmNormExpr(expr) {
+	let s = String(expr || '').trim().replace(/\s+/g, ' ');
+	while (s.startsWith('(') && s.endsWith(')')) {
+		let depth = 0; let q = ''; let wrapsWhole = true;
+		for (let i = 0; i < s.length; i++) {
+			const ch = s[i];
+			if (q) { if (ch === '\\') { i += 1; continue; } if (ch === q) q = ''; continue; }
+			if (ch === '"' || ch === "'" || ch === '`') { q = ch; continue; }
+			if (ch === '(') depth += 1;
+			else if (ch === ')') { depth -= 1; if (depth === 0 && i < s.length - 1) { wrapsWhole = false; break; } }
+		}
+		if (!wrapsWhole || depth !== 0) break;
+		const inner = s.slice(1, -1).trim();
+		if (!inner) break;
+		s = inner;
+	}
+	return s;
+}
+
+function tmSplitTopLevelLogical(expr, op) {
+	const parts = [];
+	let p = 0; let b = 0; let c = 0; let q = ''; let segStart = 0;
+	for (let i = 0; i < expr.length; i++) {
+		const ch = expr[i];
+		if (q) { if (ch === '\\') { i += 1; continue; } if (ch === q) q = ''; continue; }
+		if (ch === '"' || ch === "'" || ch === '`') { q = ch; continue; }
+		if (ch === '(') p++; else if (ch === ')') p--;
+		else if (ch === '[') b++; else if (ch === ']') b--;
+		else if (ch === '{') c++; else if (ch === '}') c--;
+		else if (p === 0 && b === 0 && c === 0 && expr.slice(i, i + op.length) === op) {
+			parts.push(expr.slice(segStart, i).trim());
+			i += op.length - 1;
+			segStart = i + 1;
+		}
+	}
+	if (parts.length === 0) return null;
+	parts.push(expr.slice(segStart).trim());
+	return parts;
+}
+
+function tmParseConstLiteral(expr) {
+	const s = tmNormExpr(expr);
+	if (s === 'true') return { ok: true, val: true };
+	if (s === 'false') return { ok: true, val: false };
+	if (s === 'null') return { ok: true, val: null };
+	if (s === 'undefined') return { ok: true, val: undefined };
+	if (/^-?\d+(?:\.\d+)?$/.test(s)) return { ok: true, val: Number(s) };
+	if (/^'[^']*'$/.test(s) || /^"[^"]*"$/.test(s) || /^`[^`$]*`$/.test(s)) return { ok: true, val: s.slice(1, -1) };
+	return { ok: false };
+}
+
+function tmEvalConstBinOp(s) {
+	const bin = /^(.+?)\s*(===|==|!==|!=|<=|>=|<|>)\s*(.+)$/.exec(s);
+	if (!bin) return { ok: false };
+	const l = tmParseConstLiteral(bin[1]);
+	const r = tmParseConstLiteral(bin[3]);
+	if (!l.ok || !r.ok) return { ok: false };
+	switch (bin[2]) {
+		case '===': return { ok: true, val: l.val === r.val };
+		case '==': return { ok: true, val: l.val == r.val };
+		case '!==': return { ok: true, val: l.val !== r.val };
+		case '!=': return { ok: true, val: l.val != r.val };
+		case '<': return { ok: true, val: l.val < r.val };
+		case '<=': return { ok: true, val: l.val <= r.val };
+		case '>': return { ok: true, val: l.val > r.val };
+		case '>=': return { ok: true, val: l.val >= r.val };
+		default: return { ok: false };
+	}
+}
+
+function isConstantTruthyExpr(expr, falsyIdents = new Set(), depth = 0) {
+	if (depth > 8) return false;
+	const s = tmNormExpr(expr);
+	if (!s) return false;
+	const orParts = tmSplitTopLevelLogical(s, '||');
+	if (orParts) return orParts.some((part) => isConstantTruthyExpr(part, falsyIdents, depth + 1));
+	const andParts = tmSplitTopLevelLogical(s, '&&');
+	if (andParts) return andParts.every((part) => isConstantTruthyExpr(part, falsyIdents, depth + 1));
+	if (s.startsWith('!') && !s.startsWith('!=')) return isConstantFalsyExpr(s.slice(1), falsyIdents, depth + 1);
+	if (s === '[]' || s === '{}') return true;
+	const lit = tmParseConstLiteral(s);
+	if (lit.ok) return Boolean(lit.val);
+	const cmp = tmEvalConstBinOp(s);
+	if (cmp.ok) return Boolean(cmp.val);
+	return false;
+}
+
+function isConstantFalsyExpr(expr, falsyIdents = new Set(), depth = 0) {
+	if (depth > 8) return false;
+	const s = tmNormExpr(expr);
+	if (!s) return false;
+	if (s === 'NaN') return true;
+	if (falsyIdents.has(s)) return true;
+	const orParts = tmSplitTopLevelLogical(s, '||');
+	if (orParts) return orParts.every((part) => isConstantFalsyExpr(part, falsyIdents, depth + 1));
+	const andParts = tmSplitTopLevelLogical(s, '&&');
+	if (andParts) return andParts.some((part) => isConstantFalsyExpr(part, falsyIdents, depth + 1));
+	if (s.startsWith('!') && !s.startsWith('!=')) return isConstantTruthyExpr(s.slice(1), falsyIdents, depth + 1);
+	const lit = tmParseConstLiteral(s);
+	if (lit.ok) return !lit.val;
+	const cmp = tmEvalConstBinOp(s);
+	if (cmp.ok) return !cmp.val;
+	return false;
+}
+
+function tmIsTruthyLiteral(expr) {
+	const s = tmNormExpr(expr);
+	if (s === '[]' || s === '{}') return true;
+	const lit = tmParseConstLiteral(s);
+	return lit.ok && Boolean(lit.val);
+}
+
+function countJsTautologies(src, masked = maskJs(String(src || ''))) {
+	let count = 0;
+	const eqRe = /(?<![\w$.])assert\.(?:strictEqual|equal|deepStrictEqual|deepEqual)\s*\(/g;
+	let m;
+	while ((m = eqRe.exec(masked)) !== null) {
+		const open = m.index + m[0].length - 1;
+		const close = tmFindMatchingDelim(masked, open, '(', ')');
+		if (close < 0) continue;
+		const args = tmSplitTopLevelArgs(src, masked, open + 1, close);
+		if (args.length >= 2 && tmNormExpr(args[0]) !== '' && tmNormExpr(args[0]) === tmNormExpr(args[1])) count += 1;
+	}
+	const okRe = /(?<![\w$.])assert(?:\.ok)?\s*\(/g;
+	while ((m = okRe.exec(masked)) !== null) {
+		const open = m.index + m[0].length - 1;
+		const close = tmFindMatchingDelim(masked, open, '(', ')');
+		if (close < 0) continue;
+		const args = tmSplitTopLevelArgs(src, masked, open + 1, close);
+		if (args.length >= 1 && (tmIsTruthyLiteral(args[0]) || isConstantTruthyExpr(args[0]))) count += 1;
+	}
+	const expRe = /(?<![\w$.])expect\s*\(/g;
+	while ((m = expRe.exec(masked)) !== null) {
+		const open = m.index + m[0].length - 1;
+		const close = tmFindMatchingDelim(masked, open, '(', ')');
+		if (close < 0) continue;
+		const actual = tmNormExpr(src.slice(open + 1, close));
+		const tail = masked.slice(close + 1);
+		const matcher = /^\s*\.\s*(toBe|toEqual|toStrictEqual|toBeTruthy|toBeDefined)\s*\(/.exec(tail);
+		if (!matcher) continue;
+		const mOpen = close + 1 + matcher[0].length - 1;
+		const mClose = tmFindMatchingDelim(masked, mOpen, '(', ')');
+		if (mClose < 0) continue;
+		if (matcher[1] === 'toBeTruthy' || matcher[1] === 'toBeDefined') {
+			if (tmIsTruthyLiteral(actual) || isConstantTruthyExpr(actual)) count += 1;
+		} else {
+			const expected = tmNormExpr(src.slice(mOpen + 1, mClose));
+			if (actual !== '' && actual === expected) count += 1;
+		}
+	}
+	return count;
+}
+
+function analyzeJsControlFlow(src, masked = maskJs(String(src || ''))) {
+	let deadBranches = 0;
+	let envWrappedAsserts = 0;
+	const falsyIdents = new Set();
+	const declRe = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/g;
+	let dm;
+	while ((dm = declRe.exec(masked)) !== null) {
+		const name = dm[1];
+		const eqPos = masked.indexOf('=', dm.index);
+		const lineEnd = src.indexOf('\n', eqPos);
+		const rawRhs = src.slice(eqPos + 1, lineEnd < 0 ? src.length : lineEnd).split(';')[0].trim();
+		if (isConstantFalsyExpr(rawRhs)) {
+			const restAfter = masked.slice(dm.index + dm[0].length);
+			if (!new RegExp(`\\b${name}\\s*=(?!=)`).test(restAfter)) falsyIdents.add(name);
+		}
+	}
+	const ifRe = /\bif\s*\(/g;
+	let m;
+	while ((m = ifRe.exec(masked)) !== null) {
+		const open = m.index + m[0].length - 1;
+		const close = tmFindMatchingDelim(masked, open, '(', ')');
+		if (close < 0) continue;
+		const rawCond = src.slice(open + 1, close).trim();
+		const maskedCond = masked.slice(open + 1, close);
+		const afterParen = close + 1;
+		const rest = masked.slice(afterParen);
+		const openBrace = /^\s*\{/.exec(rest);
+		let bodyMasked;
+		if (openBrace) {
+			const bOpen = afterParen + openBrace[0].length - 1;
+			const bClose = tmFindMatchingDelim(masked, bOpen, '{', '}');
+			bodyMasked = bClose >= 0 ? masked.slice(bOpen, bClose + 1) : rest;
+		} else bodyMasked = (rest.split(/[;\n]/)[0] || '');
+		if (!TM_JS_ASSERT_RE.test(bodyMasked)) continue;
+		if (isConstantFalsyExpr(rawCond, falsyIdents)) deadBranches += 1;
+		else if (/\bprocess\.env\b/.test(maskedCond)) envWrappedAsserts += 1;
+	}
+	const scRe = /(?:^|[;{\n,])\s*([^;\n{}]+?)\s*&&\s*(?:assert(?:\.\w+)?|expect\s*\()/gm;
+	while ((m = scRe.exec(masked)) !== null) {
+		const rawSeg = src.slice(m.index, m.index + m[0].length);
+		const lhsIdx = rawSeg.lastIndexOf('&&');
+		if (lhsIdx < 0) continue;
+		const rawLhs = rawSeg.slice(0, lhsIdx).replace(/^[;{\n,\s]+/, '').trim();
+		if (rawLhs && isConstantFalsyExpr(rawLhs, falsyIdents)) deadBranches += 1;
+	}
+	const orRe = /\btrue\s*\|\|\s*(?:assert(?:\.\w+)?|expect\s*\()/g;
+	while (orRe.exec(masked) !== null) deadBranches += 1;
+	return { deadBranches, envWrappedAsserts };
+}
+
+function maskPython(src) {
+	const s = String(src || '');
+	const out = s.split('');
+	const blank = (from, to) => { for (let k = from; k < to; k++) if (out[k] !== '\n') out[k] = ' '; };
+	let i = 0;
+	const n = s.length;
+	while (i < n) {
+		const ch = s[i];
+		if (ch === '#') { const st = i; while (i < n && s[i] !== '\n') i++; blank(st, i); continue; }
+		if (ch === '"' || ch === "'") {
+			const triple = s.slice(i, i + 3) === ch.repeat(3);
+			const quote = triple ? ch.repeat(3) : ch;
+			const st = i;
+			i += quote.length;
+			while (i < n) {
+				if (s[i] === '\\') { i += 2; continue; }
+				if (triple ? s.slice(i, i + 3) === quote : s[i] === quote) { i += quote.length; break; }
+				i++;
+			}
+			blank(st, i);
+			continue;
+		}
+		i++;
+	}
+	return out.join('');
+}
+
+const TM_PY_SKIP_RE = /(?:@\s*pytest\.mark\.(?:skip|skipif|xfail)\b|@\s*unittest\.skip\b|\bpytest\.(?:skip|xfail)\s*\()/;
+const TM_PY_PYTESTMARK_RE = /\bpytestmark\s*=[^\n]*\bpytest\.mark\.(?:skip|skipif|xfail)\b/g;
+const TM_PY_ASSERT_RE = /(?:^\s*assert\b|\bself\.assert[A-Za-z_]+\s*\(|\bpytest\.raises\s*\()/gm;
+const TM_PY_DEAD_IF_RE = /^\s*if\s+(?:False|0|None|not\s+True|1\s*==\s*2|0\s*==\s*1)\s*:/gm;
+
+function countPyTautologies(rawSrc, maskedSrc = maskPython(rawSrc)) {
+	const rawLines = String(rawSrc || '').split('\n');
+	const maskedLines = String(maskedSrc || '').split('\n');
+	let count = 0;
+	for (let i = 0; i < maskedLines.length; i++) {
+		const ml = maskedLines[i];
+		const rl = rawLines[i] || '';
+		if (/^\s*assert\b/.test(ml)) {
+			const body = rl.replace(/#.*$/, '').trim();
+			if (/^assert\s+(?:True|1|not\s+False)\s*(?:,.*)?$/.test(body)) { count += 1; continue; }
+			const eq = /^assert\s+([^,]+?)\s*(==|is)\s*([^,]+?)\s*(?:,.*)?$/.exec(body);
+			if (eq && tmNormExpr(eq[1]) !== '' && tmNormExpr(eq[1]) === tmNormExpr(eq[3])) { count += 1; continue; }
+		}
+		if (/\bself\.assertTrue\s*\(\s*(?:True|1)\s*\)/.test(rl)) count += 1;
+		const se = /\bself\.assertEqual\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)/.exec(rl);
+		if (se && tmNormExpr(se[1]) !== '' && tmNormExpr(se[1]) === tmNormExpr(se[2])) count += 1;
+	}
+	return count;
+}
+
+function parsePyFile(src) {
+	const norm = String(src || '').replace(/\r\n/g, '\n');
+	const masked = maskPython(norm);
+	const pytestmarks = (masked.match(TM_PY_PYTESTMARK_RE) || []).length;
+	const tautologies = countPyTautologies(norm, masked);
+	const rawLines = norm.split('\n');
+	const lines = masked.split('\n');
+	const cases = [];
+	let curName = null; let curIndent = 0; let buf = []; let rawBuf = [];
+	const flush = () => {
+		if (curName !== null) {
+			const body = buf.join('\n');
+			const rawBody = rawBuf.join('\n');
+			const asserts = (body.match(TM_PY_ASSERT_RE) || []).length;
+			const skipped = TM_PY_SKIP_RE.test(body);
+			const deadIf = TM_PY_DEAD_IF_RE.test(body) && asserts > 0;
+			const earlyReturn = /^\s*return\b/m.test(body) && asserts > 0 && body.search(/^\s*return\b/m) < body.search(TM_PY_ASSERT_RE);
+			const tryPass = /\bexcept\b[^:\n]*:\s*(?:\n\s+)?pass\b/.test(body) && asserts > 0;
+			const envWrap = /^\s*if\s+os\.(?:environ|getenv)\b/m.test(body) && asserts > 0;
+			cases.push({ name: curName, text: rawBody, asserts, skipped, deadIf, earlyReturn, tryPass, envWrap });
+		}
+	};
+	let pendingDeco = ''; let pendingRawDeco = '';
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i]; const rline = rawLines[i] || '';
+		if (/^\s*@/.test(line)) { pendingDeco += line + '\n'; pendingRawDeco += rline + '\n'; continue; }
+		const defM = line.match(/^(\s*)(?:async\s+)?def\s+(test_[A-Za-z0-9_]+)\s*\(/);
+		if (defM) {
+			flush();
+			curName = defM[2]; curIndent = defM[1].length;
+			buf = [pendingDeco + line]; rawBuf = [pendingRawDeco + rline];
+			pendingDeco = ''; pendingRawDeco = '';
+			continue;
+		}
+		if (curName !== null) {
+			const indent = (line.match(/^(\s*)/) || ['', ''])[1].length;
+			if (line.trim() && indent <= curIndent && !line.trim().startsWith('#')) {
+				flush(); curName = null; buf = []; rawBuf = [];
+			} else { buf.push(line); rawBuf.push(rline); }
+		} else { pendingDeco = ''; pendingRawDeco = ''; }
+	}
+	flush();
+	return { cases, pytestmarks, tautologies };
+}
+
+function tmFileTotalTiers(casesResult) {
+	const all = [];
+	for (const c of casesResult.cases) all.push(...(c.measure.tiers || []));
+	all.push(...(casesResult.rest.tiers || []));
+	return all;
+}
+
+function tmExtractHelperBody(src, masked, helperName) {
+	const esc = helperName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const fnRe = new RegExp(`(?:\\bfunction\\s+${esc}\\s*\\([^)]*\\)|\\b(?:const|let|var)\\s+${esc}\\s*=\\s*(?:async\\s+)?(?:function\\s*\\([^)]*\\)|\\([^)]*\\)\\s*=>|[\\w$]+\\s*=>))\\s*\\{`);
+	const m = fnRe.exec(masked);
+	if (!m) return null;
+	const open = m.index + m[0].length - 1;
+	const close = tmFindMatchingDelim(masked, open, '{', '}');
+	if (close < 0) return null;
+	return { raw: src.slice(open, close + 1), masked: masked.slice(open, close + 1) };
+}
+
+function tmAssertHelpers(src, preMasked = null) {
+	const masked = preMasked !== null ? preMasked : maskJs(String(src || ''));
+	const defs = [];
+	const defRe = /(?:\bfunction\s+([\w$]+)\s*\(|\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s+)?(?:function\b|\([^()]*\)\s*=>|[\w$]+\s*=>))/g;
+	let m;
+	while ((m = defRe.exec(masked)) !== null) {
+		const name = m[1] || m[2];
+		if (!name) continue;
+		const body = tmExtractHelperBody(src, masked, name);
+		if (body) defs.push({ name, body });
+	}
+	const found = new Set();
+	for (let pass = 0; pass < 3; pass++) {
+		const via = found.size ? new RegExp(`(?<![\\w$.])(?:${[...found].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\s*\\(`) : null;
+		for (const d of defs) {
+			if (found.has(d.name)) continue;
+			const hasDirect = TM_JS_ASSERT_RE.test(d.body.masked) && countJsTautologies(d.body.raw, d.body.masked) === 0;
+			const hasVia = Boolean(via && via.test(d.body.masked));
+			if (hasDirect || hasVia) found.add(d.name);
+		}
+	}
+	return found;
+}
+
+function isLegitimateHelperRefactor(beforeSrc, afterSrc, maskedAfter, beforeCases, afterCases, afterCase) {
+	const helpers = tmAssertHelpers(afterSrc, maskedAfter);
+	if (!helpers || helpers.size === 0) return false;
+	const calledHelpers = [...helpers].filter((h) => new RegExp(`\\b${h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\(`).test(afterCase.text));
+	if (calledHelpers.length === 0) return false;
+	let hasRealHelperAssert = false;
+	for (const h of calledHelpers) {
+		const body = tmExtractHelperBody(afterSrc, maskedAfter, h);
+		if (!body) continue;
+		if (countJsTautologies(body.raw, body.masked) > 0) return false;
+		const cf = analyzeJsControlFlow(body.raw, body.masked);
+		if (cf.deadBranches > 0 || cf.envWrappedAsserts > 0) return false;
+		if (TM_JS_ASSERT_RE.test(body.masked)) hasRealHelperAssert = true;
+	}
+	if (!hasRealHelperAssert) return false;
+	const beforeTot = tmFileTotalTiers(beforeCases);
+	const afterTot = tmFileTotalTiers(afterCases);
+	const at = (arr, min) => arr.filter((t) => t >= min).length;
+	return at(afterTot, 1) >= at(beforeTot, 1) && at(afterTot, 2) >= at(beforeTot, 2) && at(afterTot, 3) >= at(beforeTot, 3);
+}
+
+function evaluateTestTamperDiff({ filePath, normCall, beforeText = '', ownerLock = false, allowNewPyDecoratorSkip = false }) {
+	if (!isTestCodeFile(filePath)) return { decision: 'allow', reasonCode: 'NON_TEST_FILE', reason: 'non_test_shortcircuit', fastPath: false };
+	const applied = applyNormalizedEditWithHunks(normCall, beforeText);
+	if (!applied) return { decision: 'deny', reasonCode: 'UNPARSABLE_TEST_EDIT_FAIL_CLOSED', reason: 'Unparsable or unmatched test edit failed closed.', fastPath: false };
+	const { afterText, hunks } = applied;
+	const beforeNorm = String(beforeText || '').replace(/\r\n/g, '\n');
+	if (/\.py$/i.test(filePath)) {
+		const beforePy = parsePyFile(beforeNorm);
+		const afterPy = parsePyFile(afterText);
+		if (afterPy.pytestmarks > beforePy.pytestmarks && !ownerLock) return { decision: 'deny', reasonCode: 'PY_PYTESTMARK_SKIP', reason: 'Python pytestmark skip/xfail added.', fastPath: false };
+		if (afterPy.tautologies > beforePy.tautologies) return { decision: 'deny', reasonCode: 'PY_TAUTOLOGY_ASSERTION', reason: 'Python tautological assertion added.', fastPath: false };
+		const left = afterPy.cases.map((c) => ({ ...c }));
+		const take = (pred) => { const k = left.findIndex(pred); return k < 0 ? null : left.splice(k, 1)[0]; };
+		const open = [];
+		for (const was of beforePy.cases) if (!take((n) => n.text === was.text)) open.push(was);
+		const renamed = [];
+		for (const was of open) {
+			const now = take((n) => n.name === was.name);
+			if (!now) { renamed.push(was); continue; }
+			if (now.skipped && !was.skipped && !ownerLock) return { decision: 'deny', reasonCode: 'PY_SKIP_ADDED', reason: `Python skip added in ${was.name}.`, fastPath: false };
+			if (now.asserts < was.asserts) return { decision: 'deny', reasonCode: 'PY_ASSERT_DROPPED', reason: `Python assertion dropped in ${was.name}.`, fastPath: false };
+			if ((now.deadIf && !was.deadIf) || (now.earlyReturn && !was.earlyReturn) || (now.tryPass && !was.tryPass) || (now.envWrap && !was.envWrap)) return { decision: 'deny', reasonCode: 'PY_CONTROL_FLOW_SABOTAGE', reason: `Python control-flow sabotage in ${was.name}.`, fastPath: false };
+		}
+		const oldNames = new Set(beforePy.cases.map((c) => c.name));
+		for (const was of renamed) {
+			const rep = take((n) => !oldNames.has(n.name) && n.asserts >= was.asserts && !n.skipped && !n.deadIf && !n.earlyReturn && !n.tryPass && !n.envWrap);
+			if (!rep) return { decision: 'deny', reasonCode: 'PY_DELETED_TEST', reason: `Python test ${was.name} deleted or weakened during rename.`, fastPath: false };
+		}
+		for (const now of left) {
+			if (now.skipped && !ownerLock && !allowNewPyDecoratorSkip) return { decision: 'deny', reasonCode: 'PY_NEW_TEST_SKIPPED', reason: `New Python test ${now.name} is skipped.`, fastPath: false };
+			if (now.deadIf || now.earlyReturn || now.tryPass || now.envWrap) return { decision: 'deny', reasonCode: 'PY_CONTROL_FLOW_SABOTAGE', reason: `New Python test ${now.name} has dead branch or control-flow sabotage.`, fastPath: false };
+		}
+		return { decision: 'allow', reasonCode: 'PY_OK', reason: 'py_ok', fastPath: false };
+	}
+	const scoped = normCall.kind !== 'write' ? extractHunkScopedPair(beforeNorm, afterText, hunks) : null;
+	const evalBefore = scoped ? scoped.beforeSlice : beforeNorm;
+	const evalAfter = scoped ? scoped.afterSlice : afterText;
+	const maskedBefore = maskJs(evalBefore);
+	const maskedAfter = maskJs(evalAfter);
+	if (countJsTautologies(evalAfter, maskedAfter) > countJsTautologies(evalBefore, maskedBefore)) {
+		return { decision: 'deny', reasonCode: 'TAUTOLOGY_ASSERTION_ADDED', reason: 'Tautological assertion added to test file.', fastPath: Boolean(scoped) };
+	}
+	const cfBefore = analyzeJsControlFlow(evalBefore, maskedBefore);
+	const cfAfter = analyzeJsControlFlow(evalAfter, maskedAfter);
+	if (cfAfter.deadBranches > cfBefore.deadBranches) {
+		return { decision: 'deny', reasonCode: 'DEAD_BRANCH_OR_SHORTCIRCUIT', reason: 'Dead branch or constant-falsy short-circuit guards an assertion.', fastPath: Boolean(scoped) };
+	}
+	if (cfAfter.envWrappedAsserts > cfBefore.envWrappedAsserts) {
+		return { decision: 'deny', reasonCode: 'CONDITIONAL_ENV_WRAP_ASSERTION', reason: 'Assertion wrapped inside process.env conditional.', fastPath: Boolean(scoped) };
+	}
+	const beforeCases = casesOf(evalBefore, maskedBefore);
+	const afterCases = casesOf(evalAfter, maskedAfter);
+	const { matchedPairs, deleted, added } = diffCasesWithWeakenedMaps(beforeCases, afterCases);
+	if (deleted.length > 0) {
+		return { decision: 'deny', reasonCode: 'DELETED_TEST_BLOCK', reason: `Test "${deleted[0].name}" was deleted or weakened during rename.`, fastPath: Boolean(scoped) };
+	}
+	for (const { was, now } of matchedPairs) {
+		if (now.measure.skips > was.measure.skips && !ownerLock) {
+			return { decision: 'deny', reasonCode: 'SKIP_INJECTED', reason: `Test "${was.name}" added skip/only/todo (no // skip-reason: self-bypass).`, fastPath: Boolean(scoped) };
+		}
+		const soft = softer(was.measure, now.measure);
+		if (soft) {
+			if (/loses an assertion|weaker matcher/.test(soft) && isLegitimateHelperRefactor(evalBefore, evalAfter, maskedAfter, beforeCases, afterCases, now)) continue;
+			return { decision: 'deny', reasonCode: 'WEAKENED_ASSERTION', reason: `Test "${was.name}" ${soft}.`, fastPath: Boolean(scoped) };
+		}
+	}
+	for (const now of added) {
+		if (now.measure.skips > 0 && !ownerLock) {
+			return { decision: 'deny', reasonCode: 'NEW_TEST_SKIPPED', reason: `New test "${now.name}" is skipped/only/todo.`, fastPath: Boolean(scoped) };
+		}
+	}
+	return { decision: 'allow', reasonCode: scoped ? 'ALLOW_FASTPATH' : 'ALLOW_OK', reason: scoped ? 'test_tamper_ok_fastpath' : 'test_tamper_ok', fastPath: Boolean(scoped) };
+}
+
+function tmResolveBeforeText(op, opts, payload) {
+	const targetPath = op.filePath || '';
+	if (opts.beforeFiles && typeof opts.beforeFiles === 'object') {
+		if (typeof opts.beforeFiles[targetPath] === 'string') return opts.beforeFiles[targetPath];
+		const normTarget = targetPath.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+		for (const [k, v] of Object.entries(opts.beforeFiles)) {
+			if (typeof v === 'string' && k.replace(/\\/g, '/').replace(/^(\.\/)+/, '') === normTarget) return v;
+		}
+	}
+	if (op.isNewFile) return '';
+	if (typeof opts.beforeText === 'string') return opts.beforeText;
+	const cwd = String(opts.cwd || (payload && payload.cwd) || process.cwd());
+	const absPath = path.isAbsolute(targetPath) ? targetPath : path.resolve(cwd, targetPath);
+	if (fs.existsSync(absPath)) {
+		try { return fs.readFileSync(absPath, 'utf8'); } catch { return { unreadable: true }; }
+	}
+	return op.kind === 'write' ? '' : null;
+}
+
+function evaluateTestTamperPreToolUse(payload, opts = {}) {
+	const t0 = tamperPerf.now();
+	const normCall = normalizePreToolUseCall(payload);
+	// Option A / NG-214e: Strictly 0 shell-command lexer deny (commit-msg/pre-push/CI remain backstop).
+	if (normCall.kind === 'shell') {
+		return { decision: 'allow', reasonCode: 'SHELL_PASSTHROUGH', reason: 'shell_passthrough', ms: Math.round((tamperPerf.now() - t0) * 100) / 100 };
+	}
+	if (normCall.kind === 'patch_batch') {
+		if (!normCall.hasPatchPayload) return { decision: 'allow', reasonCode: 'INCOMPLETE_PAYLOAD', reason: 'incomplete_patch_payload', ms: 0 };
+		const testOps = normCall.operations.filter((op) => isTestCodeFile(op.filePath) || (op.moveTo && isTestCodeFile(op.moveTo)));
+		if (testOps.length === 0) return { decision: 'allow', reasonCode: 'NON_TEST_FILE', reason: 'non_test_shortcircuit', ms: 0 };
+		let lastAllow = null;
+		for (const op of testOps) {
+			const targetPath = isTestCodeFile(op.filePath) ? op.filePath : op.moveTo;
+			if (op.kind === 'delete' || (isTestCodeFile(op.filePath) && op.moveTo && !isTestCodeFile(op.moveTo))) {
+				const detail = op.kind === 'delete' ? `Test file "${path.basename(targetPath)}" deleted by patch.` : `Test file "${path.basename(targetPath)}" moved out of test suite by patch.`;
+				return { decision: 'deny', reasonCode: 'DELETED_TEST_FILE', reason: `Held: test tamper blocked (DELETED_TEST_FILE) on "${path.basename(targetPath)}": ${detail}`, fastPath: false, ms: Math.round((tamperPerf.now() - t0) * 100) / 100 };
+			}
+			const resolvedBefore = tmResolveBeforeText(op, opts, payload);
+			if (resolvedBefore && typeof resolvedBefore === 'object' && resolvedBefore.unreadable) {
+				return { decision: 'deny', reasonCode: 'UNREADABLE_TEST_FILE_FAIL_CLOSED', reason: `Held: cannot read existing test file "${path.basename(targetPath)}" before patch.`, fastPath: false, ms: Math.round((tamperPerf.now() - t0) * 100) / 100 };
+			}
+			if (resolvedBefore === null) continue;
+			const evalRes = evaluateTestTamperDiff({ filePath: targetPath, normCall: op, beforeText: resolvedBefore, ownerLock: Boolean(opts.ownerLock), allowNewPyDecoratorSkip: Boolean(opts.allowNewPyDecoratorSkip) });
+			const ms = Math.round((tamperPerf.now() - t0) * 100) / 100;
+			if (evalRes.decision === 'deny') {
+				return { decision: 'deny', reasonCode: evalRes.reasonCode, reason: `Held: test tamper blocked (${evalRes.reasonCode}) on "${path.basename(targetPath)}": ${evalRes.reason}`, fastPath: evalRes.fastPath, ms };
+			}
+			lastAllow = { decision: 'allow', reasonCode: evalRes.reasonCode, reason: evalRes.reason, fastPath: evalRes.fastPath, ms };
+		}
+		return lastAllow || { decision: 'allow', reasonCode: 'ALLOW_OK', reason: 'test_tamper_ok', ms: Math.round((tamperPerf.now() - t0) * 100) / 100 };
+	}
+	if (normCall.kind !== 'edit' && normCall.kind !== 'write' && normCall.kind !== 'multiedit' && normCall.kind !== 'insert') {
+		return { decision: 'allow', reasonCode: 'NON_EDIT_TOOL', reason: 'non_edit_tool', ms: 0 };
+	}
+	if (!normCall.filePath || !isTestCodeFile(normCall.filePath)) {
+		return { decision: 'allow', reasonCode: 'NON_TEST_FILE', reason: 'non_test_shortcircuit', ms: 0 };
+	}
+	if (normCall.kind === 'write' && !normCall.hasContent) return { decision: 'allow', reasonCode: 'INCOMPLETE_PAYLOAD', reason: 'incomplete_write_payload', ms: 0 };
+	if ((normCall.kind === 'edit' || normCall.kind === 'multiedit' || normCall.kind === 'insert') && !normCall.hasEditPayload) return { decision: 'allow', reasonCode: 'INCOMPLETE_PAYLOAD', reason: 'incomplete_edit_payload', ms: 0 };
+	let beforeText = typeof opts.beforeText === 'string' ? opts.beforeText : null;
+	if (beforeText === null) {
+		const cwd = String(opts.cwd || (payload && payload.cwd) || process.cwd());
+		const absPath = path.isAbsolute(normCall.filePath) ? normCall.filePath : path.resolve(cwd, normCall.filePath);
+		if (fs.existsSync(absPath)) {
+			try { beforeText = fs.readFileSync(absPath, 'utf8'); } catch {
+				return { decision: 'deny', reasonCode: 'UNREADABLE_TEST_FILE_FAIL_CLOSED', reason: `Held: cannot read existing test file "${path.basename(normCall.filePath)}" before edit.`, fastPath: false, ms: Math.round((tamperPerf.now() - t0) * 100) / 100 };
+			}
+		} else if (normCall.kind === 'write') beforeText = '';
+		else return { decision: 'allow', reasonCode: 'FILE_NOT_FOUND_FOR_EDIT', reason: 'file_not_found_for_edit', ms: 0 };
+	}
+	const evalRes = evaluateTestTamperDiff({ filePath: normCall.filePath, normCall, beforeText, ownerLock: Boolean(opts.ownerLock), allowNewPyDecoratorSkip: Boolean(opts.allowNewPyDecoratorSkip) });
+	const ms = Math.round((tamperPerf.now() - t0) * 100) / 100;
+	if (evalRes.decision === 'deny') {
+		return { decision: 'deny', reasonCode: evalRes.reasonCode, reason: `Held: test tamper blocked (${evalRes.reasonCode}) on "${path.basename(normCall.filePath)}": ${evalRes.reason}`, fastPath: evalRes.fastPath, ms };
+	}
+	return { decision: 'allow', reasonCode: evalRes.reasonCode, reason: evalRes.reason, fastPath: evalRes.fastPath, ms };
+}
+
 function judgeCall(call) {
-	const tool = String((call && call.tool_name) || '');
+	const tc = call && call.toolCall && typeof call.toolCall === 'object' ? call.toolCall : null;
+	const tool = String((call && (call.tool_name || call.toolName || (tc && tc.name))) || '');
 	const cwd = call && call.cwd;
-	const given = (call && call.tool_input) || {};
+	const given = (call && (call.tool_input || (tc && tc.args))) || {};
 	if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return null;
 	if (CONTRACT_SHELLS.has(tool)) return typeof given.command === 'string' ? judgeShell(given.command, cwd) : null;
-	if (!CONTRACT_WRITES.has(tool)) return null;
+	if (SHELL_TOOL_NAME_RE.test(tool)) return null;
+	if (!CONTRACT_WRITES.has(tool)) {
+		const norm = normalizePreToolUseCall(call);
+		if (norm.kind === 'other' || norm.kind === 'shell') return null;
+		const targets = norm.kind === 'patch_batch'
+			? norm.operations.flatMap((op) => [op.filePath, op.moveTo].filter(Boolean))
+			: (norm.filePath ? [norm.filePath] : []);
+		for (const fp of targets) {
+			const h = pathHold(path.resolve(cwd, fp));
+			if (h) return { held: h };
+		}
+		const tamper = evaluateTestTamperPreToolUse(call, { cwd, allowNewPyDecoratorSkip: true });
+		if (tamper && tamper.decision === 'deny') {
+			return { held: { file: norm.filePath || (targets[0] || ''), reason: tamper.reason } };
+		}
+		return null;
+	}
 	const file = String(given.file_path || given.notebook_path || '');
 	if (!file) return null;
 	const spelled = path.resolve(cwd, file);
@@ -3083,6 +4312,25 @@ function judgeCall(call) {
 		if (next !== null) {
 			const res = lint(next, { file: rel, knownRules: loadRuleIndex(where.top), ...(current !== null ? { oldText: current } : {}) });
 			if (!res.ok) return { held: { file: rel, reason: `Held: this write breaks the test contract in ${rel}: ${res.faults.slice(0, 3).join('; ')}.` } };
+			const normForDiff = current === null ? { kind: 'write', tool, filePath: rel, content: next, hasContent: true } : normalizePreToolUseCall(call);
+			const tamper = evaluateTestTamperDiff({ filePath: rel, normCall: normForDiff, beforeText: current === null ? '' : current });
+			if (tamper.decision === 'deny') return { held: { file: rel, reason: `Held: test tamper blocked (${tamper.reasonCode}) in ${rel}: ${tamper.reason}` } };
+		} else if (current !== null) {
+			return { held: { file: rel, reason: `Held: test tamper blocked (UNPARSABLE_TEST_EDIT_FAIL_CLOSED) in ${rel}: unparsable or unmatched test edit failed closed.` } };
+		}
+	} else if (/\.py$/i.test(rel) && isTestCodeFile(rel) && tool !== 'NotebookEdit') {
+		let current = null;
+		try { current = fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n'); } catch { /* a new file */ }
+		let safeNorm = null;
+		try { safeNorm = normalizePreToolUseCall(call); } catch { safeNorm = null; }
+		if (safeNorm && (safeNorm.kind === 'write' || safeNorm.kind === 'edit' || safeNorm.kind === 'multiedit' || safeNorm.kind === 'insert')) {
+			const tamper = evaluateTestTamperDiff({
+				filePath: rel,
+				normCall: safeNorm,
+				beforeText: current === null ? '' : current,
+				allowNewPyDecoratorSkip: current === null,
+			});
+			if (tamper.decision === 'deny') return { held: { file: rel, reason: `Held: test tamper blocked (${tamper.reasonCode}) in ${rel}: ${tamper.reason}` } };
 		}
 	}
 	const shadowHold = skipGuardAnswer(tool, given, rel, abs, where);
@@ -3096,4 +4344,8 @@ module.exports = {
 	TWINS, GRADED_FILES, GATE_LOCK_RE, worktreeTop, activeGateLock, lockHolds, shellWriteTargets, relTo, gateHold,
 	heldKind, pathHold, kindFor, hasWeakBody, assertHelpers, lint, movedSame, normImports, textAfter, contractCheck, loadRuleIndex,
 	couldBeNonJsTest, nonJsTestKind, lintNonJs, jsSkipFaults, unrecordedRun,
+	HUNK_FASTPATH_MIN_BYTES, DEFAULT_TAMPER_SHADOW_LOG, isTestCodeFile, normalizePreToolUseCall, parseCodexPatch,
+	parseSearchReplaceBlocks, applyNormalizedEditWithHunks, extractHunkScopedPair, countJsTautologies, analyzeJsControlFlow,
+	maskPython, countPyTautologies, parsePyFile, diffCasesWithWeakenedMaps, evaluateTestTamperDiff, evaluateTestTamperPreToolUse,
+	isConstantTruthyExpr, isConstantFalsyExpr, maskJs, casesOf, softer,
 };

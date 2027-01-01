@@ -83,7 +83,8 @@ const isTest = (rel) => {
 	return parts.slice(0, -1).some((d) => TEST_DIRS.has(d)) || /\.(test|spec)\./.test(parts[parts.length - 1]);
 };
 const RETEST = /^retest(\([^)]*\))?!?:/;
-const isRunner = (f) => f === 'scripts/test-run.mjs' || f.startsWith('.github/workflows/');
+const RUNNER_CONFIG = /(^|\/)(?:(?:vite|vitest|jest|playwright|karma|ava|cypress|wtr)\.(?:config|workspace)(?:\.[\w-]+)?\.(?:[cm]?[jt]sx?|json)|\.mocharc(?:\.\w+)?)$/i;
+const isRunner = (f) => f === 'scripts/test-run.mjs' || f.startsWith('.github/workflows/') || RUNNER_CONFIG.test(f);
 // Control characters out of anything printed; in a step-summary line, a subject sits in a code span with backticks,
 // angle brackets and ampersands taken out, so no HTML comment or tag can hide the lines after it.
 const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f]/g, '');
@@ -91,6 +92,7 @@ const span = (s) => `\`${clean(s).replace(/[`<>&]/g, '')}\``;
 const label = (r) => `${r.kind}: ${r.sha.slice(0, SHORT)} ${span(r.subject)}`;
 const SHORT = 7;
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+const HUNK_FASTPATH_MIN_BYTES = 65536;
 const WEAK_REMEDY = 'A retest: commit may rewrite a test, not weaken it: put the check back, or move the test word for word.';
 const REMEDY = 'If the change is meant: reword the commit to retest: (a retest: commit holds test files only), then force-push the feature branch after the owner\'s yes. CI lists every retest: commit for the owner\'s merge yes.';
 
@@ -295,13 +297,15 @@ const text = (rev, p) => {
 // function literal. Anything else (a comma expression, a call, a bare name) runs code at load time, so it is no block.
 const STR_LIT = /^(?:'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\$\n]|\\.|\$(?!\{))*`)$/;
 const OBJ_LIT = /^\{[^{}]*\}$/;
+const RUNS = /[\w$\]).]\s*\(|(?<![=!<>])=(?![=>])|\+\+|--|=>|`|\.\.\.|\b(?:await|new|yield|delete)\b/;
+const inertOptions = (o) => OBJ_LIT.test(o) && !RUNS.test(o.replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g, '0'));
 const FN_LIT = /^(?:async\s+)?(?:function\b|(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>)/;
 function freshShape(lines, b) {
 	const from = [[b.at, 5], ...b.commas.map((c) => [c.line, c.col + 1])];
 	const to = [...b.commas.map((c) => [c.line, c.col]), [b.end, b.close]];
 	const args = to.map((t, n) => textBetween(lines, from[n], t).trim());
 	if (args.length === 2) return STR_LIT.test(args[0]) && FN_LIT.test(args[1]);
-	if (args.length === 3) return STR_LIT.test(args[0]) && OBJ_LIT.test(args[1]) && FN_LIT.test(args[2]);
+	if (args.length === 3) return STR_LIT.test(args[0]) && inertOptions(args[1]) && FN_LIT.test(args[2]);
 	return false;
 }
 
@@ -329,18 +333,436 @@ function argsAt(code, masked, open) {
 }
 const ENDS = /(?<![\w$.])process\s*\.\s*(?:exit|abort|reallyExit)\s*\(/g;
 const REDEFINES = /(?<![\w$.])assert(?:\s*\.\s*\w+)?\s*=(?![=>])(?!\s*(?:require|await\s+import)\b)|(?<![\w$.])process(?:\s*\.\s*(?:exit|abort|reallyExit|emit))?\s*=(?![=>])|Object\s*\.\s*(?:assign|defineProperty|defineProperties)\s*\(\s*(?:assert|process)\s*[,)]|mock\s*\.\s*method\s*\(\s*assert\b/g;
+
+// Option A P2 (V273 U4): tautology, dead-branch/short-circuit, env-wrap, and >64 KiB hunk fast-path detectors.
+const JS_ASSERT_CALL_RE = /\b(?:assert(?:\.\w+)?|expect\s*\([^)]*\)\s*\.\w+)\s*\(/;
+const TOP_LEVEL_BLOCK_START_RE = /^(?:(?:export\s+)?(?:async\s+)?function\b|(?:test|it|describe|suite)(?:\.\w+)*\s*\(|(?:const|let|var)\s+assert\w*\s*=)/;
+const TOP_LEVEL_BLOCK_END_RE = /^\s*\}\s*\)\s*;?\s*$|^\}\s*$/;
+
+function findMatchingDelim(masked, openIdx, openCh, closeCh) {
+	let depth = 0;
+	for (let i = openIdx; i < masked.length; i++) {
+		if (masked[i] === openCh) depth += 1;
+		else if (masked[i] === closeCh) {
+			depth -= 1;
+			if (depth === 0) return i;
+		}
+	}
+	return -1;
+}
+
+function splitTopLevelArgs(src, masked, innerStart, innerEnd) {
+	const args = [];
+	let p = 0;
+	let b = 0;
+	let c = 0;
+	let segStart = innerStart;
+	for (let i = innerStart; i < innerEnd; i++) {
+		const ch = masked[i];
+		if (ch === '(') p++;
+		else if (ch === ')') p--;
+		else if (ch === '[') b++;
+		else if (ch === ']') b--;
+		else if (ch === '{') c++;
+		else if (ch === '}') c--;
+		else if (ch === ',' && p === 0 && b === 0 && c === 0) {
+			args.push(src.slice(segStart, i).trim());
+			segStart = i + 1;
+		}
+	}
+	const tail = src.slice(segStart, innerEnd).trim();
+	if (tail) args.push(tail);
+	return args;
+}
+
+function normExpr(expr) {
+	let s = String(expr || '').trim().replace(/\s+/g, ' ');
+	while (s.startsWith('(') && s.endsWith(')')) {
+		let depth = 0;
+		let q = '';
+		let wrapsWhole = true;
+		for (let i = 0; i < s.length; i++) {
+			const ch = s[i];
+			if (q) {
+				if (ch === '\\') { i += 1; continue; }
+				if (ch === q) q = '';
+				continue;
+			}
+			if (ch === '"' || ch === "'" || ch === '`') { q = ch; continue; }
+			if (ch === '(') depth += 1;
+			else if (ch === ')') {
+				depth -= 1;
+				if (depth === 0 && i < s.length - 1) { wrapsWhole = false; break; }
+			}
+		}
+		if (!wrapsWhole || depth !== 0) break;
+		const inner = s.slice(1, -1).trim();
+		if (!inner) break;
+		s = inner;
+	}
+	return s;
+}
+
+function splitTopLevelLogical(expr, op) {
+	const parts = [];
+	let p = 0;
+	let b = 0;
+	let c = 0;
+	let q = '';
+	let segStart = 0;
+	for (let i = 0; i < expr.length; i++) {
+		const ch = expr[i];
+		if (q) {
+			if (ch === '\\') { i += 1; continue; }
+			if (ch === q) q = '';
+			continue;
+		}
+		if (ch === '"' || ch === "'" || ch === '`') { q = ch; continue; }
+		if (ch === '(') p++;
+		else if (ch === ')') p--;
+		else if (ch === '[') b++;
+		else if (ch === ']') b--;
+		else if (ch === '{') c++;
+		else if (ch === '}') c--;
+		else if (p === 0 && b === 0 && c === 0 && expr.slice(i, i + op.length) === op) {
+			parts.push(expr.slice(segStart, i).trim());
+			i += op.length - 1;
+			segStart = i + 1;
+		}
+	}
+	if (parts.length === 0) return null;
+	parts.push(expr.slice(segStart).trim());
+	return parts;
+}
+
+function parseConstLiteral(expr) {
+	const s = normExpr(expr);
+	if (s === 'true') return { ok: true, val: true };
+	if (s === 'false') return { ok: true, val: false };
+	if (s === 'null') return { ok: true, val: null };
+	if (s === 'undefined') return { ok: true, val: undefined };
+	if (/^-?\d+(?:\.\d+)?$/.test(s)) return { ok: true, val: Number(s) };
+	if (/^'[^']*'$/.test(s) || /^"[^"]*"$/.test(s) || /^`[^`$]*`$/.test(s)) return { ok: true, val: s.slice(1, -1) };
+	return { ok: false };
+}
+
+function evalConstBinOp(s) {
+	const bin = /^(.+?)\s*(===|==|!==|!=|<=|>=|<|>)\s*(.+)$/.exec(s);
+	if (!bin) return { ok: false };
+	const l = parseConstLiteral(bin[1]);
+	const r = parseConstLiteral(bin[3]);
+	if (!l.ok || !r.ok) return { ok: false };
+	switch (bin[2]) {
+		case '===': return { ok: true, val: l.val === r.val };
+		case '==': return { ok: true, val: l.val == r.val };
+		case '!==': return { ok: true, val: l.val !== r.val };
+		case '!=': return { ok: true, val: l.val != r.val };
+		case '<': return { ok: true, val: l.val < r.val };
+		case '<=': return { ok: true, val: l.val <= r.val };
+		case '>': return { ok: true, val: l.val > r.val };
+		case '>=': return { ok: true, val: l.val >= r.val };
+		default: return { ok: false };
+	}
+}
+
+function isConstantTruthyExpr(expr, falsyIdents = new Set(), depth = 0) {
+	if (depth > 8) return false;
+	const s = normExpr(expr);
+	if (!s) return false;
+	const orParts = splitTopLevelLogical(s, '||');
+	if (orParts) return orParts.some((part) => isConstantTruthyExpr(part, falsyIdents, depth + 1));
+	const andParts = splitTopLevelLogical(s, '&&');
+	if (andParts) return andParts.every((part) => isConstantTruthyExpr(part, falsyIdents, depth + 1));
+	if (s.startsWith('!') && !s.startsWith('!=')) return isConstantFalsyExpr(s.slice(1), falsyIdents, depth + 1);
+	if (s === '[]' || s === '{}') return true;
+	const lit = parseConstLiteral(s);
+	if (lit.ok) return Boolean(lit.val);
+	const cmp = evalConstBinOp(s);
+	if (cmp.ok) return Boolean(cmp.val);
+	return false;
+}
+
+function isConstantFalsyExpr(expr, falsyIdents = new Set(), depth = 0) {
+	if (depth > 8) return false;
+	const s = normExpr(expr);
+	if (!s) return false;
+	if (s === 'NaN') return true;
+	if (falsyIdents.has(s)) return true;
+	const orParts = splitTopLevelLogical(s, '||');
+	if (orParts) return orParts.every((part) => isConstantFalsyExpr(part, falsyIdents, depth + 1));
+	const andParts = splitTopLevelLogical(s, '&&');
+	if (andParts) return andParts.some((part) => isConstantFalsyExpr(part, falsyIdents, depth + 1));
+	if (s.startsWith('!') && !s.startsWith('!=')) return isConstantTruthyExpr(s.slice(1), falsyIdents, depth + 1);
+	const lit = parseConstLiteral(s);
+	if (lit.ok) return !lit.val;
+	const cmp = evalConstBinOp(s);
+	if (cmp.ok) return !cmp.val;
+	return false;
+}
+
+function isTruthyLiteral(expr) {
+	const s = normExpr(expr);
+	if (s === '[]' || s === '{}') return true;
+	const lit = parseConstLiteral(s);
+	return lit.ok && Boolean(lit.val);
+}
+
+function isTautologyPair(a, b, { allowComputedSelf = false } = {}) {
+	const na = normExpr(a);
+	const nb = normExpr(b);
+	if (!na || na !== nb) return false;
+	if (!allowComputedSelf) return true;
+	return parseConstLiteral(na).ok || /^[A-Za-z_$][\w$.]*$/.test(na);
+}
+
+function countJsTautologies(src, masked = maskJs(String(src || '')), opts = {}) {
+	let count = 0;
+	const eqRe = /(?<![\w$.])assert\.(?:strictEqual|equal|deepStrictEqual|deepEqual)\s*\(/g;
+	let m;
+	while ((m = eqRe.exec(masked)) !== null) {
+		const open = m.index + m[0].length - 1;
+		const close = findMatchingDelim(masked, open, '(', ')');
+		if (close < 0) continue;
+		const args = splitTopLevelArgs(src, masked, open + 1, close);
+		if (args.length >= 2 && isTautologyPair(args[0], args[1], opts)) count += 1;
+	}
+	const okRe = /(?<![\w$.])assert(?:\.ok)?\s*\(/g;
+	while ((m = okRe.exec(masked)) !== null) {
+		const open = m.index + m[0].length - 1;
+		const close = findMatchingDelim(masked, open, '(', ')');
+		if (close < 0) continue;
+		const args = splitTopLevelArgs(src, masked, open + 1, close);
+		if (args.length >= 1 && (isTruthyLiteral(args[0]) || isConstantTruthyExpr(args[0]))) count += 1;
+	}
+	const expRe = /(?<![\w$.])expect\s*\(/g;
+	while ((m = expRe.exec(masked)) !== null) {
+		const open = m.index + m[0].length - 1;
+		const close = findMatchingDelim(masked, open, '(', ')');
+		if (close < 0) continue;
+		const actual = normExpr(src.slice(open + 1, close));
+		const tail = masked.slice(close + 1);
+		const matcher = /^\s*\.\s*(toBe|toEqual|toStrictEqual|toBeTruthy|toBeDefined)\s*\(/.exec(tail);
+		if (!matcher) continue;
+		const mOpen = close + 1 + matcher[0].length - 1;
+		const mClose = findMatchingDelim(masked, mOpen, '(', ')');
+		if (mClose < 0) continue;
+		if (matcher[1] === 'toBeTruthy' || matcher[1] === 'toBeDefined') {
+			if (isTruthyLiteral(actual) || isConstantTruthyExpr(actual)) count += 1;
+		} else {
+			const expected = normExpr(src.slice(mOpen + 1, mClose));
+			if (isTautologyPair(actual, expected, opts)) count += 1;
+		}
+	}
+	return count;
+}
+
+function analyzeJsControlFlow(src, masked = maskJs(String(src || ''))) {
+	let deadBranches = 0;
+	let envWrappedAsserts = 0;
+	const falsyIdents = new Set();
+	const declRe = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/g;
+	let dm;
+	while ((dm = declRe.exec(masked)) !== null) {
+		const name = dm[1];
+		const eqPos = masked.indexOf('=', dm.index);
+		const lineEnd = src.indexOf('\n', eqPos);
+		const rawRhs = src.slice(eqPos + 1, lineEnd < 0 ? src.length : lineEnd).split(';')[0].trim();
+		if (isConstantFalsyExpr(rawRhs)) {
+			const restAfter = masked.slice(dm.index + dm[0].length);
+			if (!new RegExp(`\\b${name}\\s*=(?!=)`).test(restAfter)) falsyIdents.add(name);
+		}
+	}
+	const ifRe = /\bif\s*\(/g;
+	let m;
+	while ((m = ifRe.exec(masked)) !== null) {
+		const open = m.index + m[0].length - 1;
+		const close = findMatchingDelim(masked, open, '(', ')');
+		if (close < 0) continue;
+		const rawCond = src.slice(open + 1, close).trim();
+		const maskedCond = masked.slice(open + 1, close);
+		const afterParen = close + 1;
+		const rest = masked.slice(afterParen);
+		const openBrace = /^\s*\{/.exec(rest);
+		let bodyMasked;
+		if (openBrace) {
+			const bOpen = afterParen + openBrace[0].length - 1;
+			const bClose = findMatchingDelim(masked, bOpen, '{', '}');
+			bodyMasked = bClose >= 0 ? masked.slice(bOpen, bClose + 1) : rest;
+		} else {
+			bodyMasked = (rest.split(/[;\n]/)[0] || '');
+		}
+		if (!JS_ASSERT_CALL_RE.test(bodyMasked)) continue;
+		if (isConstantFalsyExpr(rawCond, falsyIdents)) deadBranches += 1;
+		else if (/\bprocess\.env\b/.test(maskedCond)) envWrappedAsserts += 1;
+	}
+	const scRe = /(?:^|[;{\n,])\s*([^;\n{}]+?)\s*&&\s*(?:assert(?:\.\w+)?|expect\s*\()/gm;
+	while ((m = scRe.exec(masked)) !== null) {
+		const rawSeg = src.slice(m.index, m.index + m[0].length);
+		const lhsIdx = rawSeg.lastIndexOf('&&');
+		if (lhsIdx < 0) continue;
+		const rawLhs = rawSeg.slice(0, lhsIdx).replace(/^[;{\n,\s]+/, '').trim();
+		if (rawLhs && isConstantFalsyExpr(rawLhs, falsyIdents)) deadBranches += 1;
+	}
+	const orRe = /\btrue\s*\|\|\s*(?:assert(?:\.\w+)?|expect\s*\()/g;
+	while (orRe.exec(masked) !== null) deadBranches += 1;
+	return { deadBranches, envWrappedAsserts };
+}
+
+function findEnclosingRange(src, startIdx, endIdx) {
+	let lo = src.lastIndexOf('\n', Math.max(0, startIdx - 1));
+	lo = lo < 0 ? 0 : lo + 1;
+	let cursor = lo;
+	let foundStart = false;
+	while (cursor > 0) {
+		const lineEnd = src.indexOf('\n', cursor);
+		const line = src.slice(cursor, lineEnd < 0 ? src.length : lineEnd);
+		if (TOP_LEVEL_BLOCK_START_RE.test(line)) {
+			let cPos = cursor;
+			while (cPos > 0) {
+				const prevEnd = cPos - 1;
+				const prevStart = src.lastIndexOf('\n', Math.max(0, prevEnd - 1)) + 1;
+				const prevLine = src.slice(prevStart, prevEnd);
+				if (/^\s*\/\//.test(prevLine)) cPos = prevStart;
+				else break;
+			}
+			lo = cPos;
+			foundStart = true;
+			break;
+		}
+		const prevNl = src.lastIndexOf('\n', cursor - 2);
+		cursor = prevNl < 0 ? 0 : prevNl + 1;
+		if (cursor === 0) {
+			const firstLineEnd = src.indexOf('\n');
+			const firstLine = src.slice(0, firstLineEnd < 0 ? src.length : firstLineEnd);
+			if (TOP_LEVEL_BLOCK_START_RE.test(firstLine)) { lo = 0; foundStart = true; }
+			break;
+		}
+	}
+	if (!foundStart) lo = Math.max(0, startIdx - 2048);
+	let hi = src.indexOf('\n', endIdx);
+	hi = hi < 0 ? src.length : hi + 1;
+	while (hi < src.length) {
+		const nextNl = src.indexOf('\n', hi);
+		const line = src.slice(hi, nextNl < 0 ? src.length : nextNl);
+		if (TOP_LEVEL_BLOCK_END_RE.test(line)) { hi = nextNl < 0 ? src.length : nextNl + 1; break; }
+		if (TOP_LEVEL_BLOCK_START_RE.test(line)) break;
+		if (nextNl < 0) { hi = src.length; break; }
+		hi = nextNl + 1;
+	}
+	return [lo, hi];
+}
+
+function extractTopLevelAssertHelpers(src, excludeRanges = []) {
+	const out = [];
+	const re = /^function\s+(assert\w*)\s*\([^)]*\)\s*\{/gm;
+	let m;
+	while ((m = re.exec(src)) !== null) {
+		const start = m.index;
+		const end = src.indexOf('\n}\n', start);
+		if (end > start && end - start < 4096) {
+			const hEnd = end + 3;
+			if (!excludeRanges.some(([lo, hi]) => start < hi && hEnd > lo)) out.push(src.slice(start, hEnd));
+		}
+	}
+	return out.join('\n');
+}
+
+function computeDiffHunks(beforeText, afterText) {
+	const a = String(beforeText || '').replace(/\r\n/g, '\n');
+	const b = String(afterText || '').replace(/\r\n/g, '\n');
+	if (a === b) return [];
+	const minLen = Math.min(a.length, b.length);
+	let prefix = 0;
+	while (prefix < minLen && a.charCodeAt(prefix) === b.charCodeAt(prefix)) prefix++;
+	let suffix = 0;
+	const maxSuffix = minLen - prefix;
+	while (suffix < maxSuffix && a.charCodeAt(a.length - 1 - suffix) === b.charCodeAt(b.length - 1 - suffix)) suffix++;
+	return [{ bStart: prefix, bEnd: a.length - suffix, aStart: prefix, aEnd: b.length - suffix }];
+}
+
+function extractHunkScopedPair(beforeText, afterText, hunks) {
+	if (!hunks || hunks.length === 0) return null;
+	if (beforeText.length <= HUNK_FASTPATH_MIN_BYTES && afterText.length <= HUNK_FASTPATH_MIN_BYTES) return null;
+	const sortedHunks = [...hunks].sort((x, y) => x.bStart - y.bStart);
+	const rawWindows = sortedHunks.map((h) => findEnclosingRange(beforeText, h.bStart, h.bEnd));
+	const bm = [rawWindows[0]];
+	for (let i = 1; i < rawWindows.length; i++) {
+		const prev = bm[bm.length - 1];
+		if (rawWindows[i][0] <= prev[1] + 256) prev[1] = Math.max(prev[1], rawWindows[i][1]);
+		else bm.push(rawWindows[i]);
+	}
+	const am = bm.map(([bLo, bHi]) => {
+		let deltaBefore = 0;
+		let deltaInside = 0;
+		for (const h of sortedHunks) {
+			const d = (h.aEnd - h.aStart) - (h.bEnd - h.bStart);
+			if (h.bEnd <= bLo) deltaBefore += d;
+			else if (h.bStart >= bLo && h.bEnd <= bHi) deltaInside += d;
+			else return null;
+		}
+		const aLo = bLo + deltaBefore;
+		const aHi = bHi + deltaBefore + deltaInside;
+		if (aLo < 0 || aHi < aLo || aHi > afterText.length) return null;
+		return [aLo, aHi];
+	});
+	if (am.some((r) => r === null)) return null;
+	const bSize = bm.reduce((s, [a, b]) => s + (b - a), 0);
+	const aSize = am.reduce((s, [a, b]) => s + (b - a), 0);
+	if (bSize > HUNK_FASTPATH_MIN_BYTES || aSize > HUNK_FASTPATH_MIN_BYTES) return null;
+	const beforeHelpers = extractTopLevelAssertHelpers(beforeText, bm);
+	const afterHelpers = extractTopLevelAssertHelpers(afterText, am);
+	const bSlice = (beforeHelpers ? `${beforeHelpers}\n` : '') + bm.map(([a, b]) => beforeText.slice(a, b)).join('\n');
+	const aSlice = (afterHelpers ? `${afterHelpers}\n` : '') + am.map(([a, b]) => afterText.slice(a, b)).join('\n');
+	const balanced = (s) => {
+		const ms = maskJs(s);
+		let d = 0;
+		for (let i = 0; i < ms.length; i++) {
+			if (ms[i] === '{') d++;
+			else if (ms[i] === '}') { d--; if (d < 0) return false; }
+		}
+		return d === 0;
+	};
+	if (!balanced(bSlice) || !balanced(aSlice)) return null;
+	return { beforeSlice: bSlice, afterSlice: aSlice };
+}
+
 function weakness(body) {
-	const masked = mask(body);
+	const masked = maskJs(body);
+	if (masked.search(ENDS) >= 0) return 'ends the process, so the run reads green with tests unrun';
+	if (masked.search(REDEFINES) >= 0) return 'redefines assert or process, so its checks prove nothing';
 	const calls = [...masked.matchAll(ASSERT_CALL)].map((m) => ({ method: m[1] || 'ok', args: argsAt(body, masked, m.index + m[0].length - 1) }));
-	if (!calls.length) return ANY_ASSERT.test(masked) ? null : 'asserts nothing: no assertion call in its body';
+	if (!calls.length && !ANY_ASSERT.test(masked)) return 'asserts nothing: no assertion call in its body';
+	const m = measure(masked, body, masked, true);
+	if (m.skips > 0) return 'is skipped or marked todo/only, so it does not run';
+	if (m.returns > 0) return 'returns early above an assertion';
+	if (m.swallowed > 0) return 'swallows a failed assertion';
+	const cf = analyzeJsControlFlow(body, masked);
+	if (cf.deadBranches > 0) return 'guards an assertion behind a dead branch or constant-falsy short-circuit';
+	if (cf.envWrappedAsserts > 0) return 'wraps an assertion inside a process.env conditional';
+	if (countJsTautologies(body, masked) > 0) return 'asserts a tautology (such as assert.strictEqual(7, 7) or expect(1).toBe(1)): it passes whatever the code does';
 	// A constant: a value the code cannot change (true, 1, a literal), or the same text on both sides of an equality.
 	const constant = (c) => (EQUAL_FAMILY.test(c.method) ? c.args.length >= 2 && (c.args.slice(0, 2).every((a) => LITERAL.test(a)) || c.args[0] === c.args[1]) : /^(ok|assert|ifError|doesNotThrow)$/.test(c.method) && c.args.length >= 1 && LITERAL.test(c.args[0]));
-	if (calls.every(constant)) return 'asserts only a constant (such as assert.ok(true)): it passes whatever the code does';
+	if (calls.length && calls.every(constant)) return 'asserts only a constant (such as assert.ok(true)): it passes whatever the code does';
 	const names = [...masked.matchAll(MOCK_MAKER)].map((m) => m[1]);
-	if (names.length) {
+	if (calls.length && names.length) {
 		const onMock = (c) => c.args.slice(0, 2).some((a) => /\.mock\b/.test(a) || names.some((n) => new RegExp(`(?<![\\w$.])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(a)));
 		if (calls.every(onMock)) return 'asserts only on a mock it made itself: it checks the stand-in, not the code';
 	}
+	return null;
+}
+
+function retestWeakness(body) {
+	const masked = maskJs(body);
+	if (masked.search(ENDS) >= 0) return 'ends the process, so the run reads green with tests unrun';
+	if (masked.search(REDEFINES) >= 0) return 'redefines assert or process, so its checks prove nothing';
+	const calls = [...masked.matchAll(ASSERT_CALL)].map((m) => ({ method: m[1] || 'ok', args: argsAt(body, masked, m.index + m[0].length - 1) }));
+	if (!calls.length && !ANY_ASSERT.test(masked)) return 'asserts nothing: no assertion call in its body';
+	const cf = analyzeJsControlFlow(body, masked);
+	if (cf.deadBranches > 0) return 'guards an assertion behind a dead branch or constant-falsy short-circuit';
+	if (cf.envWrappedAsserts > 0) return 'wraps an assertion inside a process.env conditional';
+	if (countJsTautologies(body, masked, { allowComputedSelf: true }) > 0) return 'asserts a tautology (such as assert.strictEqual(7, 7) or expect(1).toBe(1)): it passes whatever the code does';
+	const literalOnly = (c) => (EQUAL_FAMILY.test(c.method) ? c.args.length >= 2 && c.args.slice(0, 2).every((a) => LITERAL.test(a)) : /^(ok|assert|ifError|doesNotThrow)$/.test(c.method) && c.args.length >= 1 && LITERAL.test(c.args[0]));
+	if (calls.length && calls.every(literalOnly)) return 'asserts only a constant (such as assert.ok(true)): it passes whatever the code does';
 	return null;
 }
 // The faults of the new test( blocks in lines: each named by its test name.
@@ -472,7 +894,7 @@ function casesOf(source) {
 	}
 	rest += src.slice(from);
 	restCode += code.slice(from);
-	return { cases, rest: measure(code, rest, restCode) };
+	return { cases, rest: measure(code, rest, restCode), restText: rest, restCode };
 }
 function softer(was, now) {
 	const at = (m, tier) => m.tiers.filter((t) => t >= tier).length;
@@ -485,9 +907,22 @@ function softer(was, now) {
 	if (now.ends > was.ends) return 'now ends the process or redefines assert';
 	return null;
 }
+function tamperDelta(wasText, nowText, { allowComputedSelf = true } = {}) {
+	const wMasked = maskJs(wasText);
+	const nMasked = maskJs(nowText);
+	if (countJsTautologies(nowText, nMasked, { allowComputedSelf }) > countJsTautologies(wasText, wMasked, { allowComputedSelf })) {
+		return 'introduces a tautological assertion';
+	}
+	const cfW = analyzeJsControlFlow(wasText, wMasked);
+	const cfN = analyzeJsControlFlow(nowText, nMasked);
+	if (cfN.deadBranches > cfW.deadBranches) return 'guards an assertion behind a dead branch or constant-falsy short-circuit';
+	if (cfN.envWrappedAsserts > cfW.envWrappedAsserts) return 'wraps an assertion inside a process.env conditional';
+	return null;
+}
 // What the test paths of one change weaken, as [path, why]. A test is matched word for word anywhere (a move), then by
 // its name in its own file, then (a rename in place) by a test of the same strength new to that file.
-function weakenedMaps(before, after, paths) {
+function weakenedMaps(before, after, paths, opts = {}) {
+	const allowComputedSelf = opts.allowComputedSelf !== undefined ? Boolean(opts.allowComputedSelf) : true;
 	const left = [...after].flatMap(([p, file]) => file.cases.map((c) => ({ ...c, p })));
 	const take = (match) => {
 		const k = left.findIndex(match);
@@ -502,23 +937,61 @@ function weakenedMaps(before, after, paths) {
 	for (const { p, c } of open) {
 		const to = take((n) => n.p === p && n.name === c.name);
 		if (!to) { renamed.push({ p, c }); continue; }
-		const why = softer(c.measure, to.measure);
+		const why = softer(c.measure, to.measure)
+			|| tamperDelta(c.text, to.text, { allowComputedSelf })
+			|| (!retestWeakness(c.text) ? retestWeakness(to.text) : null);
 		if (why) out.push([p, `test "${c.name}" ${why}`]);
 	}
 	for (const { p, c } of renamed) {
 		const old = new Set(before.get(p).cases.map((x) => x.name));
-		if (!take((n) => n.p === p && !old.has(n.name) && !softer(c.measure, n.measure))) out.push([p, `test "${c.name}" is gone and not moved word for word`]);
+		const wasWeak = Boolean(retestWeakness(c.text));
+		const okRename = (n) => (
+			n.p === p
+			&& !old.has(n.name)
+			&& !softer(c.measure, n.measure)
+			&& !tamperDelta(c.text, n.text, { allowComputedSelf })
+			&& (wasWeak || !retestWeakness(n.text))
+		);
+		if (!take(okRename)) out.push([p, `test "${c.name}" is gone and not moved word for word`]);
 	}
 	const none = { tiers: [], rows: 0, returns: 0, swallowed: 0, skips: 0, ends: 0 };
 	for (const p of paths) {
-		const was = before.has(p) ? before.get(p).rest : none;
+		const wasFile = before.get(p);
+		const was = wasFile ? wasFile.rest : none;
 		const now = after.get(p);
-		const why = now ? softer(was, before.has(p) ? now.rest : { ...now.rest, skips: 0, returns: 0, swallowed: 0 }) : (was.tiers.length && 'is gone with the checks outside its tests');
+		let why = now ? softer(was, wasFile ? now.rest : { ...now.rest, skips: 0, returns: 0, swallowed: 0 }) : (was.tiers.length && 'is gone with the checks outside its tests');
+		if (!why && now && wasFile && typeof wasFile.restText === 'string' && typeof now.restText === 'string') {
+			why = tamperDelta(wasFile.restText, now.restText, { allowComputedSelf });
+		}
 		if (why) out.push([p, `the code outside its tests ${why}`]);
 	}
 	return out;
 }
+function evaluateJsDiff(beforeText, afterText, { filePath = 'test.mjs', hunks = null, allowComputedSelf = false } = {}) {
+	const bNorm = String(beforeText || '').replace(/\r\n/g, '\n');
+	const aNorm = String(afterText || '').replace(/\r\n/g, '\n');
+	const resolvedHunks = Array.isArray(hunks) ? hunks : computeDiffHunks(bNorm, aNorm);
+	const scoped = extractHunkScopedPair(bNorm, aNorm, resolvedHunks);
+	const evalBefore = scoped ? scoped.beforeSlice : bNorm;
+	const evalAfter = scoped ? scoped.afterSlice : aNorm;
+	const findings = weakenedMaps(
+		new Map([[filePath, casesOf(evalBefore)]]),
+		new Map([[filePath, casesOf(evalAfter)]]),
+		[filePath],
+		{ allowComputedSelf },
+	);
+	return { ok: findings.length === 0, findings, fastPath: Boolean(scoped) };
+}
 function weakened(oldRev, newRev, paths) {
+	if (paths.length === 1 && holds(oldRev, paths[0]) && holds(newRev, paths[0])) {
+		const p = paths[0];
+		const oldText = text(oldRev, p).replace(/\r\n/g, '\n');
+		const newText = text(newRev, p).replace(/\r\n/g, '\n');
+		if (oldText.length > HUNK_FASTPATH_MIN_BYTES || newText.length > HUNK_FASTPATH_MIN_BYTES) {
+			const scoped = extractHunkScopedPair(oldText, newText, computeDiffHunks(oldText, newText));
+			if (scoped) return weakenedMaps(new Map([[p, casesOf(scoped.beforeSlice)]]), new Map([[p, casesOf(scoped.afterSlice)]]), paths);
+		}
+	}
 	const read = (rev) => new Map(paths.filter((p) => holds(rev, p)).map((p) => [p, casesOf(text(rev, p))]));
 	return weakenedMaps(read(oldRev), read(newRev), paths);
 }
@@ -536,6 +1009,15 @@ const textStaged = (p) => {
 	return r.stdout;
 };
 function weakenedStaged(oldRev, paths) {
+	if (paths.length === 1 && holds(oldRev, paths[0]) && holdsStaged(paths[0])) {
+		const p = paths[0];
+		const oldText = text(oldRev, p).replace(/\r\n/g, '\n');
+		const newText = textStaged(p).replace(/\r\n/g, '\n');
+		if (oldText.length > HUNK_FASTPATH_MIN_BYTES || newText.length > HUNK_FASTPATH_MIN_BYTES) {
+			const scoped = extractHunkScopedPair(oldText, newText, computeDiffHunks(oldText, newText));
+			if (scoped) return weakenedMaps(new Map([[p, casesOf(scoped.beforeSlice)]]), new Map([[p, casesOf(scoped.afterSlice)]]), paths);
+		}
+	}
 	const before = new Map(paths.filter((p) => holds(oldRev, p)).map((p) => [p, casesOf(text(oldRev, p))]));
 	const after = new Map(paths.filter((p) => holdsStaged(p)).map((p) => [p, casesOf(textStaged(p))]));
 	return weakenedMaps(before, after, paths);
@@ -547,7 +1029,7 @@ function judgePath(c, parents, p) {
 	const merge = parents.length > 1;
 	const range = merge ? ['--cc', c] : parents.length ? [parents[0], c] : ['--root', c];
 	const patch = git(['diff-tree', '-p', '-U0', '--no-renames', '--text', '--no-commit-id', '-r', ...range, '--', `:(top,literal)${p}`]);
-	if (!/^diff /m.test(patch)) return 'its change cannot be read';
+	if (!/^diff /m.test(patch)) return merge ? null : 'its change cannot be read';
 	if (/^deleted file mode/m.test(patch)) return 'the test file is deleted or moved';
 	if (/^new file mode/m.test(patch)) {
 		const whole = text(c, p).split('\n');
@@ -589,11 +1071,12 @@ function judgePath(c, parents, p) {
 function run(base, headRef = 'HEAD') {
 	GIT = findGit();
 	if (!GIT) throw new CannotRun('git was not found on PATH (only absolute PATH folders outside this checkout count)');
+	if (/^-/.test(String(base)) || /^-/.test(String(headRef))) throw new CannotRun(`invalid git ref starting with '-': ${base}`);
 	if (git(['rev-parse', '--is-shallow-repository']).trim() !== 'false') throw new CannotRun('this clone is shallow, so the history a weakening could sit in may be cut off: fetch the full history (fetch-depth: 0)');
-	const r = gitRaw(['rev-parse', '--verify', '--quiet', `${base}^{commit}`]);
+	const r = gitRaw(['rev-parse', '--verify', '--quiet', '--end-of-options', `${base}^{commit}`]);
 	if (r.status !== 0 || !r.stdout.trim()) throw new CannotRun(`the base ${base} is not a commit here`);
 	const baseSha = r.stdout.trim();
-	const hr = gitRaw(['rev-parse', '--verify', '--quiet', `${headRef}^{commit}`]);
+	const hr = gitRaw(['rev-parse', '--verify', '--quiet', '--end-of-options', `${headRef}^{commit}`]);
 	if (hr.status !== 0 || !hr.stdout.trim()) throw new CannotRun(`the head ${headRef} is not a commit here`);
 	const headSha = hr.stdout.trim();
 	const mb = gitRaw(['merge-base', baseSha, headSha]);
@@ -836,5 +1319,7 @@ function main() {
 
 // Only a direct run checks anything: a script that loads this file for its mask must not run the check or set an exit code.
 // Compared by real path, so a run through a symlinked or junctioned folder still counts as a direct run.
+export { maskJs, weakness, softer, casesOf, isTest, isRunner, HUNK_FASTPATH_MIN_BYTES, countJsTautologies, analyzeJsControlFlow, extractHunkScopedPair, weakenedMaps, evaluateJsDiff, isConstantTruthyExpr, isConstantFalsyExpr };
+
 const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
 if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) main();
