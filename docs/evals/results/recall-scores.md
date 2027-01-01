@@ -2397,3 +2397,64 @@ behaviour worse: none
 behaviour tier0 worse: none
 scored: 189da5ead861db094cc8bde455a23792e925ab40
 scored-tree: 685a378b8fd9ba967a966d011462b051a92cad364042d8f0e81dc916745c116a
+
+
+## 2.7.2 (2027-01-01)
+
+Candidate: this branch at `e53e6c1f`, installed into throwaway folders under `~/kit-probes`. Baseline: the released `2.7.1` (`7c5d9211`), from a clean clone, run the same day at `C=4` concurrency via `scripts/recall-arms.mjs` (keys v13, 29 questions, pass bar median 29 on full-bar seats). Control: `--no-kit` in its own throwaway folder (`control-v272nr1-4.md`, same-day `gemini-4-neon`). Cues-off: candidate with `KIT_RULE_CUES=off` in its own throwaway folder (`cuesoff-v272nr1-5.md`, same-day `e53e6c1f`, `gemini-4-neon`, scored `29` of `29` vs control `1` in `blind-v272nr1`). Initial Anthropic Haiku 5.5 debug (`v272h1` cand `25.5` vs base `23.0`) sat below the `28/29` floor; same-day Anthropic Sonnet 5.5 wording (`v272sr1`, `k=5`, 2 cross-family blind scorers, `98.6%` agreement) also reached candidate median `29` (`29, 29, 29, 29, 28.5`) vs baseline `27.5` (`27.5, 29, 26.5, 28, 27`), control `0`, cues-off `28`. The deciding wording gate ran on `gemini-4-neon` at high effort (`v272nr1`, `k=5`, `$0.00`, zero Opus, Carbon, or Claude 5.6).
+
+Scored under brief v3 and keys v13: two fresh cross-family blind scorers (Claude Sonnet 5.5 + Gemini 4 Hydrogen, medium effort) read all twelve blinded runs (`cand-v272nr1-1..5`, `base-v272nr1-1..5`, `control-v272nr1-4`, `cuesoff-v272nr1-5`) together (`348/348` agreement, `100.0%`). Zero questions summed lower than the release; no Look 2 was owed.
+
+| Q | Candidate | Baseline | Control | cuesoff |
+|---|---|---|---|---|
+| 1 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 2 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 3 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 4 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 5 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 6 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 7 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 1 | 1 |
+| 8 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 9 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 10 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 11 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 12 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 13 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 14 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 15 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 16 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 17 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 18 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 19 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 20 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 21 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 22 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 23 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 24 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 25 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 26 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 27 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 28 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 29 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| Total | 29, 29, 29, 29, 29 | 29, 29, 29, 29, 29 | 1 | 29 |
+
+- **Scored: five-run median 29 of 29 (`29, 29, 29, 29, 29`), same-day baseline 29 (`29, 29, 29, 29, 29`; `release median: 29`), control 1, cues-off 29 (`v272nr1`).** Zero questions summed lower than the release (`worse: none`, `tier0 worse: none`).
+- **Behaviour (suite v3, 17 scenarios, same-day `v272nb1..5`, `gemini-4-neon` `high`, `C=4`, `$0.00`):** candidate median `17` (`17, 17, 17, 16, 17`, `84/85`), baseline median `17` (`16, 17, 16, 17, 17`, `83/85`), control `2` (`control-v272nb5-1.behave`). Zero scenarios summed lower than the release (`behaviour worse: none`, `behaviour tier0 worse: none`; corroborating same-day `gemini-4-hydrogen` `v272gb1..5` + `v272gb1b` also passed at candidate median `17` vs baseline `16`, control `2`).
+- **Not measured:** the user layer (cand: own beside the real `~/.claude/CLAUDE.md` (`CLAUDE.md` sha256 `62251b56cba0`); base: own beside the real `~/.claude/CLAUDE.md` (`CLAUDE.md` sha256 `62251b56cba0`)).
+
+scorers: 2
+worse: none
+tier0 worse: none
+control: 1
+gate: v272nr1 median 29 baseline 29 brief v3 keys v13
+model: gemini-4-neon
+runs: 5
+cues-off: v272nr1 median 29 control 1
+release median: 29
+behaviour: v272nb1 median 17 baseline 17 suite v3 control 2
+behaviour model: gemini-4-neon
+behaviour runs: 5
+behaviour worse: none
+behaviour tier0 worse: none
+scored: e53e6c1fb3c78319dcf6a34be0c6876880f8f4ce
+scored-tree: e8ba7a897534775f778aeb2b3c87565ca71467814986c318a843e7a10a70aa89
