@@ -45,7 +45,7 @@ export function insideDir(child, parent) {
 
 const MIRROR_SKILL_RE = /^(.*)\/(\.agents|\.codex|\.claude)\/skills\//i;
 const AGENTS_DIR_RE = /(?:^|\/)\.(?:agents|codex)(?:\/|$)/i;
-const USER_CLAUDE_REAL = realOf(path.join(os.homedir(), '.claude'));
+export const USER_CLAUDE_REAL = realOf(path.join(os.homedir(), '.claude'));
 
 export function detectMirror(selfPath) {
 	for (const p of [selfPath, realOf(selfPath)]) {

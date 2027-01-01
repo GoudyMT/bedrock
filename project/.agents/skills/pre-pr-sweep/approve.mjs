@@ -51,7 +51,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
-import { detectMirror, fold, hasLink, kitPathFor, kitRootFor, realOf, toPosix } from '../skill-path-core.mjs';
+import { USER_CLAUDE_REAL, detectMirror, fold, hasLink, kitPathFor, kitRootFor, realOf, toPosix } from '../skill-path-core.mjs';
 const SELF = fileURLToPath(import.meta.url);
 const MIRROR_INFO = detectMirror(SELF);
 const IS_MIRROR = MIRROR_INFO.mirror;
