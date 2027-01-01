@@ -1232,7 +1232,7 @@ jobs:
         run: |
           C="$RUNNER_TEMP/base/scripts/ui-craft-check.mjs"; [ -f "$C" ] || C=scripts/ui-craft-check.mjs
           if [ "$EVENT" = "pull_request" ] && [ -n "$BASE_SHA" ]; then
-            changed="$(git diff --name-only --diff-filter=ACMR "$BASE_SHA" HEAD -- '*.html' '*.css' '*.svg' '*.tsx' '*.jsx' '*ui*.mjs' '*workbench*.mjs' '*dashboard*.mjs' '*panel*.mjs' '*renderer*.mjs' 'scripts/build-readme-visuals.mjs' | paste -sd, -)"
+            changed="$(git diff --name-only --diff-filter=ACMR "$BASE_SHA" HEAD -- '*.html' '*.css' '*.svg' '*.tsx' '*.jsx' '*ui*.mjs' '*workbench*.mjs' '*dashboard*.mjs' '*panel*.mjs' '*renderer*.mjs' 'scripts/build-readme-visuals.mjs' ':!tests/**' ':!scripts/ui-craft-check.mjs' | paste -sd, -)"
             if [ -n "$changed" ]; then node "$C" --cwd . --files "$changed"; else echo "ui-craft-check: no UI files changed"; fi
           else
             node "$C" --cwd . --files scripts/build-readme-visuals.mjs

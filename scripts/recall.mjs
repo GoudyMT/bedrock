@@ -37,7 +37,6 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ensurePlainShadowDir, isLinkAt, gitCommonDir } from './script-util-core.mjs';
-
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const QUESTIONS = path.join(KIT, 'docs', 'evals', 'recall-questions.md');
 // Raw answers quote local paths, so they stay in the gitignored reports folder; only scores are committed.

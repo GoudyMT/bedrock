@@ -19,7 +19,10 @@ const path = require('path');
 const crypto = require('crypto');
 const http = require('http');
 const { spawnSync } = require('child_process');
-const { shadowRedact, ensurePlainShadowDir } = require('./kit-tools-util-core.mjs');
+const { shadowRedact, ensurePlainShadowDir } = (() => {
+	try { return require('./kit-tools-util-core.mjs'); }
+	catch { return { shadowRedact: (v, max = 64, fb = 'unknown') => String(v == null ? '' : v).replace(/[^\x20-\x7e]/g, '?').trim().slice(0, max) || fb, ensurePlainShadowDir: () => false }; }
+})();
 
 const SCHEMA = 'kit-approve/v1';
 const TTL_MS = 30 * 60 * 1000;

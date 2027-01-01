@@ -21,7 +21,11 @@ let where = process.cwd();
 let stopRetry = false;
 
 // The refusal for stderr when this hook's crash is a deny, or null when its tier lets the call through.
-const failed = (error) => (shadowCore ? shadowCore.failedHook(HOOK, error, where) : `${HOOK}.cjs crashed (${String((error && error.message) || error).split('\n')[0]}); refused fail-closed.`);
+function failed(error) {
+	if (!shadowCore) { try { shadowCore = require('./hook-shadow-core.cjs'); } catch { shadowCore = null; } }
+	if (shadowCore) return shadowCore.failedHook(HOOK, error, where);
+	try { const a = require('./hook-error.cjs').onError(HOOK, error, where); return a ? a.hookSpecificOutput.permissionDecisionReason : null; } catch { return 'hook error: lead review: hook-error.cjs is missing'; }
+}
 
 // A worktree's state: the file list plus a hash of every change's content, so a second edit to a file that was
 // already changed still shows. Ignored files are left out: the unit tests a checker may run write caches there,

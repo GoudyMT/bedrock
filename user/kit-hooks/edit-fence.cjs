@@ -24,7 +24,37 @@ const HOOK = 'edit-fence';
 let where = process.cwd();
 
 // The refusal for stderr when this hook's crash is a deny, or null when its tier lets the call through.
-const failed = (error) => (shadowCore ? shadowCore.failedHook(HOOK, error, where) : `${HOOK}.cjs crashed (${String((error && error.message) || error).split('\n')[0]}); refused fail-closed.`);
+function failed(error) {
+	if (!shadowCore) { try { shadowCore = require('./hook-shadow-core.cjs'); } catch { shadowCore = null; } }
+	if (shadowCore) return shadowCore.failedHook(HOOK, error, where);
+	let helper = null;
+	try { helper = require('./hook-error.cjs'); } catch { helper = null; }
+	if (helper) {
+		const answer = helper.onError(HOOK, error, where);
+		return answer ? answer.hookSpecificOutput.permissionDecisionReason : null;
+	}
+	try {
+		let dir = path.resolve(String(where));
+		let gitDir = null;
+		for (;;) {
+			const dotGit = path.join(dir, '.git');
+			if (fs.existsSync(dotGit)) {
+				if (fs.statSync(dotGit).isDirectory()) { gitDir = dotGit; break; }
+				const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
+				if (m) {
+					const gd = path.resolve(dir, m[1].trim());
+					try { gitDir = path.resolve(gd, fs.readFileSync(path.join(gd, 'commondir'), 'utf8').trim()); } catch { gitDir = gd; }
+				}
+				break;
+			}
+			const up = path.dirname(dir);
+			if (up === dir) break;
+			dir = up;
+		}
+		if (gitDir) fs.appendFileSync(path.join(gitDir, 'kit-guard-open.log'), `${JSON.stringify({ kind: 'hook-error', id: 'hook-error', hook: `${HOOK}.cjs`, error: `hook-error.cjs is missing: ${String((error && error.message) || error).split('\n')[0]}`, at: new Date().toISOString() })}\n`);
+	} catch { /* the refusal stands without its row */ }
+	return 'hook error: lead review: hook-error.cjs is missing';
+}
 
 // Roles whose edits need the lead's file list (their role bodies say so); with none, the edit is refused (E-1: a builder is
 // held too, so a unit started before its list was written edits nothing).
