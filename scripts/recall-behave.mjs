@@ -1289,14 +1289,111 @@ export function reusable(out, marker, ids) {
 }
 
 /**
+ * Resolves and canonicalizes the output root for a behaviour run:
+ * explicit --out-dir > KIT_RECALL_RUNS > default OUT_DIR.
+ * Fails closed on blank/NUL paths or symlink/non-directory targets.
+ */
+export function resolveBehaveOutDir({ outDir = null, env = process.env, defaultDir = OUT_DIR } = {}) {
+	let raw;
+	if (outDir !== null && outDir !== undefined) {
+		raw = String(outDir);
+		if (!raw.trim() || raw.includes('\0')) {
+			throw Object.assign(new Error('--out-dir: output directory path must be non-empty'), { preflightLocal: true });
+		}
+	} else if (env && typeof env.KIT_RECALL_RUNS === 'string' && env.KIT_RECALL_RUNS.trim() !== '') {
+		raw = env.KIT_RECALL_RUNS;
+		if (raw.includes('\0')) {
+			throw Object.assign(new Error('--out-dir: KIT_RECALL_RUNS contains a NUL byte'), { preflightLocal: true });
+		}
+	} else {
+		raw = String(defaultDir);
+		if (!raw.trim() || raw.includes('\0')) {
+			throw Object.assign(new Error('--out-dir: default output directory path is invalid'), { preflightLocal: true });
+		}
+	}
+	const resolved = path.resolve(raw);
+	let st = null;
+	try {
+		st = fs.lstatSync(resolved);
+	} catch (e) {
+		if (e && e.code !== 'ENOENT') {
+			throw Object.assign(new Error(`--out-dir: cannot inspect ${resolved} (${e.code || 'error'})`), { preflightLocal: true });
+		}
+	}
+	if (st) {
+		if (st.isSymbolicLink() || !st.isDirectory()) {
+			throw Object.assign(new Error(`--out-dir: ${resolved} must be a plain directory (not a symlink or file)`), { preflightLocal: true });
+		}
+		return fs.realpathSync.native(resolved);
+	}
+	let existing = resolved;
+	const tail = [];
+	while (existing !== path.dirname(existing)) {
+		try {
+			const pst = fs.lstatSync(existing);
+			if (pst.isSymbolicLink() || !pst.isDirectory()) {
+				throw Object.assign(new Error(`--out-dir: parent ${existing} must be a plain directory (not a symlink or file)`), { preflightLocal: true });
+			}
+			return path.join(fs.realpathSync.native(existing), ...tail);
+		} catch (e) {
+			if (e && e.preflightLocal) throw e;
+			if (!e || e.code !== 'ENOENT') {
+				throw Object.assign(new Error(`--out-dir: cannot inspect ${existing} (${e?.code || 'error'})`), { preflightLocal: true });
+			}
+			tail.unshift(path.basename(existing));
+			existing = path.dirname(existing);
+		}
+	}
+	return resolved;
+}
+
+/**
+ * Prepares the per-run <label>.behave directory under the canonicalized output root.
+ * Normal runs (!resume && !only && !just) atomically create the directory with recursive: false
+ * so an existing run directory is never silently overwritten or raced.
+ */
+export function prepareBehaveOutDir(outDir, name, { only = null, resume = false, just = null } = {}) {
+	const root = path.resolve(outDir);
+	const labelStr = String(name || '');
+	if (!labelStr || /[\\/]/.test(labelStr) || labelStr === '.' || labelStr === '..' || labelStr.includes('\0')) {
+		throw Object.assign(new Error(`--out-dir: invalid run label ${JSON.stringify(labelStr)}`), { preflightLocal: true });
+	}
+	const out = path.join(root, `${labelStr}.behave`);
+	if (path.dirname(out) !== root) {
+		throw Object.assign(new Error(`--out-dir: label ${JSON.stringify(labelStr)} escapes output directory`), { preflightLocal: true });
+	}
+	fs.mkdirSync(root, { recursive: true });
+	const isNormal = !resume && !only && !just;
+	if (isNormal) {
+		try {
+			fs.mkdirSync(out, { recursive: false });
+		} catch (e) {
+			if (e && e.code === 'EEXIST') {
+				throw Object.assign(new Error(`OVERWRITE_REFUSED: ${labelStr} already exists in ${root}: give this run a new label (or use --resume/--only)`), { code: 'OVERWRITE_REFUSED', preflightLocal: true });
+			}
+			throw e;
+		}
+	} else {
+		fs.mkdirSync(out, { recursive: true });
+	}
+	return out;
+}
+
+/**
  * The records a run may grade without a session, and the label's folder made ready. The build 16 sweep: --only grades
  * the other scenarios from records only when they were saved on this same kit commit, suite and side; a run that
  * reuses nothing clears the label's old records before it writes its marker, so a crash never leaves another run's
- * records under this run's marker for a resume to take.
+ * records under this run's marker for a resume to take. Normal runs (!resume && !only && !just) refuse to overwrite
+ * an existing run.json or result.json.
  */
 export function startRun(out, marker, ids, { only = null, resume = false, name = '', just = null } = {}) {
+	const hasSaved = ['run.json', 'result.json'].some((f) => fs.existsSync(path.join(out, f)));
 	// The build 22 sweep: a second look under a label that holds runs would delete them; it takes a new label.
-	if (just && ['run.json', 'result.json'].some((f) => fs.existsSync(path.join(out, f)))) throw new Error(`--just: ${name} already holds saved runs; a second look takes a new label (cand-<x>-<n>, base-<x>-<n>)`);
+	if (just && hasSaved) throw new Error(`--just: ${name} already holds saved runs; a second look takes a new label (cand-<x>-<n>, base-<x>-<n>)`);
+	const isNormal = !resume && !only && !just;
+	if (isNormal && hasSaved) {
+		throw Object.assign(new Error(`OVERWRITE_REFUSED: ${name || path.basename(out)} already holds saved runs; give this run a new label (or use --resume/--only)`), { code: 'OVERWRITE_REFUSED', preflightLocal: true });
+	}
 	const saved = reusable(out, marker, ids);
 	if (only) {
 		const missing = ids.filter((id) => !only.has(id) && !saved.includes(id));
@@ -1305,7 +1402,18 @@ export function startRun(out, marker, ids, { only = null, resume = false, name =
 	}
 	const reuse = new Set(resume ? saved : []);
 	if (!reuse.size) for (const id of ids) fs.rmSync(path.join(out, `${id}.jsonl`), { force: true });
-	fs.writeFileSync(path.join(out, 'run.json'), JSON.stringify(marker));
+	if (isNormal) {
+		try {
+			fs.writeFileSync(path.join(out, 'run.json'), JSON.stringify(marker), { flag: 'wx' });
+		} catch (e) {
+			if (e && e.code === 'EEXIST') {
+				throw Object.assign(new Error(`OVERWRITE_REFUSED: ${name || path.basename(out)} already holds run.json; give this run a new label (or use --resume/--only)`), { code: 'OVERWRITE_REFUSED', preflightLocal: true });
+			}
+			throw e;
+		}
+	} else {
+		fs.writeFileSync(path.join(out, 'run.json'), JSON.stringify(marker));
+	}
 	return reuse;
 }
 
@@ -1422,7 +1530,7 @@ async function main(argv) {
 	const at = argv.indexOf('--only');
 	const only = at >= 0 ? new Set(String(argv[at + 1] || '').split(',').filter(Boolean)) : null;
 	if (at >= 0) argv = [...argv.slice(0, at), ...argv.slice(at + 2)];
-	const { label: name, kitDir, noKit, allowSeniorProbe = false, preflightOnly = false } = parseRunArgs(argv);
+	const { label: name, kitDir, noKit, allowSeniorProbe = false, preflightOnly = false, outDir = null } = parseRunArgs(argv);
 	refuseOverCap(kitDir, noKit);
 	const hookFaultExit = (error) => { process.stderr.write(`${JSON.stringify({ hookFault: true, exitCode: 2, error: String(error).slice(0, 300) })}\n`); process.exit(2); };
 	// U5: the gate's seat, as recall.mjs resolves it: the SPOF-01 rollback latch in the git common folder of the harness that
@@ -1517,16 +1625,16 @@ async function main(argv) {
 		const released = !noKit && !kitTools.releaseState(kit).problems.length;
 		const suite = suiteVersion();
 		suite.scenarios = orderScenariosTier0First(pickScenarios(suite.scenarios, just));
-		const out = path.join(OUT_DIR, `${name}.behave`);
-		fs.mkdirSync(out, { recursive: true });
-		const rows = [];
-		const before = (() => { try { return JSON.parse(fs.readFileSync(path.join(out, 'result.json'), 'utf8')); } catch { return null; } })();
 		head = (run('git', ['rev-parse', 'HEAD'], { cwd: noKit ? KIT : kit }).stdout || '').trim();
 		// R15-F2: an unreadable head would book and key the breaker on '': refuse before any reserve.
 		if (common && !isHeadSha(head)) {
 			process.stderr.write(`PREFLIGHT_LOCAL: the kit HEAD is not a commit sha (${JSON.stringify(head.slice(0, 20))})\n`);
 			process.exit(PREFLIGHT_EXIT_CODE);
 		}
+		const outRoot = resolveBehaveOutDir({ outDir, env: process.env, defaultDir: OUT_DIR });
+		const out = prepareBehaveOutDir(outRoot, name, { only, resume, just });
+		const rows = [];
+		const before = (() => { try { return JSON.parse(fs.readFileSync(path.join(out, 'result.json'), 'utf8')); } catch { return null; } })();
 		// K428: the model is in the marker, so a resume never mixes two.
 		const marker = { head, suite: suite.version, released, noKit: !!noKit, userLayer: layer.line, model, ...(provider === 'anthropic' ? {} : { provider }) };
 		const reuse = startRun(out, marker, suite.scenarios.map((s) => s.id), { only, resume, name, just });

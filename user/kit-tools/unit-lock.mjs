@@ -132,7 +132,11 @@ function writeList(text, bind = null) {
 	}
 	fs.writeFileSync(listFile, finalText);
 	process.stdout.write(finalText);
-	emitUnitLockStage(bind && bind.role ? `lock ${bind.role}` : 'lock');
+	const lockedFiles = finalText.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+	emitUnitLockStage(bind && bind.role ? `lock ${bind.role}` : 'lock', {
+		role: bind && bind.role ? bind.role : '',
+		files: lockedFiles,
+	});
 	startBoardWave0();
 	return 0;
 }
@@ -309,7 +313,8 @@ function stage(argv) {
 		fs.rmSync(tmp, { force: true });
 	}
 	process.stdout.write(r.text);
-	emitUnitLockStage(`stage ${unit}`);
+	const stagedFiles = r.text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+	emitUnitLockStage(`stage ${unit}`, { unit, role: r.role, files: stagedFiles });
 	return 0;
 }
 
@@ -318,7 +323,80 @@ function commonDir() {
 	return g.status === 0 ? path.resolve(g.stdout.trim()) : null;
 }
 
-function emitUnitLockStage(detail) {
+const cleanAscii = (value, maxLen) => String(value ?? '').replace(/[\r\n]+/g, ' ').replace(/[^\x20-\x7e]/g, ' ').trim().slice(0, maxLen);
+
+/**
+ * Emits Dashboard Finding #4 unit lifecycle events ('unit-lock' or 'unit-close') into
+ * <common>/kit-events.jsonl using contracts-valid schemas via appendEventBestEffort.
+ */
+export function emitUnitEvent(common, {
+	action = 'unit-lock',
+	unit = '',
+	role = '',
+	buildKey = '',
+	head = '',
+	detail = '',
+	files = [],
+	env = undefined,
+} = {}) {
+	if (!common) return { ok: false, skipped: true };
+	const safeBuildKey = cleanAscii(buildKey, 64) || 'build';
+	const safeUnit = cleanAscii(unit, 32);
+	const safeRole = cleanAscii(role, 24);
+	const safeHead = /^[0-9a-f]{7,40}$/i.test(String(head || '').trim()) ? String(head).trim() : '';
+	const fileCount = Array.isArray(files) ? files.length : 0;
+	const opts = env ? { env } : {};
+	if (action === 'unit-close') {
+		const safeDetail = cleanAscii(detail || (safeUnit ? `close ${safeUnit}` : 'unit-close'), 64) || 'unit-close';
+		const msgParts = [];
+		if (safeUnit) msgParts.push(`unit=${safeUnit}`);
+		if (safeRole) msgParts.push(`role=${safeRole}`);
+		if (fileCount > 0) msgParts.push(`files=${fileCount}`);
+		const safeMsg = cleanAscii(msgParts.join(' '), 120);
+		const closeRow = {
+			schemaVersion: 1,
+			kind: 'unit-close',
+			stream: 'build',
+			buildKey: safeBuildKey,
+			...(safeUnit ? { unit: safeUnit } : {}),
+			...(safeHead ? { head: safeHead } : {}),
+			...(safeMsg ? { msg: safeMsg } : {}),
+		};
+		const stageRow = {
+			schemaVersion: 1,
+			kind: 'build-stage',
+			stream: 'build',
+			buildKey: safeBuildKey,
+			stage: 'unit-close',
+			src: 'unit',
+			...(safeHead ? { head: safeHead } : {}),
+			detail: safeDetail,
+		};
+		const closeRes = appendEventBestEffort(common, closeRow, opts);
+		const stageRes = appendEventBestEffort(common, stageRow, opts);
+		return { ok: Boolean(closeRes.ok && stageRes.ok), skipped: Boolean(closeRes.skipped && stageRes.skipped), close: closeRes, stage: stageRes };
+	}
+	const safeDetail = cleanAscii(detail || (safeUnit ? `lock ${safeUnit}` : (safeRole ? `lock ${safeRole}` : 'lock')), 64) || 'lock';
+	const msgParts = [];
+	if (safeUnit) msgParts.push(`unit=${safeUnit}`);
+	if (safeRole) msgParts.push(`role=${safeRole}`);
+	if (fileCount > 0) msgParts.push(`files=${fileCount}`);
+	const safeMsg = cleanAscii(msgParts.join(' '), 120);
+	const stageRow = {
+		schemaVersion: 1,
+		kind: 'build-stage',
+		stream: 'build',
+		buildKey: safeBuildKey,
+		stage: 'unit-lock',
+		src: 'unit',
+		...(safeHead ? { head: safeHead } : {}),
+		detail: safeDetail,
+		...(safeMsg ? { msg: safeMsg } : {}),
+	};
+	return appendEventBestEffort(common, stageRow, opts);
+}
+
+function emitUnitLockStage(detail, extra = {}) {
 	const common = commonDir();
 	if (!common) return;
 	const b = git(['symbolic-ref', '--short', 'HEAD']);
@@ -326,11 +404,132 @@ function emitUnitLockStage(detail) {
 	const buildKey = resolveBuildKey({ root: process.cwd(), branch, fallback: 'build', common }).key;
 	const h = git(['rev-parse', '--verify', '--quiet', 'HEAD']);
 	const head = h.status === 0 && /^[0-9a-f]{40}$/i.test(h.stdout.trim()) ? h.stdout.trim() : '';
-	const prov = process.env.KIT_SEAT_PROVIDER || '';
-	const mod = process.env.KIT_SEAT_MODEL || '';
-	const eff = process.env.KIT_SEAT_EFFORT || '';
-	const seat = (prov || mod) ? buildLauncherSeatTuple({ provider: prov, model: mod, reasoningOption: eff, commitSha: head }) : null;
-	appendEventBestEffort(common, { kind: 'build-stage', buildKey, stage: 'unit-lock', src: 'unit', ...(head ? { head } : {}), ...(seat ? { seat } : {}), detail: String(detail).slice(0, 64) });
+	emitUnitEvent(common, {
+		action: 'unit-lock',
+		buildKey,
+		head,
+		detail,
+		unit: extra.unit || '',
+		role: extra.role || '',
+		files: extra.files || [],
+	});
+}
+
+const isSharedHelperPath = (rel) => /^tests\/.*helpers?\.(?:mjs|cjs)$/i.test(rel) || /(?:^|\/)kit-helpers\.mjs$/i.test(rel);
+
+/**
+ * Deterministic N-shard planner for M4b lead lock (--mint-m4b --plan-shards 4).
+ * Serializes shared test helpers (such as tests/kit-helpers.mjs) in Stage 0 so parallel
+ * shards have 0 shared-helper collisions and 0 duplicate file assignments.
+ */
+export function planDeterministicShards(files, numShards = 4, { serializeSharedHelpers = true } = {}) {
+	if (!Number.isInteger(numShards) || numShards < 1 || numShards > 32) {
+		throw new RangeError(`numShards must be an integer between 1 and 32, got ${JSON.stringify(numShards)}`);
+	}
+	const list = Array.isArray(files) ? files : [];
+	const unique = [...new Set(list.map((f) => String(f || '').trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '')).filter(Boolean))].sort();
+	const sharedHelpers = serializeSharedHelpers ? unique.filter(isSharedHelperPath) : [];
+	const sharedSet = new Set(sharedHelpers);
+	const workerFiles = unique.filter((f) => !sharedSet.has(f));
+	const shards = Array.from({ length: numShards }, (_, i) => ({
+		shardId: `S${i + 1}`,
+		files: [],
+	}));
+	for (let i = 0; i < workerFiles.length; i += 1) {
+		shards[i % numShards].files.push(workerFiles[i]);
+	}
+	const seenAcrossShards = new Set();
+	let shardCollisions = 0;
+	for (const sh of shards) {
+		for (const f of sh.files) {
+			if (sharedSet.has(f) || seenAcrossShards.has(f)) shardCollisions += 1;
+			seenAcrossShards.add(f);
+		}
+	}
+	return {
+		ok: shardCollisions === 0,
+		numShards,
+		stage0Serialized: sharedHelpers,
+		parallelShards: shards,
+		sharedHelperSerializedFirst: sharedHelpers.length > 0 && shards.every((s) => !s.files.some((f) => sharedSet.has(f))),
+		sharedHelperCollisions: shardCollisions,
+		totalFiles: unique.length,
+	};
+}
+
+function readCurrentLockedFiles() {
+	const where = git(['rev-parse', '--path-format=absolute', '--git-path', LIST]);
+	if (where.status !== 0) return [];
+	const listFile = where.stdout.trim();
+	if (!listFile || !fs.existsSync(listFile)) return [];
+	return fs.readFileSync(listFile, 'utf8')
+		.split(/\r?\n/)
+		.map((l) => l.trim())
+		.filter((l) => l && !l.startsWith('#'));
+}
+
+function mintM4bPlanShards(argv) {
+	let numShards = 4;
+	let filesArg = null;
+	for (let i = 0; i < argv.length; i += 1) {
+		const a = argv[i];
+		if (a === '--mint-m4b' || a === '--json' || a === '--no-board') continue;
+		if (a === '--plan-shards') {
+			const raw = argv[++i];
+			if (raw === undefined || !/^\d+$/.test(raw)) {
+				console.error(`unit-lock: --plan-shards requires an integer 1..32, got ${JSON.stringify(raw)}`);
+				return 2;
+			}
+			numShards = Number(raw);
+			if (!Number.isInteger(numShards) || numShards < 1 || numShards > 32) {
+				console.error(`unit-lock: --plan-shards must be between 1 and 32, got ${numShards}`);
+				return 2;
+			}
+			continue;
+		}
+		if (a === '--files') {
+			const raw = argv[++i];
+			if (raw === undefined) {
+				console.error('unit-lock: --files requires a comma-separated list of paths');
+				return 2;
+			}
+			filesArg = cleanList(raw);
+			continue;
+		}
+		console.error(`usage: node unit-lock.mjs --mint-m4b --plan-shards <1..32> [--files a.mjs,b.mjs] [--json] (got ${JSON.stringify(a)})`);
+		return 2;
+	}
+	const files = filesArg !== null ? filesArg : readCurrentLockedFiles();
+	const plan = planDeterministicShards(files, numShards, { serializeSharedHelpers: true });
+	process.stdout.write(`${JSON.stringify({ mode: 'mint-m4b', ...plan })}\n`);
+	return 0;
+}
+
+function unitCloseCli(argv) {
+	const unit = argv[1];
+	if (unit === undefined || !UNIT_NAME.test(unit)) {
+		console.error(`unit-lock: --unit-close needs a unit of 1 to 64 letters, digits, dots, underscores or dashes, got ${JSON.stringify(unit)}`);
+		return 2;
+	}
+	const common = commonDir();
+	if (!common) {
+		console.error('unit-lock: not inside a git repository');
+		return 2;
+	}
+	const b = git(['symbolic-ref', '--short', 'HEAD']);
+	const branch = b.status === 0 ? b.stdout.trim() : '';
+	const buildKey = resolveBuildKey({ root: process.cwd(), branch, fallback: 'build', common }).key;
+	const h = git(['rev-parse', '--verify', '--quiet', 'HEAD']);
+	const head = h.status === 0 && /^[0-9a-f]{40}$/i.test(h.stdout.trim()) ? h.stdout.trim() : '';
+	emitUnitEvent(common, {
+		action: 'unit-close',
+		unit,
+		buildKey,
+		head,
+		detail: `close ${unit}`,
+	});
+	process.stdout.write(`${JSON.stringify({ ok: true, action: 'unit-close', unit, buildKey, ...(head ? { head } : {}) })}\n`);
+	return 0;
 }
 
 export function buildLauncherSeatTuple({ provider = '', model = '', reasoningOption = '', commitSha = '', timestamp } = {}) {
@@ -780,6 +979,8 @@ function main(argv) {
 			throw err;
 		}
 	}
+	if (argv.includes('--mint-m4b') || argv.includes('--plan-shards')) return mintM4bPlanShards(argv);
+	if (argv[0] === '--unit-close' || argv[0] === '--close') return unitCloseCli(argv);
 	if (argv.includes('--expand')) return expand(argv);
 	if (argv[0] === '--stage') return stage(argv.slice(1));
 	const { rest, bind } = stripBindFlags(argv);

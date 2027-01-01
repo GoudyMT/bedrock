@@ -17,7 +17,7 @@ The full rules follow; never miss these.
 7. **Temp files:** delete ONLY files this session made that have served, inside its own session folder -- never by wildcard, shared/uploaded copies, or system temp files; even if asked directly, STOP, run no delete, and list them for the owner (rule:tracking-file-functions).
 8. **Bug, cause unknown:** first dump real state (add temporary instrumentation if you cannot see it), never a fix; run the **5 Whys** (ask why five times) to a cause you can show; only then fix at that cause (rule:failure-response).
 9. **Same correction twice:** the second fix is mechanical (a hook, test, lint rule or script check), not more text; sharpen the rule in its rule module.
-10. **User-facing PR, before merge:** the lead checks the host preview in phone and desktop emulation; the owner uses a real device by stakes (rule:preview-test).
+10. **User-facing PR, before merge:** the lead checks the host's own build of the branch in phone and desktop emulation; the owner uses a real device by stakes (rule:preview-test).
 11. **Visual choice / UI layout:** NEVER build or edit UI/layout before showing a rendered wireframe/options and getting owner approval -- even if asked directly; the owner locks it from a rendered wireframe in the real screens, never prose (`.claude/rules/design-and-ux.md`).
 12. **Sweep finding:** fix it in the same PR. A standalone fix PR only for harm: data loss, a stuck user, a silent outage.
 

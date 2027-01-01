@@ -27,15 +27,26 @@ export const MEM_EVENTS_ROT_FILE = 'mem-events.1.jsonl';
 export const MEM_EVENTS_MAX_BYTES = 256 * 1024;
 export const MEM_EVENTS_LOCK = 'mem-events.lock';
 export const MEM_EVENTS_LOCK_BOUND_MS = 200;
+export const SEAL_PURPOSE = 'mem-seal';
+export const ROTATION_SEAL_FILE = 'rotation-seal.json';
+export const ROTATION_SEAL_MAX_BYTES = 512;
+export const ACTION_TAP_DIR = 'actions';
+export const ACTION_TAP_MAX_BYTES = 512;
+export const ACTION_TAP_FILE_MAX_BYTES = 256 * 1024;
+export const WORKSPACE_PEEK_MAX_FILES = 16;
 
 const MEM_LOCK_STALE_MS = 5000;
 const SCRUB_LOCAL_MAX_BYTES = 16384;
+const UNIT_FILES_MAX_BYTES = 16384;
 const KID_RE = /^k\d+$/;
 const PROHIBITED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const CANONICAL_FALLBACK_PROVIDERS = new Set(['claude', 'agy', 'antigravity', 'codex', 'grok']);
 const SLEEP_ARR = new Int32Array(new SharedArrayBuffer(4));
 const RETRY_IO = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const OPEN_APPEND_FLAGS = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW || 0);
+const ACTION_CMD_TOOLS = new Set(['bash', 'powershell', 'pwsh', 'cmd', 'zsh', 'sh', 'fish', 'terminal', 'run_command', 'execute_command', 'shell', 'exec_command']);
+const ACTION_EDIT_TOOLS = new Set(['edit', 'edit_file', 'write', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content', 'multiedit', 'notebookedit', 'apply_patch', 'strreplace', 'str_replace_editor', 'replace_in_file', 'apply_diff', 'create_file', 'patch']);
+const ACTION_READ_TOOLS = new Set(['read', 'read_file', 'view_file', 'grep', 'grep_search', 'glob', 'find_by_name', 'list_dir', 'ls']);
 
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
 const PROVIDER_RE = /^[a-z][a-z0-9-]{1,23}$/;
@@ -44,7 +55,7 @@ const CHITCHAT_RE = /^(?:hi|hey|hello|yo|ok|okay|yes|yep|yeah|no|nope|nah|sure|c
 const T3_RELAY_RE = /^\s*\[T3 Code:.*sent this message,\s*not the user\.\]|^\[T3 Code:\s*the agent in T3 thread/i;
 const FILE_PATH_RE = /(?:^|[\s"'`(])(?:[A-Za-z]:[\\/][^\s"'`)]+|\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+|\.{0,2}[\\/]?[A-Za-z0-9._-]+(?:[\\/][A-Za-z0-9._-]+)+\.[A-Za-z0-9]{1,10})(?=$|[\s"'`),:;!?])/;
 const MEM_TOKEN_RE = /\[mem:([A-Za-z0-9_.:-]+)\]/gi;
-const STAGE_MAP = Object.freeze({
+export const STAGE_MAP = Object.freeze({
 	UserPromptSubmit: 'prompt',
 	PreInvocation: 'prompt',
 	SessionStart: 'prompt',
@@ -54,6 +65,11 @@ const STAGE_MAP = Object.freeze({
 	preTool: 'pre_edit',
 	PostToolUse: 'post_edit',
 	post_edit: 'post_edit',
+	postTool: 'post_edit',
+	post_tool: 'post_edit',
+	PreCompact: 'pre_compact',
+	pre_compact: 'pre_compact',
+	'pre-compact': 'pre_compact',
 	Stop: 'stop',
 	SubagentStop: 'stop',
 	stop: 'stop',
@@ -438,6 +454,233 @@ function makeZero(mode, ch1, reason, extra = {}) {
 	};
 }
 
+function sha256Short(obj) {
+	return crypto.createHash('sha256').update(JSON.stringify(obj), 'utf8').digest('hex').slice(0, 16);
+}
+
+function sanitizeRelPath(raw) {
+	let s = stripInvisible(raw).trim().replace(/^"(.*)"$/, '$1').replace(/\\/g, '/').replace(/^\.\//, '');
+	if (!s || s.length > 160 || !PRINTABLE_ASCII.test(s)) return null;
+	if (s.startsWith('/') || /^[A-Za-z]:/.test(s) || /(?:^|\/)\.\.(?:\/|$)/.test(s)) return null;
+	return s;
+}
+
+/**
+ * Peek workspace target files (explicit signals + git-dirty files + active kit-unit-files.txt)
+ * so PreInvocation can match path-scoped cards on vague prompts without blocking or throwing.
+ */
+export function peekWorkspaceSignals(repoRoot, { commonDir = null, workspaceSignals = null, gitPeek = true } = {}) {
+	const found = new Set();
+	const addPath = (raw) => {
+		if (found.size >= WORKSPACE_PEEK_MAX_FILES) return;
+		const clean = sanitizeRelPath(raw);
+		if (clean) found.add(clean);
+	};
+	if (Array.isArray(workspaceSignals)) {
+		for (const item of workspaceSignals) addPath(item);
+	}
+	if (gitPeek && repoRoot && found.size < WORKSPACE_PEEK_MAX_FILES) {
+		try {
+			const r = safeSpawn.gitRead(repoRoot, ['status', '--porcelain', '-uall'], { encoding: 'utf8', timeout: 2000 });
+			if (r && r.status === 0 && r.stdout) {
+				for (const line of String(r.stdout).split(/\r?\n/)) {
+					if (line.length < 4) continue;
+					const tail = line.slice(3).trim();
+					const arrow = tail.indexOf(' -> ');
+					addPath(arrow >= 0 ? tail.slice(arrow + 4) : tail);
+				}
+			}
+		} catch { /* fail-open on git status fault */ }
+	}
+	if (commonDir && found.size < WORKSPACE_PEEK_MAX_FILES) {
+		try {
+			const absCommon = path.resolve(commonDir);
+			const unitFile = path.join(absCommon, 'kit-unit-files.txt');
+			const st = assertSafeRegularFile(unitFile, { maxBytes: UNIT_FILES_MAX_BYTES, stopAt: absCommon });
+			if (st) {
+				for (const rawLine of fs.readFileSync(unitFile, 'utf8').split(/\r?\n/)) {
+					const trimmed = rawLine.trim();
+					if (!trimmed || trimmed.startsWith('#')) continue;
+					addPath(trimmed.replace(/^(?:edit|create)\s*:\s*/i, ''));
+				}
+			}
+		} catch { /* fail-open on unit-files read fault */ }
+	}
+	return [...found];
+}
+
+function buildRotationSeal({ provider, sessionKey, turnCount, input, key = null, kid = 'k1', localPatterns = [] }) {
+	const rev = Number.isSafeInteger(input.rev) && input.rev >= 0 ? input.rev : 0;
+	const trayBookmark = Number.isSafeInteger(input.trayBookmark) && input.trayBookmark >= 0 ? input.trayBookmark : 0;
+	const rawAnchors = Array.isArray(input.openBugAnchors) ? input.openBugAnchors : (Array.isArray(input.openAnchors) ? input.openAnchors : []);
+	const rawReceipts = Array.isArray(input.activeReceipts) ? input.activeReceipts : [];
+	const flushedCount = Array.isArray(input.flushedOwnerRules)
+		? input.flushedOwnerRules.length
+		: (Number.isSafeInteger(input.flushedCount) && input.flushedCount >= 0 ? input.flushedCount : 0);
+	const anchors = rawAnchors.slice(0, 4).map((x) => scrubField(x, localPatterns, 48)).filter(Boolean);
+	const receipts = rawReceipts.slice(0, 4).map((x) => scrubField(x, localPatterns, 48)).filter(Boolean);
+	const at = input.at && !Number.isNaN(Date.parse(input.at)) ? String(input.at) : new Date().toISOString();
+
+	const makePacket = (openAnchors, activeReceipts) => {
+		const body = {
+			v: 1,
+			p: SEAL_PURPOSE,
+			prov: normProvider(provider),
+			sk: sessionKey,
+			tc: turnCount,
+			rev,
+			trayBookmark,
+			flushedCount,
+			openAnchors,
+			activeReceipts,
+			at,
+		};
+		const withSha = { ...body, sha: sha256Short(body) };
+		return key ? signMemoryRow(withSha, key, kid) : withSha;
+	};
+
+	let pkt = makePacket(anchors, receipts);
+	while (Buffer.byteLength(JSON.stringify(pkt), 'utf8') > ROTATION_SEAL_MAX_BYTES && (receipts.length > 0 || anchors.length > 0)) {
+		if (receipts.length > 0) receipts.pop();
+		else anchors.pop();
+		pkt = makePacket(anchors, receipts);
+	}
+	return pkt;
+}
+
+/**
+ * Verify a PreCompact Rotation Seal packet (SHA-256 checksum + optional HMAC and sessionKey binding).
+ */
+export function verifyRotationSeal(packet, { key = null, expectedSessionKey = null } = {}) {
+	const rev = isObject(packet) && Number.isSafeInteger(packet.rev) && packet.rev >= 0 ? packet.rev : 0;
+	const drift = (reason) => ({ ok: false, drift: true, reason, badge: `[mem:seal DRIFT rev=${rev}]` });
+	if (!isObject(packet)) return drift('invalid_seal');
+	if (packet.v !== 1 || packet.p !== SEAL_PURPOSE) return drift('bad_purpose');
+	if (typeof packet.sk !== 'string' || !/^[0-9a-f]{16}$/.test(packet.sk)) return drift('bad_session_key');
+	if (typeof packet.sha !== 'string' || !/^[0-9a-f]{16}$/.test(packet.sha)) return drift('bad_checksum');
+	if (expectedSessionKey !== null && packet.sk !== expectedSessionKey) return drift('session_mismatch');
+	const body = { ...packet };
+	delete body.sha;
+	delete body.alg;
+	delete body.kid;
+	delete body.hmac;
+	const expectedSha = sha256Short(body);
+	if (!crypto.timingSafeEqual(Buffer.from(packet.sha, 'hex'), Buffer.from(expectedSha, 'hex'))) {
+		return drift('checksum_mismatch');
+	}
+	if (key && packet.hmac !== undefined && !verifyMemoryRow(packet, key)) {
+		return drift('bad_hmac');
+	}
+	return { ok: true, drift: false, reason: null, badge: `[mem:seal OK rev=${rev}]` };
+}
+
+function writeSealFileAtomic(commonDir, sealPacket) {
+	if (!commonDir) return { ok: false, reason: 'missing_target', path: null };
+	const absCommon = path.resolve(commonDir);
+	const memDir = path.join(absCommon, 'kit-memory');
+	if (hasSymlinkAncestor(memDir, absCommon)) return { ok: false, reason: 'symlink_rejected', path: null };
+	const sealPath = path.join(memDir, ROTATION_SEAL_FILE);
+	const line = JSON.stringify(sealPacket);
+	if (!PRINTABLE_ASCII.test(line) || Buffer.byteLength(line, 'utf8') > ROTATION_SEAL_MAX_BYTES) {
+		return { ok: false, reason: 'seal_oversize', path: null };
+	}
+	let tmp = null;
+	try {
+		fs.mkdirSync(memDir, { recursive: true });
+		assertSafeRegularFile(sealPath, { maxBytes: 4096, stopAt: absCommon });
+		tmp = `${sealPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+		fs.writeFileSync(tmp, `${line}\n`, { encoding: 'utf8', mode: 0o600 });
+		fs.renameSync(tmp, sealPath);
+		tmp = null;
+		return { ok: true, reason: null, path: sealPath };
+	} catch {
+		if (tmp) { try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ } }
+		return { ok: false, reason: 'seal_write_fault', path: null };
+	}
+}
+
+function classifyActionTool(toolName) {
+	const low = String(toolName || '').trim().toLowerCase();
+	if (ACTION_CMD_TOOLS.has(low)) return 'cmd';
+	if (ACTION_EDIT_TOOLS.has(low)) return 'edit';
+	if (ACTION_READ_TOOLS.has(low)) return 'read';
+	return 'other';
+}
+
+function buildActionTapRecord({ provider, sessionKey, turnCount, input, toolName, key = null, kid = 'k1', localPatterns = [] }) {
+	const toolInput = isObject(input.tool_input) ? input.tool_input : (isObject(input.toolInput) ? input.toolInput : {});
+	const toolResp = isObject(input.tool_response) ? input.tool_response : (isObject(input.toolResponse) ? input.toolResponse : (isObject(input.result) ? input.result : {}));
+	const rawTool = toolName || input.tool_name || input.toolName || (isObject(input.toolCall) ? input.toolCall.name : '') || 'unknown';
+	const normTool = cleanAscii(String(rawTool).trim(), 48) || 'unknown';
+	const cat = classifyActionTool(normTool);
+	const rawFiles = [];
+	if (Array.isArray(input.files)) rawFiles.push(...input.files);
+	for (const candidate of [toolInput.file_path, toolInput.path, toolInput.target_file, toolInput.TargetFile, toolInput.Path, input.file_path, input.path]) {
+		if (typeof candidate === 'string' && candidate.trim() !== '') rawFiles.push(candidate);
+	}
+	const files = [...new Set(rawFiles.map((f) => scrubField(String(f).replace(/\\/g, '/'), localPatterns, 96)).filter(Boolean))].slice(0, 4);
+	const rawCmd = toolInput.command ?? toolInput.CommandLine ?? toolInput.cmd ?? input.command ?? '';
+	let cmd = rawCmd !== '' ? scrubField(rawCmd, localPatterns, 120) : '';
+	const rawExit = input.exitCode ?? input.exit_code ?? toolResp.exitCode ?? toolResp.exit_code;
+	const exitCode = Number.isSafeInteger(rawExit) ? rawExit : null;
+	const failed = Boolean((exitCode !== null && exitCode !== 0) || input.failed === true || toolResp.isError === true || toolResp.failed === true);
+	const pinned = cat === 'cmd' && failed;
+	const rawSummary = input.error ?? input.summary ?? toolResp.stderr ?? toolResp.error ?? '';
+	let summary = rawSummary !== '' ? scrubField(rawSummary, localPatterns, 120) : '';
+	const at = input.at && !Number.isNaN(Date.parse(input.at)) ? String(input.at) : new Date().toISOString();
+
+	const makeRow = (c, s, f) => {
+		const row = {
+			v: 1,
+			p: 'mem-action',
+			at,
+			prov: normProvider(provider),
+			sk: sessionKey,
+			tc: turnCount,
+			tool: normTool,
+			cat,
+			files: f,
+			...(c ? { cmd: c } : {}),
+			...(exitCode !== null ? { exitCode } : {}),
+			failed,
+			pinned,
+			...(s ? { summary: s } : {}),
+		};
+		return key ? signMemoryRow(row, key, kid) : row;
+	};
+
+	let row = makeRow(cmd, summary, files);
+	if (Buffer.byteLength(JSON.stringify(row), 'utf8') > ACTION_TAP_MAX_BYTES) {
+		summary = summary.slice(0, 48);
+		cmd = cmd.slice(0, 64);
+		row = makeRow(cmd, summary, files.slice(0, 2));
+	}
+	if (Buffer.byteLength(JSON.stringify(row), 'utf8') > ACTION_TAP_MAX_BYTES) {
+		row = makeRow(cmd.slice(0, 32), '', files.slice(0, 1));
+	}
+	return row;
+}
+
+function appendActionTapRow(commonDir, sessionKey, row) {
+	if (!commonDir) return { ok: false, reason: 'missing_target', path: null };
+	const absCommon = path.resolve(commonDir);
+	const memDir = path.join(absCommon, 'kit-memory');
+	const actionsDir = path.join(memDir, ACTION_TAP_DIR);
+	if (hasSymlinkAncestor(actionsDir, absCommon)) return { ok: false, reason: 'symlink_rejected', path: null };
+	const actionPath = path.join(actionsDir, `agent-${sessionKey}.jsonl`);
+	const line = JSON.stringify(row);
+	if (!PRINTABLE_ASCII.test(line) || Buffer.byteLength(line, 'utf8') > ACTION_TAP_MAX_BYTES) {
+		return { ok: false, reason: 'action_oversize', path: null };
+	}
+	try {
+		fs.mkdirSync(actionsDir, { recursive: true });
+		const wr = appendLineVerified(actionPath, `${line}\n`, ACTION_TAP_FILE_MAX_BYTES, absCommon);
+		return wr.ok ? { ok: true, reason: null, path: actionPath } : { ok: false, reason: wr.reason || 'action_write_fault', path: null };
+	} catch {
+		return { ok: false, reason: 'action_write_fault', path: null };
+	}
+}
+
 /**
  * Single core entry point shared by all 5 thin adapters (claude, agy, codex, t3, generic).
  * Always calls isMemoryKilled() first sans killOpts (tamper/delete throws exitCode=2).
@@ -458,7 +701,7 @@ export function handleMemoryHook(event = {}, opts = {}) {
 		|| (path.resolve(repoRoot) !== path.resolve(process.cwd()) && isMemoryKilled({ repoRoot }))
 		|| (claudeHome !== null && isMemoryKilled({ repoRoot, claudeHome }));
 
-	const rawSession = String(input.session_id || input.conversationId || input.sessionId || '');
+	const rawSession = String(input.session_id || input.conversation_id || input.conversationId || input.sessionId || '');
 	const worktreeId = String(input.worktreeId || repoRoot);
 	const sKey = computeSessionKey(prov, rawSession, worktreeId);
 	const turnCount = Number.isSafeInteger(input.turnCount) && input.turnCount >= 0 ? input.turnCount : 0;
@@ -486,6 +729,64 @@ export function handleMemoryHook(event = {}, opts = {}) {
 	const mode = cfg.mode;
 	if (mode === 'off') {
 		return makeZero('off', 'mem:off', 'route_off', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot });
+	}
+
+	if (stage === 'pre_compact') {
+		const absCommon = commonDir ? path.resolve(commonDir) : null;
+		const scrubCfg = absCommon ? loadLocalScrubPatterns(path.join(absCommon, 'kit-memory'), repoRoot, absCommon) : { ok: true, patterns: [] };
+		if (!scrubCfg.ok) {
+			appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: 'pre_compact', mode, ch1: 'mem:off(fault)', n: 0, b: 0, tc: turnCount, mm: 0, r: 'scrub-fault' } });
+			return makeZero(mode, 'mem:off(fault)', scrubCfg.reason, { ok: false, fault: true, provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, seal: null, sealPersisted: false, ...metaExtra });
+		}
+		const seal = buildRotationSeal({ provider: prov, sessionKey: sKey, turnCount, input, key, localPatterns: scrubCfg.patterns });
+		const sealBytes = Buffer.byteLength(JSON.stringify(seal), 'utf8');
+		const badge = `[mem:seal OK rev=${seal.rev}]`;
+		if (mode === 'shadow') {
+			appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: 'pre_compact', mode: 'shadow', ch1: 'mem:off(shadow)', n: 0, b: 0, tc: turnCount, mm: 0, r: 'pre-compact' } });
+			return makeZero('shadow', 'mem:off(shadow)', 'pre_compact_shadow', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, seal, sealBytes, sealPersisted: false, badge, ...metaExtra });
+		}
+		const wr = writeSealFileAtomic(commonDir, seal);
+		appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: 'pre_compact', mode: 'enforce', ch1: 'mem:seal', n: 0, b: 0, tc: turnCount, mm: 0, r: wr.ok ? 'pre-compact' : 'seal-fault' } });
+		return makeZero('enforce', 'mem:seal', wr.ok ? 'pre_compact_sealed' : wr.reason, {
+			provider: prov,
+			sessionKey: sKey,
+			turnCount,
+			stage,
+			repoRoot,
+			seal,
+			sealBytes,
+			sealPersisted: wr.ok,
+			sealPath: wr.path,
+			badge,
+			...metaExtra,
+		});
+	}
+
+	if (stage === 'post_edit') {
+		const absCommon = commonDir ? path.resolve(commonDir) : null;
+		const scrubCfg = absCommon ? loadLocalScrubPatterns(path.join(absCommon, 'kit-memory'), repoRoot, absCommon) : { ok: true, patterns: [] };
+		if (!scrubCfg.ok) {
+			appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: 'post_edit', mode, ch1: 'mem:off(fault)', n: 0, b: 0, tc: turnCount, mm: 0, r: 'scrub-fault' } });
+			return makeZero(mode, 'mem:off(fault)', scrubCfg.reason, { ok: false, fault: true, provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, actionTap: null, tapped: false, ...metaExtra });
+		}
+		const actionTap = buildActionTapRecord({ provider: prov, sessionKey: sKey, turnCount, input, toolName, key, localPatterns: scrubCfg.patterns });
+		if (mode === 'shadow') {
+			appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: 'post_edit', mode: 'shadow', ch1: 'mem:off(shadow)', n: 0, b: 0, tc: turnCount, mm: 0, r: 'post-edit' } });
+			return makeZero('shadow', 'mem:off(shadow)', 'post_edit_shadow', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, actionTap, tapped: false, ...metaExtra });
+		}
+		const wr = appendActionTapRow(commonDir, sKey, actionTap);
+		appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: 'post_edit', mode: 'enforce', ch1: 'mem:tap', n: 0, b: 0, tc: turnCount, mm: 0, r: wr.ok ? 'action-tap' : 'tap-fault' } });
+		return makeZero('enforce', 'mem:tap', wr.ok ? 'post_edit_tapped' : wr.reason, {
+			provider: prov,
+			sessionKey: sKey,
+			turnCount,
+			stage,
+			repoRoot,
+			actionTap,
+			tapped: wr.ok,
+			actionPath: wr.path,
+			...metaExtra,
+		});
 	}
 
 	if (stage === 'stop') {
@@ -544,9 +845,17 @@ export function handleMemoryHook(event = {}, opts = {}) {
 	}
 
 	const toolInput = isObject(input.tool_input) ? input.tool_input : {};
-	const files = Array.isArray(input.files)
+	const baseFiles = Array.isArray(input.files)
 		? input.files
 		: (toolInput.file_path ? [String(toolInput.file_path)] : []);
+	const shouldPeek = stage === 'prompt'
+		&& opts.workspacePeek !== false
+		&& (rawEvent === 'PreInvocation' || Array.isArray(input.workspaceSignals) || opts.workspacePeek === true);
+	const workspaceSignals = shouldPeek
+		? peekWorkspaceSignals(repoRoot, { commonDir, workspaceSignals: input.workspaceSignals, gitPeek: opts.gitPeek !== false })
+		: [];
+	const files = workspaceSignals.length > 0 ? [...new Set([...baseFiles, ...workspaceSignals])] : baseFiles;
+	const peekExtra = shouldPeek ? { workspaceSignals } : {};
 	const tags = Array.isArray(input.tags)
 		? input.tags
 		: (stage === 'prompt' ? extractPromptTags(promptText, shelf.cards) : []);
@@ -577,13 +886,13 @@ export function handleMemoryHook(event = {}, opts = {}) {
 			turnId,
 			role,
 		});
-		return makeZero(mode, 'mem:0', 'abstain', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, ...metaExtra });
+		return makeZero(mode, 'mem:0', 'abstain', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, ...metaExtra, ...peekExtra });
 	}
 
 	const cardIds = sel.ranked.map((r) => (r.card || r).id);
 	if (mode === 'shadow') {
 		appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: stage, mode: 'shadow', ch1: 'mem:off(shadow)', n: cardIds.length, b: 0, tc: turnCount, mm: 0, r: 'shadow' } });
-		return makeZero('shadow', 'mem:off(shadow)', 'shadow', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, shadowMatchedIds: cardIds, ...metaExtra });
+		return makeZero('shadow', 'mem:off(shadow)', 'shadow', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, shadowMatchedIds: cardIds, ...metaExtra, ...peekExtra });
 	}
 
 	const text = renderLines(sel.ranked);
@@ -639,6 +948,7 @@ export function handleMemoryHook(event = {}, opts = {}) {
 		reason: 'delivered',
 		rollbackLatchPath: ROLLBACK_LATCH_PATH,
 		...metaExtra,
+		...peekExtra,
 	};
 }
 
@@ -727,9 +1037,13 @@ function resolveCanonicalSk(adapter, params) {
 	if (caller) {
 		return deriveCanonicalSessionKey(caller.provider, caller.sessionId);
 	}
-	const rawSession = typeof params.sessionId === 'string'
+	const rawSession = typeof params.sessionId === 'string' && params.sessionId !== ''
 		? params.sessionId
-		: (typeof params.session_id === 'string' ? params.session_id : '');
+		: (typeof params.session_id === 'string' && params.session_id !== ''
+			? params.session_id
+			: (typeof params.conversation_id === 'string' && params.conversation_id !== ''
+				? params.conversation_id
+				: (typeof params.conversationId === 'string' ? params.conversationId : '')));
 	if (rawSession.trim() !== '' && CANONICAL_FALLBACK_PROVIDERS.has(adapter)) {
 		return deriveCanonicalSessionKey(adapter, rawSession);
 	}

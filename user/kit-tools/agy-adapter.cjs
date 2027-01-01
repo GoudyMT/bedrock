@@ -194,7 +194,22 @@ function normalizeInput(input, opts = {}) {
     const file = oneArg(args, ['Path', 'AbsolutePath', 'TargetFile']);
     const stray = Object.keys(args).filter((k) => /^(path|file_path|absolutepath|targetfile)$/i.test(k));
     if (!file || stray.some((k) => args[k] !== file && String(args[k] || '').trim())) out.denied = 'Held: edit_file requires one non-empty Path.';
-    else {
+    else if (Object.prototype.hasOwnProperty.call(args, 'Edits') || Object.prototype.hasOwnProperty.call(args, 'edits')) {
+      const rawEdits = Object.prototype.hasOwnProperty.call(args, 'Edits') ? args.Edits : args.edits;
+      if (!Array.isArray(rawEdits) || rawEdits.length === 0) out.denied = 'Held: edit_file Edits must be a non-empty array.';
+      else if (rawEdits.some((e) => !e || typeof e !== 'object' || Array.isArray(e))) out.denied = 'Held: edit_file Edits entries must be objects.';
+      else {
+        out.tool_name = 'MultiEdit';
+        out.tool_input = {
+          file_path: file,
+          edits: rawEdits.map((e) => ({
+            old_string: String(e.Target ?? e.old_string ?? ''),
+            new_string: String(e.Replacement ?? e.new_string ?? ''),
+            replace_all: e.replace_all !== undefined ? Boolean(e.replace_all) : true,
+          })),
+        };
+      }
+    } else {
       out.tool_name = 'Edit';
       out.tool_input = { file_path: file, old_string: String(args.Target ?? ''), new_string: String(args.Replacement ?? ''), replace_all: true };
     }

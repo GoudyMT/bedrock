@@ -19,7 +19,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { install, releaseState } from './kit.mjs';
-import { POOL_CONCURRENCY_MAX, agentMarkerIn, resolveAutoDefaultSeat, ROLLBACK_LATCH_FILE, RECALL_LICENCE_ROLLBACK_FILE, agyAuthFiles, seedAgyAuthFiles } from './recall.mjs';
+import { POOL_CONCURRENCY_MAX, agentMarkerIn, resolveAutoDefaultSeat, ROLLBACK_LATCH_FILE, RECALL_LICENCE_ROLLBACK_FILE, agyAuthFiles, seedAgyAuthFiles, evaluateProviderSpendCap, readTodayProviderSpendUsd } from './recall.mjs';
 import { singleFlightRefreshCredentials, probeAgyLoginStatus } from './recall-auth.mjs';
 import { isLinkAt } from './script-util-core.mjs';
 export { agyAuthFiles, seedAgyAuthFiles };
@@ -43,6 +43,11 @@ const EXIT_OK = 0;
 const EXIT_FAILED = 1;
 const EXIT_USAGE = 2;
 const EXIT_HELD = 3;
+export const EXIT_PREFLIGHT = 4;
+export const SLOT_LOCK_STALE_MS = 30_000;
+export const SLOT_LOCK_MAX_ATTEMPTS = 64;
+export const ARMS_SCENARIOS_ESTIMATE = 17;
+export const ARMS_PER_CALL_USD = 0.11;
 
 const shown = (p) => p.split(path.sep).join('/');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -708,9 +713,21 @@ function holdLines(samples) {
   ].filter(Boolean));
 }
 
-// The next number for this label: one more than the highest saved cand-<label>-<n> or base-<label>-<n>.
-function nextNumber(label, dirs) {
-  const pattern = new RegExp(`^(?:cand|base)-${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-(\\d+)\\.md$`);
+// Scan dirs for slot indexing and overwrite checks: always include KIT/reports/evals so --out-dir split-brain cannot collide.
+export function scanDirsForArms({ outDir = null, envRuns = process.env.KIT_RECALL_RUNS || null, kitDir = KIT, releaseDir = null } = {}) {
+  const kitEvals = path.join(kitDir, 'reports', 'evals');
+  const raw = [
+    outDir || envRuns || kitEvals,
+    kitEvals,
+    releaseDir ? path.join(releaseDir, 'reports', 'evals') : null,
+  ].filter(Boolean);
+  return [...new Set(raw.map((d) => path.resolve(d)))];
+}
+
+// The next number for this label: one more than the highest saved cand|base|control|cuesoff-<label>-<n> entry (any suffix or dir).
+export function nextNumber(label, dirs) {
+  const esc = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`^(?:cand|base|control|cuesoff)-${esc}-(\\d+)(?:\\.[^/\\\\]+)?$`);
   let top = 0;
   for (const dir of dirs) {
     let names = [];
@@ -720,11 +737,149 @@ function nextNumber(label, dirs) {
       // A folder not made yet holds no runs.
     }
     for (const f of names) {
+      if (f.startsWith('slot-') && f.endsWith('.lockdir')) continue;
       const m = f.match(pattern);
       if (m) top = Math.max(top, Number(m[1]));
     }
   }
   return top + 1;
+}
+
+// Single canonical lock root fixed under <repoRoot>/docs/evals/.slot-locks regardless of --out-dir so concurrent runs serialize.
+export function canonicalSlotLockRoot(repoRoot = KIT) {
+  return path.join(path.resolve(repoRoot), 'docs', 'evals', '.slot-locks');
+}
+
+export function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return Boolean(e && e.code === 'EPERM');
+  }
+}
+
+/**
+ * Acquires an atomic NTFS/POSIX slot reservation lockdir at <lockRoot>/slot-<label>-<n>.lockdir.
+ * On EEXIST, reclaims ONLY when owner PID is dead and lock age >= staleMs; otherwise bumps n.
+ */
+export function acquireSlotLock({
+  label,
+  dirs,
+  lockRoot = canonicalSlotLockRoot(KIT),
+  nowMs = Date.now(),
+  staleMs = SLOT_LOCK_STALE_MS,
+  maxAttempts = SLOT_LOCK_MAX_ATTEMPTS,
+  pidAlive = isPidAlive,
+} = {}) {
+  let n = nextNumber(label, dirs);
+  fs.mkdirSync(lockRoot, { recursive: true });
+  const token = `${process.pid}-${randomBytes(4).toString('hex')}`;
+  let reclaimedStale = false;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const lockDir = path.join(lockRoot, `slot-${label}-${n}.lockdir`);
+    const ownerPath = path.join(lockDir, 'owner.json');
+    try {
+      fs.mkdirSync(lockDir, { recursive: false });
+      fs.writeFileSync(ownerPath, JSON.stringify({ pid: process.pid, token, label, n, atMs: nowMs }), 'utf8');
+      return {
+        ok: true,
+        code: null,
+        n,
+        lockDir,
+        ownerPath,
+        token,
+        reclaimedStale,
+        release() {
+          try {
+            const cur = JSON.parse(fs.readFileSync(ownerPath, 'utf8'));
+            if (cur && cur.pid === process.pid && cur.token === token) {
+              fs.rmSync(lockDir, { recursive: true, force: true });
+            }
+          } catch {
+            // Already removed or never readable.
+          }
+        },
+      };
+    } catch (e) {
+      if (!e || e.code !== 'EEXIST') throw e;
+      let holder = null;
+      try {
+        holder = JSON.parse(fs.readFileSync(ownerPath, 'utf8'));
+      } catch {
+        // Race while peer writes owner.json.
+      }
+      if (holder && !pidAlive(holder.pid) && Number.isFinite(holder.atMs) && (nowMs - holder.atMs) >= staleMs) {
+        try {
+          fs.rmSync(lockDir, { recursive: true, force: true });
+          reclaimedStale = true;
+          continue;
+        } catch {
+          // Raced with another cleaner; bump n below.
+        }
+      }
+      n += 1;
+    }
+  }
+  return { ok: false, code: 'SLOT_LOCK_EXHAUSTED', n: null, lockDir: null, ownerPath: null, token: null, reclaimedStale, release() {} };
+}
+
+/**
+ * Fail-closed pre-spawn overwrite refusal: refuses to start if any scanned dir already holds <armName> or <armName>.*.
+ */
+export function checkPreSpawnOverwrite(armNames, dirs) {
+  for (const dir of dirs) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir);
+    } catch {
+      // Folder absent: nothing to collide with.
+    }
+    for (const armName of armNames) {
+      const prefixDot = `${armName}.`;
+      const hit = entries.find((e) => e === armName || e.startsWith(prefixDot));
+      if (hit) {
+        return { ok: false, code: 'OVERWRITE_REFUSED', hit: path.join(dir, hit) };
+      }
+    }
+  }
+  return { ok: true, code: null, hit: null };
+}
+
+/** Conservative aggregate USD estimate across all spawned arms ($0.11/call * scenarios * arms). */
+export function estimateMultiArmSpendUsd(armCount, scenariosPerArm = ARMS_SCENARIOS_ESTIMATE) {
+  const arms = Number(armCount);
+  const scenarios = Number(scenariosPerArm);
+  if (!Number.isFinite(arms) || arms < 0 || !Number.isFinite(scenarios) || scenarios < 0) return Infinity;
+  return Number((arms * scenarios * ARMS_PER_CALL_USD).toFixed(4));
+}
+
+/**
+ * Multi-arm pre-spawn spend-cap guard against kit.config.json providerSpendCaps.
+ */
+export function checkMultiArmSpendCap({
+  provider,
+  armCount,
+  scenariosPerArm = ARMS_SCENARIOS_ESTIMATE,
+  dailySpentUsd = null,
+  spendPath = undefined,
+  kitDir = KIT,
+  config = null,
+  strictConfig = true,
+} = {}) {
+  const spent = dailySpentUsd !== null && dailySpentUsd !== undefined
+    ? dailySpentUsd
+    : readTodayProviderSpendUsd(provider, spendPath ? { spendPath } : undefined);
+  const plannedRunUsd = estimateMultiArmSpendUsd(armCount, scenariosPerArm);
+  return evaluateProviderSpendCap({
+    provider,
+    dailySpentUsd: spent,
+    plannedRunUsd,
+    kitDir,
+    config,
+    strictConfig,
+  });
 }
 
 /**
@@ -833,14 +988,16 @@ export function checkSecondSweepOwner({ isTTY = false, env } = {}) {
 }
 
 /**
- * The argv one arm's recall script gets. --second-sweep rides only to the candidate and cues-off arms: the base arm is
- * the older release (its recall.mjs is left alone) and the control arm holds no kit, so neither is a full-sweep arm.
+ * The argv one arm's recall script gets. --second-sweep rides to the candidate and cues-off arms, and as a compatibility
+ * shim to arm.isBase ONLY after host-TTY checkSecondSweepOwner() passes (secondSweepOwnerApproved === true), because frozen
+ * past releases run immutable recall.mjs where kit === KIT classifies base as cand and trips SECOND_SWEEP_LOCK.
+ * The control arm (--no-kit) never receives --second-sweep.
  */
 export function armChildArgs(arm) {
   const childArgs = [arm.script, arm.name, ...(arm.noKit ? ['--no-kit'] : [arm.kit])];
   if (arm.outDir) childArgs.push('--out-dir', arm.outDir);
   if (arm.concurrency) childArgs.push('--concurrency', String(arm.concurrency));
-  if (arm.secondSweep && !arm.noKit && !arm.isBase) childArgs.push('--second-sweep');
+  if (arm.secondSweep && !arm.noKit && (!arm.isBase || arm.secondSweepOwnerApproved === true)) childArgs.push('--second-sweep');
   return childArgs;
 }
 
@@ -939,6 +1096,7 @@ async function main(argv) {
     }
     return worst;
   }
+  let secondSweepOwnerApproved = false;
   if (args.secondSweep) {
     // #224-C2 / NG #308: the owner check reads the unscrubbed host env, before autoDefault, the pre-refresh or any spawn.
     const owner = checkSecondSweepOwner({ isTTY: Boolean(process.stdin.isTTY && process.stdout.isTTY), env: process.env });
@@ -946,6 +1104,7 @@ async function main(argv) {
       console.error(`arms: ${owner.code}: ${owner.detail}`);
       return EXIT_FAILED;
     }
+    secondSweepOwnerApproved = true;
   }
   let provider = args.provider;
   if (args.autoDefault && !argv.includes('--provider')) {
@@ -986,7 +1145,7 @@ async function main(argv) {
     const refreshed = await singleFlightRefreshCredentials(args.probe, { provider, env: preflightEnv });
     if (!refreshed.ok) {
       console.error(`arms: pre-refresh failed (${refreshed.code || 'FAULT'}): ${refreshed.error}`);
-      return refreshed.exitCode || 4;
+      return refreshed.exitCode || EXIT_PREFLIGHT;
     }
   }
   const loginFile = VENDOR_LOGIN[provider].loginFile;
@@ -1011,29 +1170,47 @@ async function main(argv) {
     console.error(`arms: run it again once the build's lanes have stopped: node ${shown(path.join(KIT, 'scripts', 'recall-arms.mjs'))} ${args.label} --release ${shown(args.release)} --probe ${shown(args.probe)}`);
     return EXIT_HELD;
   }
-  const dirs = [...new Set([
-    args.outDir || process.env.KIT_RECALL_RUNS || path.join(KIT, 'reports', 'evals'),
-    path.join(args.release, 'reports', 'evals'),
-  ])];
-  const n = nextNumber(args.label, dirs);
-  const kitProbes = path.join(os.homedir(), 'kit-probes');
-  fs.mkdirSync(kitProbes, { recursive: true });
-  // A random name and an exclusive mkdir (only kit-temp.cjs calls mkdtemp); the arms' folders sit under kit-probes.
-  const root = path.join(kitProbes, `arms-${randomBytes(6).toString('hex')}`);
-  fs.mkdirSync(root, { mode: 0o700 });
-  const sharedOpts = { provider, outDir: args.outDir, concurrency: args.concurrency };
-  // #224-C2: only the candidate and cues-off arms carry --second-sweep; base and control never do.
-  const arms = [
-    { name: `cand-${args.label}-${n}`, script: candScript, kit: KIT, configDir: path.join(root, 'cand'), secondSweep: args.secondSweep, ...sharedOpts },
-    { name: `base-${args.label}-${n}`, script: baseScript, kit: args.release, configDir: path.join(root, 'base'), isBase: true, ...sharedOpts },
-  ];
-  if (args.noKit) {
-    arms.push({ name: `control-${args.label}-${n}`, script: candScript, kit: null, noKit: true, configDir: path.join(root, 'control'), ...sharedOpts });
+  const armCount = 2 + (args.noKit ? 1 : 0) + (args.cuesOff ? 1 : 0);
+  const spendCheck = checkMultiArmSpendCap({ provider, armCount, kitDir: KIT, strictConfig: true });
+  if (!spendCheck.ok) {
+    console.error(`arms: ${spendCheck.code}: ${spendCheck.detail}`);
+    return EXIT_PREFLIGHT;
   }
-  if (args.cuesOff) {
-    arms.push({ name: `cuesoff-${args.label}-${n}`, script: candScript, kit: KIT, cuesOff: true, configDir: path.join(root, 'cuesoff'), secondSweep: args.secondSweep, ...sharedOpts });
+  const dirs = scanDirsForArms({ outDir: args.outDir, envRuns: process.env.KIT_RECALL_RUNS || null, kitDir: KIT, releaseDir: args.release });
+  const slotLock = acquireSlotLock({ label: args.label, dirs, lockRoot: canonicalSlotLockRoot(KIT) });
+  if (!slotLock.ok) {
+    console.error(`arms: ${slotLock.code}: could not acquire slot lock for label ${args.label}`);
+    return EXIT_PREFLIGHT;
   }
+  const n = slotLock.n;
+  let root = null;
   try {
+    const sharedOpts = { provider, outDir: args.outDir, concurrency: args.concurrency };
+    // #224-C2 + U11: candidate, cues-off, and frozen-release base (shim only after host-TTY checkSecondSweepOwner()) carry --second-sweep; control never does.
+    const arms = [
+      { name: `cand-${args.label}-${n}`, script: candScript, kit: KIT, configDir: null, secondSweep: secondSweepOwnerApproved, ...sharedOpts },
+      { name: `base-${args.label}-${n}`, script: baseScript, kit: args.release, configDir: null, isBase: true, secondSweep: secondSweepOwnerApproved, secondSweepOwnerApproved, ...sharedOpts },
+    ];
+    if (args.noKit) {
+      arms.push({ name: `control-${args.label}-${n}`, script: candScript, kit: null, noKit: true, configDir: null, ...sharedOpts });
+    }
+    if (args.cuesOff) {
+      arms.push({ name: `cuesoff-${args.label}-${n}`, script: candScript, kit: KIT, cuesOff: true, configDir: null, secondSweep: secondSweepOwnerApproved, ...sharedOpts });
+    }
+    const overwrite = checkPreSpawnOverwrite(arms.map((a) => a.name), dirs);
+    if (!overwrite.ok) {
+      console.error(`arms: ${overwrite.code}: existing run output at ${shown(overwrite.hit)}`);
+      return EXIT_PREFLIGHT;
+    }
+    const kitProbes = path.join(os.homedir(), 'kit-probes');
+    fs.mkdirSync(kitProbes, { recursive: true });
+    // A random name and an exclusive mkdir (only kit-temp.cjs calls mkdtemp); the arms' folders sit under kit-probes.
+    root = path.join(kitProbes, `arms-${randomBytes(6).toString('hex')}`);
+    fs.mkdirSync(root, { mode: 0o700 });
+    for (const arm of arms) {
+      const sub = arm.noKit ? 'control' : arm.cuesOff ? 'cuesoff' : arm.isBase ? 'base' : 'cand';
+      arm.configDir = path.join(root, sub);
+    }
     for (const arm of arms) {
       if (arm.noKit) {
         // Intake #133 M4: control arm uses cleanControlConfig and skips user-layer install.
@@ -1052,11 +1229,14 @@ async function main(argv) {
     }
     return await runArms(arms);
   } finally {
-    try {
-      fs.rmSync(root, { recursive: true, force: true });
-    } catch (e) {
-      console.error(`arms: the arm folders stay (${e.code || e.message}): ${shown(root)}`);
+    if (root) {
+      try {
+        fs.rmSync(root, { recursive: true, force: true });
+      } catch (e) {
+        console.error(`arms: the arm folders stay (${e.code || e.message}): ${shown(root)}`);
+      }
     }
+    slotLock.release();
   }
 }
 

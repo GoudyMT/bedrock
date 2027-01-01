@@ -113,11 +113,17 @@ const NON_BLOCKING_SESSION_EVENTS = ['SessionStart', 'PreCompact', 'UserPromptSu
 const NO_ASYNC_HOOK_EVENTS = ['PreToolUse', 'PreSkillShellCommand', 'PermissionRequest', 'ConfigChange', 'UserPromptSubmit', 'UserPromptExpansion', 'Stop', 'SubagentStop'];
 const KIT_HOOK_ENTRY_RE = /(?:^|[^\w.-])(?:kit-launch\.cjs|kit-start\.\w+|kit-hook\.cjs|plugin-launch\.cjs|kit-hooks[\\/][^"'\s]+\.cjs|kit-tools[\\/][^"'\s]+\.(?:cjs|mjs))(?![\w.-])/i;
 
+function hookEntryText(h) {
+	if (!h || typeof h !== 'object') return '';
+	const parts = [typeof h.command === 'string' ? h.command : '', ...(Array.isArray(h.args) ? h.args.map(String) : [])];
+	return parts.join(' ').replace(/'\\''/g, "'").replace(/\\\\/g, '/').replace(/\\/g, '/');
+}
+
 function isKitHookEntry(h) {
 	if (!h || typeof h !== 'object') return false;
 	if (runsKitGuard(h).length > 0) return true;
-	const text = [String(h.command || ''), ...(Array.isArray(h.args) ? h.args.map(String) : [])].join(' ').replace(/\\\\/g, '/').replace(/\\/g, '/');
-	return KIT_HOOK_ENTRY_RE.test(text);
+	const text = hookEntryText(h);
+	return KIT_HOOK_ENTRY_RE.test(text) || KIT_HOOK_ENTRY_RE.test(text.replace(/''/g, '').replace(/""/g, ''));
 }
 
 /**
@@ -240,8 +246,9 @@ function extractHookLeaves(sec) {
 function validateHookTextFallback(body) {
 	const guardRe = new RegExp(KIT_GUARD.source, 'i');
 	const isKitLeaf = (leaf) => {
-		const norm = leaf.replace(/\\\\/g, '/').replace(/\\/g, '/');
-		return KIT_HOOK_ENTRY_RE.test(norm) || guardRe.test(norm);
+		const norm = leaf.replace(/'\\''/g, "'").replace(/\\\\/g, '/').replace(/\\/g, '/');
+		const dequoted = norm.replace(/''/g, '').replace(/""/g, '');
+		return KIT_HOOK_ENTRY_RE.test(norm) || guardRe.test(norm) || KIT_HOOK_ENTRY_RE.test(dequoted) || guardRe.test(dequoted);
 	};
 	for (const event of NO_ASYNC_HOOK_EVENTS) {
 		for (const sec of extractEventSections(body, event)) {
@@ -350,9 +357,15 @@ const KIT_GUARD = /(?:^|[^\w.-])(?:\.claude[\\/](guard|owner-proof|task-gate|gua
 /** The kit guard files one hook entry runs itself, in order, or []. */
 function runsKitGuard(h) {
 	if (!h || typeof h !== 'object') return [];
-	const text = [String(h.command || ''), ...(Array.isArray(h.args) ? h.args.map(String) : [])].join(' ').replace(/\\\\/g, '/');
+	const text = hookEntryText(h);
+	const dequoted = text.replace(/''/g, '').replace(/""/g, '');
 	const found = [];
-	for (const m of text.matchAll(KIT_GUARD)) { const f = `${(m[1] || m[2]).toLowerCase()}.cjs`; if (!found.includes(f)) found.push(f); }
+	for (const sample of dequoted === text ? [text] : [text, dequoted]) {
+		for (const m of sample.matchAll(KIT_GUARD)) {
+			const f = `${(m[1] || m[2]).toLowerCase()}.cjs`;
+			if (!found.includes(f)) found.push(f);
+		}
+	}
 	return found;
 }
 /** The kit guard files a settings file's PreToolUse hooks run themselves, in order, or []. */
@@ -1693,12 +1706,40 @@ const shellDir = (p) => (WIN && /^[A-Za-z]:/.test(p) ? `/${p[0].toLowerCase()}${
 const START_FALLBACK = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Held: the kit guard start script could not run, so no guard could check this call. Stop retrying and ask the owner to run kit.mjs status in the kit folder, then kit.mjs install user from the release copy.' } });
 // K285: the same for a settings change, in the shape ConfigChange reads: the change is not applied.
 const CONFIG_FALLBACK = JSON.stringify({ decision: 'block', reason: 'Kit: the settings change was not applied: the kit guard start script could not run, so nothing checked it. Ask the owner to run kit.mjs status in the kit folder, then kit.mjs install user from the release copy.' });
+const EPHEMERAL_FNM_RE = /(?:^|[\\/])fnm_multishells(?:[\\/]|$)/i;
+function isEphemeralNodePath(p) {
+	return EPHEMERAL_FNM_RE.test(String(p || ''));
+}
+
+/**
+ * Resolve an ephemeral fnm_multishells node path to its permanent underlying node binary,
+ * keeping non-fnm paths untouched so pinned node paths never break after a shell exits.
+ */
+function stableNodePath(nodePath = process.execPath, {
+	realpath = (p) => fs.realpathSync.native(p),
+	exists = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } },
+	resolveFallback = () => resolveNode({ recorded: null }),
+} = {}) {
+	const raw = String(nodePath || '').trim();
+	if (!raw || !isEphemeralNodePath(raw)) return raw;
+	try {
+		const resolved = realpath(raw);
+		if (resolved && !isEphemeralNodePath(resolved) && exists(resolved)) return resolved;
+	} catch { /* broken or virtual fnm_multishells path: fall through */ }
+	try {
+		const fallback = resolveFallback();
+		if (fallback && !isEphemeralNodePath(fallback)) return fallback;
+	} catch { /* fall through */ }
+	return raw;
+}
+
 function launchCommand(launcher, nodePath, mode = '') {
 	// Every tool call and settings change starts through kit-start.cjs beside the launcher, which holds both files to the
 	// install record, limits a slow start, retries once and names the cause; the printf answers if it cannot run at all.
 	const start = posix(path.join(path.dirname(launcher), 'kit-start.cjs'));
+	const stableNode = stableNodePath(nodePath);
 	const fallback = mode === 'config-change' ? CONFIG_FALLBACK : START_FALLBACK;
-	return `NODE_OPTIONS= ${shq(shellDir(nodePath))} ${shq(start)} ${shq(posix(launcher))}${mode ? ` ${mode}` : ''} || printf '%s' ${shq(fallback)}`;
+	return `NODE_OPTIONS= ${shq(shellDir(stableNode))} ${shq(start)} ${shq(posix(launcher))}${mode ? ` ${mode}` : ''} || printf '%s' ${shq(fallback)}`;
 }
 
 /** Why the node the guard entries name cannot start them, or ''. */
@@ -1762,7 +1803,15 @@ function resolveNode({ recorded = installedNode(), candidates = nodeCandidates()
 		try { if (!fs.statSync(p).isFile()) return false; } catch { return false; }
 		return atNodeFloor(versionOf(p));
 	};
-	return [recorded, ...candidates].find(stands) || null;
+	const preferred = [];
+	if (recorded) {
+		const resolved = isEphemeralNodePath(recorded) ? stableNodePath(recorded, { resolveFallback: () => null }) : recorded;
+		if (resolved && !isEphemeralNodePath(resolved)) preferred.push(resolved);
+	}
+	const stableCandidates = candidates.filter((p) => !isEphemeralNodePath(p));
+	const found = [...preferred, ...stableCandidates].find(stands);
+	if (found) return found;
+	return recorded && stands(recorded) ? recorded : null;
 }
 
 const everyTool = (m) => m === undefined|| m === null || m === '' || m === '*' || m === '.*';
@@ -1776,14 +1825,21 @@ function launcherWired(s, launcher = __filename, nodePath = installedNode()) {
 	if (!nodePath) return false;
 	if (validateHookOnFailure(s, { kitOnly: true })) return false;
 	const eq = (a, b) => (WIN ? a.toLowerCase() === b.toLowerCase() : a === b);
-	const startCjsLine = (mode) => {
+	const stableNode = stableNodePath(nodePath);
+	const nodes = stableNode && !eq(stableNode, nodePath) ? [stableNode, nodePath] : [stableNode || nodePath];
+	const startCjsLine = (np, mode) => {
 		const start = posix(path.join(path.dirname(launcher), 'kit-start.cjs'));
-		return `NODE_OPTIONS= ${shq(shellDir(nodePath))} ${shq(start)} ${shq(posix(launcher))}${mode ? ` ${mode}` : ''}`;
+		return `NODE_OPTIONS= ${shq(shellDir(np))} ${shq(start)} ${shq(posix(launcher))}${mode ? ` ${mode}` : ''}`;
+	};
+	const launchLineFor = (np, mode) => {
+		const start = posix(path.join(path.dirname(launcher), 'kit-start.cjs'));
+		const fallback = mode === 'config-change' ? CONFIG_FALLBACK : START_FALLBACK;
+		return `NODE_OPTIONS= ${shq(shellDir(np))} ${shq(start)} ${shq(posix(launcher))}${mode ? ` ${mode}` : ''} || printf '%s' ${shq(fallback)}`;
 	};
 	const has = (event, mode, extra) => (((s && s.hooks) || {})[event] || []).some((e) => everyTool(e.matcher)
-		&& (e.hooks || []).some((h) => h.type === 'command' && !h.if && !h.async && !h.asyncRewake && extra(h) && ((!h.args
-			&& eq(String(h.command || ''), launchCommand(launcher, nodePath, mode)))
-			|| (!h.args && eq(String(h.command || ''), startCjsLine(mode))))));
+		&& (e.hooks || []).some((h) => h.type === 'command' && !h.if && !h.async && !h.asyncRewake && extra(h) && !h.args
+			&& nodes.some((np) => eq(String(h.command || ''), launchLineFor(np, mode))
+				|| eq(String(h.command || ''), startCjsLine(np, mode)))));
 	// K216: both entries block on failure; a settings check that cannot start must hold the change, not apply it.
 	return has('PreToolUse', '', (h) => h.onFailure === 'block') && has('ConfigChange', 'config-change', (h) => h.onFailure === 'block');
 }
@@ -2969,4 +3025,4 @@ if (require.main === module) {
 	else if (ackEligible) process.stdout.write(JSON.stringify({ kitAck: true }));
 }
 
-module.exports = { resolveNode, START_FALLBACK,CONFIG_FALLBACK, configChangeNodeCheck, UNFAMILIAR_NOTICE,configChangeAnswer, otherHomeTool, gone, canonicalGitConfig, kitFingerprint, runGuard, verify, settingsProblem, oldGuardEntries, runsKitGuard, recordName, legacyRecordName, recordDir, findProject, isFix, launchCommand, launcherWired, installedNode, shellDir, shq, hooksPathNow, validateHookOnFailure, userLayerLag, extractClaudeImports, detectAgentsMdShadow, skillShellDirectives, checkUnrecordedSetupGate, selfHostingKitRepo, runInstalledTestScope, m7Approved, blocksApproveCeremony, recordLiftEpisode, runClaudeMemoryAdapter, PROOF_RECORD };
+module.exports = { resolveNode, stableNodePath, isEphemeralNodePath, isKitHookEntry, START_FALLBACK,CONFIG_FALLBACK, configChangeNodeCheck, UNFAMILIAR_NOTICE,configChangeAnswer, otherHomeTool, gone, canonicalGitConfig, kitFingerprint, runGuard, verify, settingsProblem, oldGuardEntries, runsKitGuard, recordName, legacyRecordName, recordDir, findProject, isFix, launchCommand, launcherWired, installedNode, shellDir, shq, hooksPathNow, validateHookOnFailure, userLayerLag, extractClaudeImports, detectAgentsMdShadow, skillShellDirectives, checkUnrecordedSetupGate, selfHostingKitRepo, runInstalledTestScope, m7Approved, blocksApproveCeremony, recordLiftEpisode, runClaudeMemoryAdapter, PROOF_RECORD };

@@ -504,7 +504,7 @@
     "describ": 1,
     "descript": 2,
     "description": 1,
-    "design": 9,
+    "design": 10,
     "desktop": 4,
     "destroy": 1,
     "destructiv": 1,
@@ -2069,6 +2069,7 @@
     "counter": 1,
     "coverag": 1,
     "criteria": 1,
+    "current": 1,
     "date": 1,
     "debug": 1,
     "decid": 2,
@@ -2078,7 +2079,7 @@
     "delegat": 1,
     "deploy": 1,
     "descript": 1,
-    "design": 3,
+    "design": 4,
     "development": 2,
     "diagram": 2,
     "dimension": 1,
@@ -2094,7 +2095,7 @@
     "duplicat": 1,
     "edit": 1,
     "empty": 1,
-    "end": 2,
+    "end": 3,
     "engineer": 1,
     "error": 1,
     "eval": 1,
@@ -2114,6 +2115,7 @@
     "fill": 1,
     "find": 1,
     "finding": 2,
+    "fit": 1,
     "five": 1,
     "fix": 6,
     "fluff": 1,
@@ -2157,6 +2159,7 @@
     "investig": 1,
     "issu": 1,
     "job": 1,
+    "judg": 1,
     "justify": 1,
     "key": 1,
     "keyword": 1,
@@ -2256,6 +2259,7 @@
     "push": 4,
     "re": 3,
     "read": 2,
+    "recommend": 1,
     "recommendation": 1,
     "record": 1,
     "recover": 2,
@@ -2308,7 +2312,7 @@
     "stand": 3,
     "standard": 3,
     "start": 1,
-    "stat": 1,
+    "stat": 2,
     "status": 2,
     "stay": 1,
     "stop": 1,
@@ -2350,7 +2354,7 @@
     "valu": 2,
     "verific": 1,
     "verify": 1,
-    "vers": 2,
+    "vers": 3,
     "visual": 1,
     "vs": 1,
     "weaken": 1,
@@ -3019,22 +3023,30 @@
       "anchorTokens": [
         "cost",
         "criteria",
+        "current",
         "defin",
+        "design",
         "dual",
+        "end",
         "engineer",
+        "fit",
         "goal",
         "horizon",
+        "judg",
         "long",
         "measurabl",
         "mechanism",
         "purpos",
+        "recommend",
         "recommendation",
         "rework",
         "short",
         "simpl",
         "simpler",
+        "stat",
         "success",
-        "term"
+        "term",
+        "vers"
       ],
       "tagPhrases": [
         [
@@ -3052,9 +3064,17 @@
         [
           "success",
           "criteria"
+        ],
+        [
+          "current",
+          "vers"
+        ],
+        [
+          "end",
+          "stat"
         ]
       ],
-      "quote": "Judge every recommendation on **current-version fit** (scope, locked architecture, the simplicity lens) and **end-state fit** (the finished product per roadmap and spec): what it commits us to; which horizon it wins; the **rework cost** if they differ; **accepted debt** (documented, or a compounding trap); impact now and later. Agreed horizons -> one line. ... Work without a defined bar is never done, or never good enough."
+      "quote": "**Temporary-fix gate:** name the robust built-once option and quantify the delta (work now vs the later forced change + risk); temporary only when robustness is disproportionate AND the later change cheap, isolated and non-compounding - recorded as debt with its retirement trigger; otherwise robust. ... A pick a future version will FORCE to change is TEMPORARY; \"durable\" is defended by its mechanism."
     },
     {
       "id": "re-plan-on-failure",

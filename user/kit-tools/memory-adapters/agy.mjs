@@ -35,7 +35,7 @@ export function stripT3CodeInstructions(text) {
 
 export function runAgyMemoryHook(event = {}, opts = {}) {
 	const src = event && typeof event === 'object' ? event : {};
-	const evName = String(src.hookEventName || src.hook_event_name || 'PreInvocation');
+	const evName = String(src.hookEventName || src.hook_event_name || src.event || 'PreInvocation');
 	const rawTurnId = src.turnId ?? src.turn_id;
 	const rawRole = src.role ?? src.agent_role ?? src.agentRole;
 	const rawToolName = src.tool_name ?? src.toolName ?? (src.toolCall && typeof src.toolCall === 'object' ? src.toolCall.name : undefined);
@@ -47,7 +47,7 @@ export function runAgyMemoryHook(event = {}, opts = {}) {
 			provider: PROVIDER,
 			hookEventName: evName,
 			prompt,
-			session_id: src.conversationId ?? src.session_id ?? '',
+			session_id: String(src.conversationId || src.conversation_id || src.session_id || ''),
 			...(rawTurnId !== undefined && rawTurnId !== null && String(rawTurnId) !== '' ? { turnId: String(rawTurnId) } : {}),
 			...(rawRole !== undefined && rawRole !== null && String(rawRole) !== '' ? { role: String(rawRole) } : {}),
 			...(rawToolName !== undefined && rawToolName !== null && String(rawToolName) !== '' ? { tool_name: String(rawToolName) } : {}),

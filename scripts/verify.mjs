@@ -669,6 +669,25 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 	return results;
 }
 
+/**
+ * Triple-Regression P2 (v2.7.3 U2): runs scripts/ci-static-checks.mjs from the base commit copy
+ * (falling back to the checkout's own copy when absent in base). Returns status 'skip' when the
+ * script is not present in either location.
+ */
+export function ciStaticChecksRow(root, baseDir = null) {
+	const id = 'ci-static-checks';
+	const script = scriptFor(baseDir, root, 'scripts/ci-static-checks.mjs');
+	if (!script) return { id, status: 'skip', output: '' };
+	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$|^GIT_(DIR|WORK_TREE|INDEX_FILE)$/.test(k))), KIT_MAP_OFF: '1', KIT_CHECK_ROOT: root };
+	const ran = spawnSync(process.execPath, [script], { cwd: root, env, encoding: 'utf8', timeout: 180000, maxBuffer: MAX_BUFFER, windowsHide: true });
+	const ok = ran.status === 0;
+	return {
+		id,
+		status: ok ? 'pass' : 'fail',
+		output: ok ? '' : `${ran.stdout || ''}${ran.stderr || ''}${ran.error ? ran.error.message : ''}`.slice(-4000),
+	};
+}
+
 /** CI's tracked-tree checks over this checkout; returns [{ id, status: 'pass'|'fail'|'skip', output }]. */
 function treeChecks(root, baseDir, base, opts = {}) {
 	// The kit's switches and a hook's git variables stay out of the checks; KIT_MAP_OFF keeps map vars from coming back.
@@ -739,6 +758,7 @@ function treeChecks(root, baseDir, base, opts = {}) {
 	simple('model-table', MODEL_TABLE, 'check', root);
 	simple('hold-check', 'user/kit-tools/hold-check.mjs', '.');
 	simple('spawn-check', 'scripts/spawn-check.mjs', '.');
+	results.push(ciStaticChecksRow(root, baseDir));
 	for (const row of deltaParityChecks(root, baseDir, base, opts)) {
 		if (row.id === 'rule-map') continue;
 		results.push(row);
