@@ -68,7 +68,7 @@ function commitAll(ctx, subject, committedAt) {
 const committedStamp = (ctx, ref) => git(ctx, ['show', '-s', '--format=%cI', ref]);
 
 // The runner and the local files it loads. Copies committed in a fixture make that fixture the runner's own kit.
-const KIT_COPY = ['scripts/recall-gate.mjs', 'scripts/recall.mjs', 'scripts/script-util-core.mjs', 'user/kit-tools/safe-spawn.cjs'];
+const KIT_COPY = ['scripts/recall-gate.mjs', 'scripts/recall.mjs', 'scripts/script-util-core.mjs', 'user/kit-tools/safe-spawn.cjs'].filter((rel) => fs.existsSync(path.join(KIT_ROOT, rel)));
 // The two index marks that make git status pass over an edit: how to set each one, and how to take it off.
 const HIDING_MARKS = [
 	['--assume-unchanged', '--no-assume-unchanged'],

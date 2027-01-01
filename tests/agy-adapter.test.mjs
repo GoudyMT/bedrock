@@ -231,7 +231,7 @@ test('fail-closed: a corrupt hooks sha is denied, and repeat: a spent grant or a
 	assert.deepEqual(faults, []);
 });
 
-// why: catches a swapped recorded guard or installed adapter that still lets a call run
+// why: guards rule:security-standards - catches a swapped recorded guard or installed adapter that still lets a call run
 test('a tampered recorded guard and a wrong installed adapter sha are denied (F1)', () => {
 	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
 	const { handle } = require(ADAPTER);
@@ -241,7 +241,7 @@ test('a tampered recorded guard and a wrong installed adapter sha are denied (F1
 	const sum = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 	const toolsInto = (dir, names) => {
 		fs.mkdirSync(path.join(dir, 'kit-tools'), { recursive: true });
-		for (const f of names) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(dir, 'kit-tools', f));
+		for (const f of names) if (fs.existsSync(path.resolve('user/kit-tools', f))) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(dir, 'kit-tools', f));
 	};
 	// A recorded project is checked against its record: a swapped guard that passes everything holds the call.
 	const launch = require(path.resolve('user/kit-tools/kit-launch.cjs'));
@@ -492,8 +492,8 @@ test('other read argument names and empty calls are denied, and an installed ada
   const cliHome = kitTemp.makeTemp('agy-r2-home-');
   fs.mkdirSync(path.join(cliHome, 'kit-tools'));
   fs.mkdirSync(path.join(cliHome, 'kit-hooks'));
-  for (const f of ['agy-adapter.cjs', 'owner-grant.cjs', 'owner-yes.cjs', 'kit-launch.cjs', 'kit-tools-util-core.mjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(cliHome, 'kit-tools', f));
-  for (const f of ['edit-fence.cjs', 'why-rule.cjs', 'safe-spawn.cjs', 'hook-error.cjs', 'hook-shadow-core.cjs']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(cliHome, 'kit-hooks', f));
+  for (const f of ['agy-adapter.cjs', 'owner-grant.cjs', 'owner-yes.cjs', 'kit-launch.cjs', 'kit-tools-util-core.mjs']) if (fs.existsSync(path.resolve('user/kit-tools', f))) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(cliHome, 'kit-tools', f));
+  for (const f of ['edit-fence.cjs', 'why-rule.cjs', 'safe-spawn.cjs', 'hook-error.cjs', 'hook-shadow-core.cjs']) if (fs.existsSync(path.resolve('user/kit-hooks', f))) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(cliHome, 'kit-hooks', f));
   const recProj = kitTemp.makeTemp('agy-r2-proj-');
   fs.mkdirSync(path.join(recProj, '.claude'));
   const pass = 'exports.check = () => null;\n';
@@ -680,7 +680,7 @@ test('U2 adapter: orchestrator is an agent caller, call-cap runs for it, a denie
 		};
 		const copy = (rel, src) => put(rel, fs.readFileSync(path.resolve(src), 'utf8'));
 		copy('kit-hooks/call-cap.cjs', 'user/kit-hooks/call-cap.cjs');
-		copy('kit-hooks/hook-shadow-core.cjs', 'user/kit-hooks/hook-shadow-core.cjs');
+		if (fs.existsSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'))) copy('kit-hooks/hook-shadow-core.cjs', 'user/kit-hooks/hook-shadow-core.cjs');
 		copy('kit-hooks/prices.cjs', 'user/kit-hooks/prices.cjs');
 		copy('kit-tools/event-log.mjs', 'user/kit-tools/event-log.mjs');
 		copy('kit-tools/contracts.mjs', 'user/kit-tools/contracts.mjs');

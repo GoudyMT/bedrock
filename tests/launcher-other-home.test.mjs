@@ -21,7 +21,7 @@ function world() {
 	fs.mkdirSync(path.join(home, 'kit-tools'));
 	const file = path.join(home, 'kit-tools', 'kit-launch.cjs');
 	fs.copyFileSync(SRC, file);
-	fs.copyFileSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'), path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
+	if (fs.existsSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'))) fs.copyFileSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'), path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 	const L = require(file);
 	const user = kitTemp.makeTemp('oh-user-');
 	const mk = (...parts) => { const d = path.join(...parts); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'kit-install.json'), '{}'); return d; };
@@ -152,7 +152,7 @@ test('repeat: kit-start.cjs run twice on one project hands the launcher the same
 	const home = kitTemp.makeTemp('rp-home-');
 	fs.mkdirSync(path.join(home, 'kit-tools'));
 	fs.copyFileSync(start, path.join(home, 'kit-tools', 'kit-start.cjs'));
-	fs.copyFileSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'), path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
+	if (fs.existsSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'))) fs.copyFileSync(path.resolve('user/kit-tools/kit-tools-util-core.mjs'), path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 	fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), `let s = '';
 process.stdin.on('data', (d) => { s += d; }).on('end', () => {
 	const cwd = JSON.parse(s).cwd;

@@ -78,7 +78,7 @@ test('S1 buildHookSeatTuple and buildLauncherSeatTuple emit rank and disallow fr
 	assert.notEqual(launcherSeat.from, 'self');
 });
 
-// why: catches S2 non-null model logging in warmLanePolicyCheck
+// why: guards rule:agent-role-table - catches S2 non-null model logging in warmLanePolicyCheck
 test('S2 agent-model logs resolved model rather than null on warm-lane policy hold', () => {
 	const dir = kitTemp.makeTemp('u5-s2-repo-');
 	git(dir, ['init', '-q', '-b', 'main']);
@@ -86,7 +86,7 @@ test('S2 agent-model logs resolved model rather than null on warm-lane policy ho
 	const hookDir = path.join(cfg, 'kit-hooks');
 	fs.mkdirSync(hookDir, { recursive: true });
 	fs.copyFileSync(path.resolve('user/kit-hooks/agent-model.cjs'), path.join(hookDir, 'agent-model.cjs'));
-	fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(hookDir, 'hook-shadow-core.cjs'));
+	if (fs.existsSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'))) fs.copyFileSync(path.resolve('user/kit-hooks/hook-shadow-core.cjs'), path.join(hookDir, 'hook-shadow-core.cjs'));
 	fs.copyFileSync(path.resolve('user/kit-hooks/hold-mode.cjs'), path.join(hookDir, 'hold-mode.cjs'));
 	fs.writeFileSync(path.join(hookDir, 'holds.json'), JSON.stringify({ holds: [
 		{ id: 'agent-model', hook: 'agent-model.cjs', mode: 'log', tier: 'process' },

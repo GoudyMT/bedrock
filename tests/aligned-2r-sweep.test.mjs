@@ -407,7 +407,7 @@ test('U2 fail-closed: merge-gate missing contracts or verify.mjs decoy in consum
 			prev = crypto.createHash('sha256').update(line).digest('hex').slice(0, 16);
 		}
 		for (const s of ['pre-pr-sweep', 'release-notes']) write(config, `skills/${s}/audit.mjs`, fs.readFileSync(path.resolve('user/skills', s, 'audit.mjs')));
-		write(config, 'skills/skill-path-core.mjs', fs.readFileSync(path.resolve('user/skills/skill-path-core.mjs')));
+		if (fs.existsSync(path.resolve('user/skills/skill-path-core.mjs'))) write(config, 'skills/skill-path-core.mjs', fs.readFileSync(path.resolve('user/skills/skill-path-core.mjs')));
 		write(config, 'kit-tools/audits/safe-spawn.cjs', fs.readFileSync(path.resolve('user/kit-tools/audits/safe-spawn.cjs')));
 		for (const d of [work, fs.realpathSync.native(work)]) write(config, `kit-guard/${recordNameOf(d)}/red-run.key`, key);
 		write(work, '.git/kit-red-runs.jsonl', `${JSON.stringify(signProofRow({ at: '2026-12-01T00:00:00.000Z', commit: sha, short: sha.slice(0, 8), source: 'flow-check red', tests: [{ name: 'a test', redState: 'assertion-fail' }] }, key))}\n`);

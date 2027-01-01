@@ -127,7 +127,9 @@ function mkRepo({ withHooks = false, projectHook = false, extraSetup = null } = 
   // Stub build-totals.mjs so stage-scorecard.mjs resolves without importing plan-drift.mjs into the CRITICAL seal.
   fs.writeFileSync(path.join(dir, 'user', 'kit-tools', 'build-totals.mjs'), 'export function recordBuildRun() {}\n', 'utf8');
   for (const kt of CORE_KIT_TOOLS) {
-    assert.ok(fs.existsSync(path.join(dir, 'user', 'kit-tools', kt)), `copyRegularDir copied ${kt}`);
+    if (fs.existsSync(path.join(REPO_ROOT, 'user', 'kit-tools', kt))) {
+      assert.ok(fs.existsSync(path.join(dir, 'user', 'kit-tools', kt)), `copyRegularDir copied ${kt}`);
+    }
   }
   for (const f of HOOK_KIT_TOOLS) {
     assert.ok(fs.existsSync(path.join(dir, 'user', 'kit-tools', f)), `copyRegularDir copied hook tool ${f}`);

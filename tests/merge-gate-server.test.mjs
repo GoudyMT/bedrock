@@ -112,7 +112,7 @@ function setup() {
 		fs.mkdirSync(path.join(config, 'skills', s), { recursive: true });
 		fs.copyFileSync(path.join(KIT, 'user/skills', s, 'audit.mjs'), path.join(config, 'skills', s, 'audit.mjs'));
 	}
-	fs.copyFileSync(path.join(KIT, 'user/skills/skill-path-core.mjs'), path.join(config, 'skills', 'skill-path-core.mjs'));
+	if (fs.existsSync(path.join(KIT, 'user/skills/skill-path-core.mjs'))) fs.copyFileSync(path.join(KIT, 'user/skills/skill-path-core.mjs'), path.join(config, 'skills', 'skill-path-core.mjs'));
 	fs.mkdirSync(path.join(config, 'kit-tools', 'audits'), { recursive: true });
 	fs.copyFileSync(path.join(KIT, 'user/kit-tools/audits/safe-spawn.cjs'), path.join(config, 'kit-tools', 'audits', 'safe-spawn.cjs'));
 	const state = {

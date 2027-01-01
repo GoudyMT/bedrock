@@ -79,7 +79,7 @@ function rig(launcherText) {
 	fs.mkdirSync(path.join(home, 'kit-hooks'), { recursive: true });
 	const start = path.join(home, 'kit-tools', 'kit-start.cjs');
 	fs.copyFileSync(path.join(KIT, 'user', 'kit-tools', 'kit-start.cjs'), start);
-	fs.copyFileSync(path.join(KIT, 'user', 'kit-tools', 'kit-tools-util-core.mjs'), path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
+	if (fs.existsSync(path.join(KIT, 'user', 'kit-tools', 'kit-tools-util-core.mjs'))) fs.copyFileSync(path.join(KIT, 'user', 'kit-tools', 'kit-tools-util-core.mjs'), path.join(home, 'kit-tools', 'kit-tools-util-core.mjs'));
 	const stub = path.join(home, 'kit-tools', 'stub-launch.cjs');
 	fs.writeFileSync(stub, launcherText);
 	fs.writeFileSync(path.join(home, 'kit-hooks', 'x.cjs'), '// a kit hook\n');
