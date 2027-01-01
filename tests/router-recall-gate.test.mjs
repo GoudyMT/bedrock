@@ -71,7 +71,7 @@ test('rule-index.json quotes are operative, verbatim, <=500B, cleanly terminated
   assert.match(rpQuote, /present options \(unlock and re-lock if needed\)/, 're-plan-on-failure keeps complete sentence');
   const dhQuote = byId.get('dual-horizon').quote;
   assert.match(dhQuote, /\*\*Temporary-fix gate:\*\*.*otherwise robust\./, 'dual-horizon uses complete verbatim Temporary-fix gate quote');
-  assert.match(dhQuote, /A pick a future version will FORCE to change is TEMPORARY;/, 'dual-horizon preserves TEMPORARY vs durable sentence');
+  assert.match(dhQuote, /A pick a future version will FORCE to change is TEMPORARY;/, 'dual-horizon preserves TEMPORARY vs durable sentence'); // pin: 3
   const dhEntry = byId.get('dual-horizon');
   for (const tok of ['current', 'design', 'end', 'fit', 'judg', 'recommend', 'stat', 'vers']) {
     assert.ok(dhEntry.anchorTokens.includes(tok), `dual-horizon anchorTokens missing F1 token "${tok}"`);
