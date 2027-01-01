@@ -674,7 +674,7 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
  * (falling back to the checkout's own copy when absent in base). Returns status 'skip' when the
  * script is not present in either location.
  */
-export function ciStaticChecksRow(root, baseDir = null) {
+export function ciStaticChecksRow(root, baseDir = null, baseRef = null) {
 	const id = 'ci-static-checks';
 	const script = scriptFor(baseDir, root, 'scripts/ci-static-checks.mjs');
 	if (!script) return { id, status: 'skip', output: '' };
@@ -682,11 +682,21 @@ export function ciStaticChecksRow(root, baseDir = null) {
 	// Checked against HEAD's committed tree when root is a git repo (what a push actually sends),
 	// matching build-fresh so unstaged working-tree edits (e.g. hook test stubs) do not pollute parity.
 	const hasHead = fs.existsSync(path.join(root, '.git')) && read(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).status === 0;
-	const runIn = (targetRoot) => spawnSync(process.execPath, [script, '--root', targetRoot], { cwd: targetRoot, env, encoding: 'utf8', timeout: 180000, maxBuffer: MAX_BUFFER, windowsHide: true });
+	const runIn = (targetRoot, extraArgs = []) => spawnSync(process.execPath, [script, '--root', targetRoot, ...extraArgs], { cwd: targetRoot, env, encoding: 'utf8', timeout: 180000, maxBuffer: MAX_BUFFER, windowsHide: true });
+	const addedArgs = () => {
+		const ref = [baseRef, process.env.BASE_SHA, 'origin/main', 'main', 'master']
+			.find((r) => r && !String(r).startsWith('-') && read(root, ['rev-parse', '--verify', '--quiet', `${r}^{commit}`]).status === 0);
+		if (!ref) return [];
+		let diff = read(root, ['diff', '--name-only', '--diff-filter=A', `${ref}...HEAD`]);
+		if (diff.status !== 0) diff = read(root, ['diff', '--name-only', '--diff-filter=A', ref, 'HEAD']);
+		if (diff.status !== 0) return [];
+		const added = String(diff.stdout || '').split(/\r?\n/).map((f) => f.trim().replace(/\\/g, '/')).filter((f) => /\.(?:mjs|cjs|js)$/.test(f) && !f.startsWith('tests/')).sort();
+		return added.length ? ['--added', added.join(',')] : [];
+	};
 	const ran = hasHead
 		? kitTemp.withTemp('kit-ci-static-', (headDir) => {
 			unpackBase(root, 'HEAD', headDir, ['scripts', 'project', 'user', 'tests', '.github']);
-			return runIn(headDir);
+			return runIn(headDir, addedArgs());
 		})
 		: runIn(root);
 	const ok = ran.status === 0;
@@ -767,7 +777,7 @@ function treeChecks(root, baseDir, base, opts = {}) {
 	simple('model-table', MODEL_TABLE, 'check', root);
 	simple('hold-check', 'user/kit-tools/hold-check.mjs', '.');
 	simple('spawn-check', 'scripts/spawn-check.mjs', '.');
-	results.push(ciStaticChecksRow(root, baseDir));
+	results.push(ciStaticChecksRow(root, baseDir, base));
 	for (const row of deltaParityChecks(root, baseDir, base, opts)) {
 		if (row.id === 'rule-map') continue;
 		results.push(row);
