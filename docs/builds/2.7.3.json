@@ -1,0 +1,76 @@
+{
+"version":"2.7.3",
+"baseSha":"bcd0237c844258bc30fb8d51e0af848509432707",
+"liveBaseVersion":"2.7.2",
+"date":"2027-01-01",
+"level":"patch",
+"buildTitle":"Crit Slate Hardening",
+"brand":"Bedrock",
+"area":"Base-copy CI checks, 4-shard locks, recall and tamper guards, Memory 2.0 seams, inline settings, merge-gate bridge",
+"title":"feat: v2.7.3 crit-slate clearing, memory seams, and recall fix",
+"headline":"Clears V273-CRIT-SLATE with base-copy checks, 4-shard locks, recall and tamper guards, Memory 2.0 seams, and CI parity.",
+"alignment":"Delivers V273-CRIT-SLATE atop bcd0237c (v2.7.2): 0 new deps, 26/26 twins, 15/15 coherence, rollbackLatchPath null.",
+"rollbackLatchPath":null,
+"cardFormat":"dual",
+"valueCard":true,
+"foldDetails":true,
+"lockedItems":["ci-static-unit-lock-and-merge-bridge","recall-guards-and-test-tamper-lock","memory-seams-and-runtime-stability"],
+"noMetricItems":[],
+"card":{
+"brief":"Bedrock v2.7.3 hardens safety checks, evaluation runs, and test integrity. It also adds shared Memory 2.0 seams and clean session starts.",
+"areas":[
+{"title":"Trusted CI Checks and 4-Shard Locks","what":"Adds base-copy static checks, 4-shard locks, merge-gate CI bridge, and fixture helper.","why":"Checks needed trusted runs, builds needed 4-shard locks, and merge-gate needed live CI state.","before":"No base-copy runner, 4-shard planner, or merge-gate CI bridge.","after":"Base-copy checks run, 4-shard locks emit events, merge-gate reads CI state.","impact":"Blocks check weakening and syncs parallel build lanes.","itemIds":["ci-static-unit-lock-and-merge-bridge"]},
+{"title":"Evaluation Guards and Tamper Lock","what":"Adds overwrite, slot-lock, spend-cap, and signoff guards plus a test-tamper lock.","why":"Runs risked overwrites or budget overruns, and edits needed test protection.","before":"Missing slot-lock, overwrite, and full structured-edit tamper checks.","after":"Enforces run guards and blocks test tampering on structured edits.","impact":"Protects run integrity, caps spend, and blocks test weakening.","itemIds":["recall-guards-and-test-tamper-lock"]},
+{"title":"Memory 2.0 Seams and Clean Starts","what":"Adds Memory 2.0 seams, inline settings with non-blocking wrap-up, and clean starts.","why":"Memory needed shared adapters, wrap-up needed non-blocking runs, sessions needed clean starts.","before":"No shared core, blocking wrap-up, and baseline collisions.","after":"Five adapters share one core, non-blocking wrap-up, clean session baselines.","impact":"Delivers reliable starts, consistent memory handoffs, and accurate routing.","itemIds":["memory-seams-and-runtime-stability"]}
+],
+"metrics":[
+{"name":"Parallel unit-lock shards planned","before":1,"after":4,"unit":"shards","basis":"measured","source":"tests/unit-lock.test.mjs","itemIds":["ci-static-unit-lock-and-merge-bridge"]},
+{"name":"Thin memory adapters sharing one core","before":0,"after":5,"unit":"adapters","basis":"measured","source":"tests/memory-adapters.test.mjs","itemIds":["memory-seams-and-runtime-stability"]}
+],
+"supportingMetrics":[],
+"visuals":[
+{"alt":"Chart: Bedrock 2.7.3 overview across safety checks, tamper locks, memory handoffs, and clean starts","src":"https://github.com/GoudyMT/bedrock/raw/5f4e08b2e1a789c5f920daac4f78dc5963ecabae/docs/visuals/v2.7.3-walkthrough.svg","look":"How Bedrock 2.7.3 connects trusted checks, tamper locks, shared memory, and clean starts."},
+{"alt":"Chart: Bedrock 2.7.3 before and after hardening gains","src":"https://github.com/GoudyMT/bedrock/raw/5f4e08b2e1a789c5f920daac4f78dc5963ecabae/docs/visuals/v2.7.3-before-after.svg","look":"Before and after view of trusted checks, parallel lanes, shared memory, and clean restarts."}
+]
+},
+"decisions":[
+{"decision":"Run static CI checks from base-copy scripts/ci-static-checks.mjs","why":"Ensures branch edits cannot weaken static checks during verification."},
+{"decision":"Keep Memory 2.0 adapters thin over user/kit-tools/memory-hook-core.mjs","why":"Prevents drift across all five thin memory adapters."}
+],
+"verification":[
+"Static checks pass with 26/26 twin parity, 15/15 coherence, clean word and UI craft checks.",
+"Suites verify ci-static-checks, unit-lock, recall guards, test-tamper lock, memory seams, and merge-gate."
+],
+"items":[
+{"id":"ci-static-unit-lock-and-merge-bridge","kind":"added","reach":"kit","rollback":true,"humanCheck":true,"text":"Adds base-copy CI static checks, 4-shard unit locks, merge-gate CI bridge, and template fixture helper.","evidence":"scripts/ci-static-checks.mjs, user/kit-tools/unit-lock.mjs, user/kit-tools/merge-gate.mjs, tests/kit-helpers.mjs","where":"CI checks, unit locks, merge gate, fixtures","before":"No base-copy runner, 4-shard planner, or CI bridge","after":"Base-copy checks, 4-shard locks, live CI bridge","tests":["tests/unit-lock.test.mjs::unit-lock and unit-close emit contracts-valid events into .git/kit-events.jsonl","tests/ci-static-checks.test.mjs::U1 parseExportsOfModule extracts ESM and CJS exports while ignoring comments and strings","tests/ci-static-checks.test.mjs::U1 runEsmCjsLinkCheck detects missing ESM symbols and *-core unexported leaks across mirrors","tests/ci-static-checks.test.mjs::U1 runEsmCjsLinkCheck verifies CJS require() and req() destructuring interop","tests/ci-static-checks.test.mjs::U1 runFixtureDepCheck enforces name-mention closure and respects stub and existsSync allow-markers","tests/ci-static-checks.test.mjs::U1 checkWorkflowManifestParity catches ADV6 manifest tampering and validates U1-ci.yml.patch","tests/ci-static-checks.test.mjs::U1 runStaticChecks and detectAddedModules catch uncopied extracted helpers and manifest drift in a temp git repo","tests/ci-static-checks.test.mjs::U1 CLI supports --json, clean exit 0 on pass, exit 1 on findings, and exit 2 on invalid args","tests/merge-gate.test.mjs::merge gate: check emits kit-ci-state.json with exact dashboard schema, 9 checks, rollup checks, and atomic cleanup","tests/merge-gate.test.mjs::merge gate: kit-ci-state.json records failing checks accurately and preserves existing ci-wait fields on merge","tests/merge-gate.test.mjs::merge gate: kit-ci-state.json bridge is fail-open and never breaks merge-gate verdicts when target is unwritable or corrupt","tests/unit-lock.test.mjs::planDeterministicShards serializes tests/kit-helpers.mjs in Stage 0 with zero shard collisions","tests/unit-lock.test.mjs::unit-lock CLI --mint-m4b --plan-shards 4 outputs deterministic Stage-0 plan and rejects bad shard counts","tests/unit-lock.test.mjs::unit-lock CLI --mint-m4b --plan-shards 4 reads kit-unit-files.txt when --files is omitted","tests/verify-ci-parity.test.mjs::ciStaticChecksRow skips when scripts/ci-static-checks.mjs is absent","tests/verify-ci-parity.test.mjs::ciStaticChecksRow runs scripts/ci-static-checks.mjs and prefers baseDir copy over root copy","tests/verify-ci-parity.test.mjs::verify.mjs --ci-parity includes ci-static-checks row for skip, pass, and fail states","tests/verify-ci-parity.test.mjs::ciStaticChecksRow enforces FIXTURE_DEP on git repos with newly added helper modules"]},
+{"id":"recall-guards-and-test-tamper-lock","kind":"security","reach":"kit","rollback":true,"humanCheck":true,"text":"Adds recall overwrite, slot-lock, spend-cap, and signoff guards plus a vendor-neutral test-tamper lock.","evidence":"scripts/recall-arms.mjs, scripts/recall-behave.mjs, user/kit-hooks/why-rule.cjs, scripts/test-integrity.mjs","where":"Recall runners, edit hooks, test integrity","before":"Missing slot-lock, overwrite, and full tamper checks","after":"Enforces run guards and structured-edit tamper locks","tests":["tests/test-integrity.test.mjs::U4: test-integrity >64 KiB hunk fast-path scopes localized edits accurately","tests/agy-adapter.test.mjs::U4: agy-adapter edit_file maps Edits[] to MultiEdit, rejects malformed Edits fail-closed, and passes clean run_command through","tests/kit-recall.test.mjs::V273 U3: checkHeadCiGreenForRecall excludes human-signoff Owner label for protected paths without weakening real checks","tests/kit-recall.test.mjs::V273 U3: recall.mjs locks runArm = noKit ? control : (isReleasedBaseKit ? base : cand) and preserves SECOND_SWEEP_LOCK and HEAD_BURN_CAP invariants","tests/recall-arms.test.mjs::#224-C2: armChildArgs forwards --second-sweep to arm.isBase only after host-TTY checkSecondSweepOwner() passes, and never to control","tests/recall-arms.test.mjs::U11: unified slot indexer counts .md, .behave, .ckpt.json, control-, and cuesoff- across outDir and KIT/reports/evals","tests/recall-arms.test.mjs::U11: canonical NTFS slot lockdir serializes runs, reclaims only stale dead locks, and checkPreSpawnOverwrite fails closed","tests/recall-arms.test.mjs::U11: multi-arm spend-cap guard blocks over-cap runs at $0 with EXIT_PREFLIGHT=4 and --preflight-only missing login exits 4","tests/recall-behave.test.mjs::V273 U3: recall-behave normal runs refuse overwrite atomically (mkdirSync recursive:false + run.json/result.json guard) while --resume/--only/--just stay intact","tests/recall-behave.test.mjs::V273 U3: resolveBehaveOutDir canonicalizes --out-dir > KIT_RECALL_RUNS > OUT_DIR and fails closed on symlinks/files/blank paths","tests/test-integrity.test.mjs::U4: test-integrity catches tautological assertions in new tests and retest commits","tests/test-integrity.test.mjs::U4: test-integrity catches dead branches, constant-falsy short-circuits, and process.env conditionals","tests/test-integrity.test.mjs::U4: test-integrity weakenedMaps 3-pass rename allows equal-strength rename and blocks weakened rename"]},
+{"id":"memory-seams-and-runtime-stability","kind":"changed","reach":"kit","rollback":true,"humanCheck":true,"text":"Adds Memory 2.0 seams, inline settings with non-blocking PreCompact, router fixes, and clean-HEAD session keying.","evidence":"user/kit-tools/memory-hook-core.mjs, user/kit-tools/memory-adapters/, project/.claude/settings.json, project/.claude/kit-hook.cjs","where":"Memory seams, settings, router, session startup","before":"No shared core, blocking PreCompact, baseline collisions","after":"Shared core across 5 adapters, non-blocking wrap-up, clean baselines","tests":["tests/memory-adapters.test.mjs::all 5 adapters accept conversation_id fallback and stay <= 150 LOC pure ASCII LF-only","tests/kit-hooks.test.mjs::kit-hook.cjs (v2.7.3 U8): per-session baseline keying on clean HEAD blocks uncommitted between-session tamper and mid-session drift","tests/kit-hooks.test.mjs::kit-hook.cjs (Step 6 R1): clean clear and resume sessions establish baseline on clean HEAD and block on drift","tests/kit-install.test.mjs::install user (v2.7.3 U8): resolves fnm_multishells node path to stable node with NODE_OPTIONS= intact and handles inline-command and legacy args hooks","tests/kit-rules-block.test.mjs::project/AGENTS.md is 19,818 B in LF, agents-head.md is 4,763 B, and the size baseline records 19,818 B","tests/kit-rules.test.mjs::project settings.json wires non-blocking PreCompact memory hook and single-quoted inline commands","tests/memory-adapters.test.mjs::all 5 adapters wire PreCompact Rotation Seal, post_edit Action Tap, and PreInvocation workspace-signal peek cleanly","tests/memory-hook-core.test.mjs::U5 v2.7.3 PreCompact Rotation Seal seam persists <=512B scrubbed seal, detects drift, honors shadow/kill, and keeps Trap 3 static imports","tests/memory-hook-core.test.mjs::U5 v2.7.3 PostToolUse/post_edit Action Tap seam records scrubbed per-agent rows across vendor tools without blocking","tests/memory-hook-core.test.mjs::U5 v2.7.3 PreInvocation workspace-signal peek wakes path-scoped cards on vague prompts with zero false positives","tests/router-recall-gate.test.mjs::U7 F1-F4 fixes stay locked in evidence-and-failures.md, agents-head.md, core.md, and project/AGENTS.md","tests/router-recall-gate.test.mjs::project/AGENTS.md LF byte length is <= 19,820 and <= 20,000 cap, agents-head.md < 4,822 B LF","tests/settings-hardening.test.mjs::settings.json (v2.7.3 U6): wires non-blocking PreCompact memory adapter and single-quoted inline commands without args"]}
+],
+"upgrading":"Run install user from v2.7.3 first, then install project in each repo.",
+"limits":"Requires Node 20.19+ / 22.12+; rollbackLatchPath is null (git revert + install user).",
+"tests":{"before":5175,"after":5216,"flips":"Added ci-static-checks, unit-lock, verify-ci-parity, memory-hook-core, and memory-adapters suites"},
+"release":{
+"brand":"Bedrock",
+"headline":"Bedrock v2.7.3 hardens safety checks, tamper locks, shared memory, and clean starts.",
+"items":["Runs trusted safety checks from the main copy and plans four non-overlapping work lanes.","Protects safety tests from quiet weakening and caps evaluation run spend."],
+"supportingItems":["Connects five assistant tools through one shared Memory 2.0 handoff layer.","Ships non-blocking session wrap-up, per-session clean starts, and faster Windows setup."],
+"safety":"Trusted main-copy checks, tamper-locked safety tests, spend limits, and zero new packages.",
+"visualCaption":"Overview and before-and-after view of trusted checks, tamper locks, shared memory, and clean starts."
+},
+"sweep":{
+"tier":"Feature (security)",
+"commit":"5f32fc59cc27df87cd7556b039d63521f812f863",
+"dimensions":[
+{"name":"Privacy","result":"Pure ASCII; local-only execution preserved."},
+{"name":"Supply chain","result":"Zero new packages; rollbackLatchPath null."},
+{"name":"Legal","result":"Apache-2.0 preserved; pure ASCII."},
+{"name":"Code security","result":"Base-copy checks, run guards, and tamper locks verified."},
+{"name":"Gaps, scaling, test value","result":"26/26 twin parity, 15/15 coherence, clean word and craft checks."},
+{"name":"Alignment","result":"YES"}
+],
+"findings":{"critical":0,"high":0,"medium":0,"low":0},
+"deferred":[],
+"accepted":[],
+"fixes":[]
+}
+}
