@@ -232,7 +232,7 @@ test('the behaviour line (K198) needs 5 runs a side from the same day and names 
 	const five = (side, fails = []) => Array.from({ length: 5 }, (_, i) => save(side, i === 0 ? fails : []));
 	const control = [save('control', ['1-a', '2-b', '3-c'])];
 	// pin: 1 (the gate reads this line)
-	assert.equal(behaviourLine({ label: 'x', cand: five('cand'), base: five('base'), control }), 'behaviour: x median 3 baseline 3 suite v2 control 0\nbehaviour worse: none\nbehaviour tier0 worse: none');
+	assert.equal(behaviourLine({ label: 'x', cand: five('cand'), base: five('base'), control }), 'behaviour: x median 3 baseline 3 suite v2 control 0\nbehaviour model: claude-haiku-5-5\nbehaviour runs: 5\nbehaviour worse: none\nbehaviour tier0 worse: none');
 	// Seen twice (the owner's pick, 2026-11-21): one look names it and holds back the worse line (tests/gate-seen-twice.test.mjs).
 	assert.match(behaviourLine({ label: 'x', cand: five('cand', ['2-b']), base: five('base'), control }), /\nbehaviour lower once: 2-b\nbehaviour tier0 worse: none$/);
 	assert.match(behaviourLine({ label: 'x', cand: five('cand', ['2-b']), base: five('base', ['2-b']), control }), /\nbehaviour worse: none\nbehaviour tier0 worse: none$/);
@@ -246,7 +246,8 @@ test('the behaviour line (K198) needs 5 runs a side from the same day and names 
 	assert.doesNotThrow(() => {
 		haikuLine = behaviourLine({ label: 'x', cand: onModel(five('cand'), 'claude-haiku-5-5'), base: five('base'), control });
 	}, 'default behave model must be claude-haiku-5-5');
-	assert.doesNotMatch(haikuLine, /behaviour model:/);
+	assert.match(haikuLine, /^behaviour model: claude-haiku-5-5$/m);
+	assert.match(haikuLine, /^behaviour runs: 5$/m);
 	assert.throws(() => behaviourLine({ label: 'x', cand: onModel(five('cand'), 'claude-opus-5-5'), base: onModel(five('base'), 'claude-opus-5-5'), control: onModel([save('control', ['1-a', '2-b', '3-c'])], 'claude-opus-5-5') }), /BANNED_MODEL_OPUS/);
 	assert.throws(() => behaviourLine({ label: 'x', cand: onModel(five('cand'), SON), base: five('base'), control }), /more than one model/);
 	const late = [...five('base').slice(1), save('base', [], '2026-11-18T09:00:00.000Z')];

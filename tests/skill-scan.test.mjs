@@ -751,3 +751,88 @@ test('227 raw 8.3 target is accepted when the resolved path is clean; changed ra
   assert.equal(r.ok, false);
   assert.ok(r.tampered.some((t) => t.skill === 'linked' && /retargeted/.test(t.reason)), JSON.stringify(r.tampered));
 });
+
+// why: guards rule:visual-design-collaboration catches regressions or omissions in #236 six-gap UI/UX closure (G1-G6), @poteto design principles/subsystem goals (P1-P3), and 14,000 B caps
+test('ui-craft six-gap closure, design principles/subsystem goals, and 14KB caps hold', () => {
+  const read = (rel) => fs.readFileSync(path.resolve(rel), 'utf8');
+  const size = (rel) => fs.statSync(path.resolve(rel)).size;
+  const cfg = JSON.parse(read('kit.config.json'));
+  const cap = cfg.caps.skill;
+  assert.ok(cap <= 14000, `expected caps.skill <= 14000, got ${cap}`);
+
+  // Byte caps on rules and SKILL.md files.
+  for (const rel of [
+    'rules/design-and-ux.md',
+    'user/skills/ui-craft/SKILL.md',
+    'user/skills/ui-review/SKILL.md',
+    'user/skills/plan-feature/SKILL.md',
+  ]) {
+    const bytes = size(rel);
+    assert.ok(bytes <= 14000, `${rel} exceeds 14,000 B cap: ${bytes}`);
+  }
+
+  // rules/design-and-ux.md keeps its when: line and mirrors cleanly into project/.claude/rules/design-and-ux.md.
+  const ruleSrc = read('rules/design-and-ux.md');
+  assert.match(ruleSrc, /^when: Before visual\/UX decisions or opening UI files\.$/m);
+  const ruleBody = ruleSrc.replace(/^---[\s\S]*?---\r?\n/, '').trimStart();
+  const ruleMirror = read('project/.claude/rules/design-and-ux.md');
+  assert.ok(ruleMirror.includes(ruleBody), 'project/.claude/rules/design-and-ux.md must stay synced to rules/design-and-ux.md');
+
+  // G1 (R07): min inner-padding + flush text + dead voids.
+  const spacing = read('user/skills/ui-craft/references/spacing-and-layout.md');
+  assert.match(spacing, /12-16px/);
+  assert.match(spacing, /8px/);
+  assert.match(spacing, /flush/i);
+  assert.match(spacing, /dead void/i);
+
+  // G2 (R10): uniform icon sizes (16/20px) + 6-8px icon-text gap; G3 (R11): nested menu indent (12-16px).
+  const icons = read('user/skills/ui-craft/references/icons-and-controls.md');
+  assert.match(icons, /16px.*20px|16\/20px/i);
+  assert.match(icons, /6-8px/);
+  assert.match(icons, /nested menu/i);
+  assert.match(icons, /12-16px/);
+
+  // G4 (R16): right-aligned numeric columns + uniform decimals.
+  const typo = read('user/skills/ui-craft/references/typography.md');
+  assert.match(typo, /text-align:\s*right/i);
+  assert.match(typo, /uniform decimal/i);
+
+  // G5 (R18): decorative colored icon-badge/tile soup tell.
+  const tells = read('user/skills/ui-craft/references/direction-and-tells.md');
+  assert.match(tells, /icon-badge|tinted tile/i);
+
+  // G6 (L01/D08): 768px tablet check + closed screenshot -> fix -> re-screenshot loop + never code-only done.
+  for (const rel of [
+    'rules/design-and-ux.md',
+    'user/skills/ui-craft/SKILL.md',
+    'user/skills/ui-craft/references/viewports.md',
+    'user/skills/ui-review/SKILL.md',
+  ]) {
+    const text = read(rel);
+    assert.match(text, /768px|768/, `${rel} must mention 768px tablet check`);
+    assert.match(text, /re-screenshot/i, `${rel} must require re-screenshot loop`);
+    assert.match(text, /code[- ]only/i, `${rel} must forbid code-only done`);
+  }
+
+  // @poteto P1 + P2 + P3-seam across templates and existing skill references.
+  const newProj = read('NEW-PROJECT.md');
+  assert.match(newProj, /Design Principles/i);
+  assert.match(newProj, /Subsystem Goals/i);
+
+  const startHere = read('project/_Start Here.md');
+  assert.match(startHere, /Design Principles/i);
+  assert.match(startHere, /Subsystem Goals/i);
+
+  const qCraft = read('user/skills/brainstorm/references/question-craft.md');
+  assert.match(qCraft, /Design Principles/i);
+  assert.match(qCraft, /Subsystem Goals/i);
+
+  const planSkill = read('user/skills/plan-feature/SKILL.md');
+  assert.match(planSkill, /Design Principles/i);
+  assert.match(planSkill, /Subsystem Goals/i);
+  assert.match(planSkill, /active skills/i);
+
+  const designDoc = read('user/skills/plan-feature/references/design-doc.md');
+  assert.match(designDoc, /Design Principles/i);
+  assert.match(designDoc, /Subsystem Goals/i);
+});

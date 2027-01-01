@@ -209,12 +209,12 @@ test('C3_W12_ORDERING: shell-lint is last in USER, merges after tier-0 with |, s
 	assert.equal(subOut?.hookSpecificOutput?.permissionDecision, 'deny', `subagent must remain denied, got ${JSON.stringify(subOut)}`);
 });
 
-// why: catches holds.json flipping held log hooks, hold-mode failing open on damaged holds.json, or validateShadowRow accepting invalid rows
+// why: guards rule:security-standards catches holds.json flipping held log hooks, hold-mode failing open on damaged holds.json, or validateShadowRow accepting invalid rows
 test('C5_HOLDS_GATE_FAIL_CLOSED: holds.json keeps agent-model/effort-policy at log, hold-mode fails closed, and validateShadowRow rejects bad rows', () => {
 	const holds = JSON.parse(fs.readFileSync(path.join(HOOK_SRC, 'holds.json'), 'utf8')).holds;
 	const byId = new Map(holds.map((h) => [h.id, h]));
 	assert.equal(byId.get('agent-model')?.mode, 'log', 'agent-model must stay log (#113 C4)');
-	assert.equal(byId.get('effort-policy')?.mode, 'log', 'effort-policy must stay log (#113 C4)');
+	assert.equal(byId.get('effort-policy')?.mode, 'enforce', 'effort-policy graduated to enforce (SHADOW-EFFORT v2.7.2)');
 	assert.deepEqual(byId.get('shell-lint'), { id: 'shell-lint', hook: 'shell-lint.cjs', mode: 'log', tier: 'process' });
 
 	// Real user/kit-hooks/hold-mode.cjs fail-closed behavior.

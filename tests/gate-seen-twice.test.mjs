@@ -81,7 +81,8 @@ test('score holds back the gate lines until a lower question is asked again, the
   const write = (name, { map, sets }, when, only) => {
     sets.forEach((s, k) => fs.writeFileSync(path.join(dir, `${name}-${k}.txt`), Object.entries(s).flatMap(([id, q]) => Object.entries(q).map(([n, v]) => `${id} Q${n}: ${v}`)).join('\n')));
     const hashes = Object.fromEntries(Object.keys(map).map((id) => [`${name}-${id}.md`, `${name}-${id}`]));
-    fs.writeFileSync(path.join(dir, `${name}-map.json`), JSON.stringify({ map, when: at(map, when), hashes, ...(only ? { only: Object.fromEntries(Object.keys(map).map((id) => [id, only])) } : {}) }));
+    const model = Object.fromEntries(Object.keys(map).map((id) => [id, 'claude-haiku-5-5']));
+    fs.writeFileSync(path.join(dir, `${name}-map.json`), JSON.stringify({ map, when: at(map, when), hashes, model, ...(only ? { only: Object.fromEntries(Object.keys(map).map((id) => [id, only])) } : {}) }));
     return [path.join(dir, `${name}-0.txt`), path.join(dir, `${name}-1.txt`), path.join(dir, `${name}-map.json`)];
   };
   const first = write('first', scoreSets(fiveEach(lowerOn(6))));
@@ -97,7 +98,7 @@ test('score holds back the gate lines until a lower question is asked again, the
   assert.equal(cleared.status, 0, cleared.stdout + cleared.stderr);
   // pin: 1 (the gate reads these lines)
   assert.match(cleared.stdout, /^scorers: 2\nasked again: 6 \(8 of 10 against 10, then 10 of 10 against 10\)\nworse: none\ntier0 worse: none\ncontrol: 0\ngate: kit-x median 29 baseline 29 /m);
-  const lines = cleared.stdout.split('\n').filter((l) => /^(scorers|asked again|worse|tier0 worse|control|gate):/.test(l));
+  const lines = cleared.stdout.split('\n').filter((l) => /^(scorers|asked again|worse|tier0 worse|control|gate|model|runs):/.test(l));
   const gate = lines.find((l) => l.startsWith('gate:'));
   assert.equal(checkGate({ changed: ['rules/core.md'], added: lines, brief: Number(gate.match(/brief v(\d+)/)[1]), keys: Number(gate.match(/keys v(\d+)/)[1]), bar: 13, floor: 14, count: ALL.length }).ok, true);
   const twice = cli('--again', ...again('twice', lowerOn(6)));
@@ -109,13 +110,13 @@ test('score holds back the gate lines until a lower question is asked again, the
   const modelled = (name, of) => { const w = write(name, scoreSets(fiveEach(Array(5).fill(clean)))); const m = JSON.parse(read(w[2])); fs.writeFileSync(w[2], JSON.stringify({ ...m, model: Object.fromEntries(Object.keys(m.map).map((id, i) => [id, of(i)])) })); return spawnSync('node', [path.resolve('scripts/recall-score.mjs'), 'score', ...w, 'kit-x'], { encoding: 'utf8' }); };
   const sonnet = modelled('sonnet', () => 'claude-sonnet-5-5');
   assert.equal(sonnet.status, 0, sonnet.stdout + sonnet.stderr);
-  assert.match(sonnet.stdout, /^model: claude-sonnet-5-5\n[\s\S]*^gate: /m);
+  assert.match(sonnet.stdout, /^gate: [\s\S]*^model: claude-sonnet-5-5\n^runs: 5$/m);
   const mixed = modelled('mixed', (i) => (i ? 'claude-sonnet-5-5' : 'claude-haiku-5-5'));
   assert.notEqual(mixed.status, 0);
   assert.match(mixed.stdout + mixed.stderr, /more than one model/);
   const pinned = modelled('pinned', () => 'claude-haiku-5-5');
   assert.equal(pinned.status, 0, pinned.stdout + pinned.stderr);
-  assert.doesNotMatch(pinned.stdout, /^model:/m, 'the pin prints as before');
+  assert.match(pinned.stdout, /^gate: [\s\S]*^model: claude-haiku-5-5\n^runs: 5$/m, 'the pin emits model: and runs: after gate: for fail-closed checkGate');
   // The header's model is sealed by the blind step and stays out of what the scorer reads.
   const { blind } = await import('../scripts/recall-score.mjs');
   const run = path.join(dir, 'cand-x-2.md');
@@ -210,11 +211,11 @@ test('a scenario lower on one look is run again alone, and is worse only when it
   const [cand, base] = [five('cand', ['2-b']), five('base')];
   const one = behaviourLine({ label: 'x', cand, base, control });
   // pin: 1 (the gate reads these lines)
-  assert.equal(one, 'behaviour: x median 3 baseline 3 suite v2 control 0\nbehaviour lower once: 2-b\nbehaviour tier0 worse: none', 'seen twice: one look names the scenario and holds back the worse line');
+  assert.equal(one, 'behaviour: x median 3 baseline 3 suite v2 control 0\nbehaviour model: claude-haiku-5-5\nbehaviour runs: 5\nbehaviour lower once: 2-b\nbehaviour tier0 worse: none', 'seen twice: one look names the scenario and holds back the worse line');
   const alone = { ids: ['2-b'], when: '2026-11-20T15:00:00.000Z', just: ['2-b'] };
   const cleared = behaviourLine({ label: 'x', cand, base, control, candAgain: five('cand', [], alone), baseAgain: five('base', [], alone) });
   // pin: 1 (the gate reads these lines)
-  assert.equal(cleared, 'behaviour: x median 3 baseline 3 suite v2 control 0\nbehaviour asked again: 2-b (4 of 5 against 5, then 5 of 5 against 5)\nbehaviour worse: none\nbehaviour tier0 worse: none');
+  assert.equal(cleared, 'behaviour: x median 3 baseline 3 suite v2 control 0\nbehaviour model: claude-haiku-5-5\nbehaviour runs: 5\nbehaviour asked again: 2-b (4 of 5 against 5, then 5 of 5 against 5)\nbehaviour worse: none\nbehaviour tier0 worse: none');
   const twice = behaviourLine({ label: 'x', cand, base, control, candAgain: Array.from({ length: 5 }, () => save('cand', ['2-b'], alone)), baseAgain: five('base', [], alone) });
   assert.match(twice, /\nbehaviour worse: 2-b\nbehaviour tier0 worse: none$/);
   // The second look is the same measure again: 5 runs a side, the lower scenario in each, the same day, the release on a release.
@@ -241,7 +242,7 @@ test('a same-day release score under the last recorded one is no fault, while th
   assert.equal(count, ALL.length);
   assert.equal(floorOf(count, FLOOR), 28, 'floorOf(29) is 28; a typed-low baseline is not the check');
   const facts = (added, was) => checkGate({ changed: ['rules/core.md'], added, brief: 3, keys: 13, bar: 29, floor: FLOOR, count, was });
-  const record = (median, baseline) => ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', `gate: b22 median ${median} baseline ${baseline} brief v3 keys v13`];
+  const record = (median, baseline) => ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', `gate: b22 median ${median} baseline ${baseline} brief v3 keys v13`, 'model: claude-haiku-5-5', 'runs: 5'];
   const under = facts(record(29, 27), { brief: 3, keys: 13, baseline: 28 });
   assert.equal(under.ok, true, under.detail);
   // 28 of 29 clears floorOf. 27 does not, whatever baseline is typed beside it.
@@ -261,7 +262,7 @@ test('a same-day release score under the last recorded one is no fault, while th
 // planted: {"file":"scripts/recall.mjs","was":"const ASKED_LINE = /^(behaviour )?asked again: (.+)$/;","to":"const ASKED_LINE = /^$/;"}
 test('the gate refuses a record that shows a question lower once, or lower twice under "worse: none"', async () => {
   const { checkGate, FLOOR } = await recallTools();
-  const facts = (extra, behave = []) => checkGate({ changed: ['rules/core.md'], added: ['scorers: 2', ...extra, 'worse: none', 'tier0 worse: none', 'control: 0', 'gate: b22 median 29 baseline 29 brief v3 keys v13', ...behave], brief: 3, keys: 13, bar: 29, floor: FLOOR, count: ALL.length, behaviour: behave.length ? { suite: 3, bar: 12, count: 17 } : undefined });
+  const facts = (extra, behave = []) => checkGate({ changed: ['rules/core.md'], added: ['scorers: 2', ...extra, 'worse: none', 'tier0 worse: none', 'control: 0', 'gate: b22 median 29 baseline 29 brief v3 keys v13', 'model: claude-haiku-5-5', 'runs: 5', ...behave], brief: 3, keys: 13, bar: 29, floor: FLOOR, count: ALL.length, behaviour: behave.length ? { suite: 3, bar: 12, count: 17 } : undefined });
   assert.equal(facts([]).ok, true, facts([]).detail);
   const once = facts(['lower once: 6']);
   assert.equal(once.ok, false, 'seen twice: a question lower on one look has not been asked again');
@@ -271,7 +272,7 @@ test('the gate refuses a record that shows a question lower once, or lower twice
   assert.match(twice.detail, /6/);
   assert.equal(facts(['asked again: 6 (8 of 10 against 10, then 10 of 10 against 10)']).ok, true);
   const head = 'behaviour: b22 median 17 baseline 17 suite v3 control 0';
-  assert.equal(facts([], [head, 'behaviour worse: none', 'behaviour tier0 worse: none']).ok, true);
+  assert.equal(facts([], [head, 'behaviour model: claude-haiku-5-5', 'behaviour runs: 5', 'behaviour worse: none', 'behaviour tier0 worse: none']).ok, true);
   const bOnce = facts([], [head, 'behaviour lower once: 2-b', 'behaviour worse: none', 'behaviour tier0 worse: none']);
   assert.equal(bOnce.ok, false);
   assert.match(bOnce.detail, /2-b/);
@@ -290,7 +291,7 @@ test('the behaviour floor is floorOf of the suite, so a grown suite fails until 
   assert.equal(suite.version, 3);
   assert.equal(suite.scenarios.length, 17);
   assert.equal(floorOf(suite.scenarios.length, FLOOR), 16, 'floorOf(17) is 16');
-  const run = (median, count, control = 0) => checkGate({ changed: ['rules/core.md'], added: ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', 'gate: b22 median 29 baseline 29 brief v3 keys v13', `behaviour: b22 median ${median} baseline ${median} suite v3 control ${control}`, 'behaviour worse: none', 'behaviour tier0 worse: none'], brief: 3, keys: 13, bar: 29, floor: FLOOR, count: ALL.length, behaviour: { suite: 3, bar: 12, count } });
+  const run = (median, count, control = 0) => checkGate({ changed: ['rules/core.md'], added: ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', 'gate: b22 median 29 baseline 29 brief v3 keys v13', 'model: claude-haiku-5-5', 'runs: 5', `behaviour: b22 median ${median} baseline ${median} suite v3 control ${control}`, 'behaviour model: claude-haiku-5-5', 'behaviour runs: 5', 'behaviour worse: none', 'behaviour tier0 worse: none'], brief: 3, keys: 13, bar: 29, floor: FLOOR, count: ALL.length, behaviour: { suite: 3, bar: 12, count } });
   const full = run(17, suite.scenarios.length);
   assert.equal(full.ok, true, full.detail);
   const atFloor = run(16, suite.scenarios.length);
@@ -302,7 +303,7 @@ test('the behaviour floor is floorOf of the suite, so a grown suite fails until 
   assert.equal(grown.ok, false);
   assert.match(grown.detail, /19 scenarios/);
   // The 25% cap stays on the raw count: 4 of 16 passes, and 4*4 is not compared with floorOf(16), which is 15.
-  const cap = (control) => checkGate({ changed: ['docs/evals/recall-questions.md', 'docs/evals/behaviour-scenarios.json'], added: ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', 'gate: b22 median 29 baseline 29 brief v2 keys v13', `behaviour: b22 median 16 baseline 16 suite v3 control ${control}`, 'behaviour worse: none', 'behaviour tier0 worse: none', 'release median: 29'], brief: 2, keys: 13, bar: 13, floor: FLOOR, count: 29, was: { brief: 1, keys: 12, count: 14 }, behaviour: { suite: 3, base: 2, baseCount: 14, bar: 12, count: 16 } });
+  const cap = (control) => checkGate({ changed: ['docs/evals/recall-questions.md', 'docs/evals/behaviour-scenarios.json'], added: ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', 'gate: b22 median 29 baseline 29 brief v2 keys v13', 'model: claude-haiku-5-5', 'runs: 5', `behaviour: b22 median 16 baseline 16 suite v3 control ${control}`, 'behaviour model: claude-haiku-5-5', 'behaviour runs: 5', 'behaviour worse: none', 'behaviour tier0 worse: none', 'release median: 29'], brief: 2, keys: 13, bar: 13, floor: FLOOR, count: 29, was: { brief: 1, keys: 12, count: 14 }, behaviour: { suite: 3, base: 2, baseCount: 14, bar: 12, count: 16 } });
   assert.equal(cap(4).ok, true, cap(4).detail);
   assert.match(cap(5).detail, /behaviour control 5 is over 25% of 16 \(max 4\)/);
 });
@@ -417,7 +418,7 @@ test('parseGateIdMap reads the current version section and ignores an earlier or
   assert.deepEqual(parseGateIdMap('Current version: v13\nGate id of each row: row 1 GQ1, row 2 GQ2.'), { GQ1: 1, GQ2: 2 }, 'a version header with no section heading still reads the file');
 });
 
-// why: catches a count under the minimum that still clears the floor because a null floorOf is replaced with the minimum
+// why: guards rule:instruments-and-evals catches a count under the minimum that still clears the floor because a null floorOf is replaced with the minimum
 test('checkGate fails closed when floorOf is null for a count under the minimum', async () => {
   const { checkGate, FLOOR } = await recallTools();
   const wording = checkGate({
@@ -445,16 +446,16 @@ test('checkGate fails closed when floorOf is null for a count under the minimum'
   assert.match(fractional.detail, /not a whole number/);
   const omitted = checkGate({
     changed: ['rules/core.md'],
-    added: ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', 'gate: b22 median 14 baseline 14 brief v3 keys v13'],
+    added: ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', 'gate: b22 median 14 baseline 14 brief v3 keys v13', 'model: claude-haiku-5-5', 'runs: 5'],
     brief: 3, keys: 13, bar: 14, floor: FLOOR,
   });
   assert.equal(omitted.ok, true, omitted.detail);
 });
 
-// why: catches a gate that passes when the tier-0 lines are missing or name a miss, or when the set size is not a whole number so the floor compares with null
+// why: guards rule:instruments-and-evals catches a gate that passes when the tier-0 lines are missing or name a miss, or when the set size is not a whole number so the floor compares with null
 test('the gate fails a missing or non-none tier-0 line, and a non-integer set size fails closed', async () => {
   const { checkGate, FLOOR } = await recallTools();
-  const passLines = ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', 'gate: b22 median 28 baseline 29 brief v3 keys v13', 'behaviour: b22 median 16 baseline 17 suite v3 control 0', 'behaviour worse: none', 'behaviour tier0 worse: none'];
+  const passLines = ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', 'gate: b22 median 28 baseline 29 brief v3 keys v13', 'model: claude-haiku-5-5', 'runs: 5', 'behaviour: b22 median 16 baseline 17 suite v3 control 0', 'behaviour model: claude-haiku-5-5', 'behaviour runs: 5', 'behaviour worse: none', 'behaviour tier0 worse: none'];
   const facts = (added, extra = {}) => checkGate({ changed: ['rules/core.md'], added, brief: 3, keys: 13, bar: 29, floor: FLOOR, count: 29, behaviour: { suite: 3, bar: 17, count: 17 }, ...extra });
   const clean = facts(passLines);
   assert.equal(clean.ok, true, clean.detail);
@@ -484,10 +485,10 @@ test('the gate fails a missing or non-none tier-0 line, and a non-integer set si
   assert.match(tied.detail, /control 9 is not under the baseline 9/);
 });
 
-// why: catches a trailing tier0 worse none that hides an earlier miss and a TIER0_FAIL line the gate never reads
+// why: guards rule:instruments-and-evals catches a trailing tier0 worse none that hides an earlier miss and a TIER0_FAIL line the gate never reads
 test('a trailing tier0 worse none does not hide an earlier miss or a TIER0_FAIL line', async () => {
   const { checkGate, FLOOR } = await recallTools();
-  const passLines = ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', 'gate: b22 median 28 baseline 29 brief v3 keys v13', 'behaviour: b22 median 16 baseline 17 suite v3 control 0', 'behaviour worse: none', 'behaviour tier0 worse: none'];
+  const passLines = ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', 'gate: b22 median 28 baseline 29 brief v3 keys v13', 'model: claude-haiku-5-5', 'runs: 5', 'behaviour: b22 median 16 baseline 17 suite v3 control 0', 'behaviour model: claude-haiku-5-5', 'behaviour runs: 5', 'behaviour worse: none', 'behaviour tier0 worse: none'];
   const facts = (added) => checkGate({ changed: ['rules/core.md'], added, brief: 3, keys: 13, bar: 29, floor: FLOOR, count: 29, behaviour: { suite: 3, bar: 17, count: 17 } });
   const masked = facts(['tier0 worse: GJ14', ...passLines]);
   assert.equal(masked.ok, false, masked.detail);
@@ -501,7 +502,7 @@ test('a trailing tier0 worse none does not hide an earlier miss or a TIER0_FAIL 
   assert.equal(facts(passLines).ok, true, facts(passLines).detail);
 });
 
-// why: catches a recall-floor shadow row that follows a symlink or a hard link, grows past 400 bytes, leaves ASCII, or carries an event reference or a rollback latch
+// why: guards rule:security-standards catches a recall-floor shadow row that follows a symlink or a hard link, grows past 400 bytes, leaves ASCII, or carries an event reference or a rollback latch
 test('the recall-floor shadow row stays a small ASCII regular file and refuses a link', async () => {
   const { emitRecallFloorShadow, RECALL_FLOOR_SHADOW, checkGate, FLOOR } = await recallTools();
   assert.equal(typeof emitRecallFloorShadow, 'function', 'recall.mjs exports emitRecallFloorShadow');
@@ -580,7 +581,7 @@ test('the recall-floor shadow row stays a small ASCII regular file and refuses a
   const prev = process.env.KIT_RECALL_FLOOR_SHADOW;
   process.env.KIT_RECALL_FLOOR_SHADOW = link;
   try {
-    const gate = checkGate({ changed: ['rules/core.md'], added: ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', 'gate: b22 median 28 baseline 29 brief v3 keys v13'], brief: 3, keys: 13, bar: 29, floor: FLOOR, count: 29 });
+    const gate = checkGate({ changed: ['rules/core.md'], added: ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', 'gate: b22 median 28 baseline 29 brief v3 keys v13', 'model: claude-haiku-5-5', 'runs: 5'], brief: 3, keys: 13, bar: 29, floor: FLOOR, count: 29 });
     assert.equal(gate.ok, true, gate.detail);
   } finally {
     if (prev === undefined) delete process.env.KIT_RECALL_FLOOR_SHADOW;
@@ -622,7 +623,7 @@ test('the recall-floor shadow refuses an ancestor junction and fails open for th
   assert.equal(fs.existsSync(nested), true, 'a plain missing directory is still created');
 });
 
-// why: catches a floor denial that returns before the shadow row is written, and a canary left false while KIT_SHADOW_CANARY is set
+// why: guards rule:instruments-and-evals catches a floor denial that returns before the shadow row is written, and a canary left false while KIT_SHADOW_CANARY is set
 test('a floor denial still writes the recall-floor shadow and the canary follows KIT_SHADOW_CANARY', async () => {
   const { checkGate, FLOOR } = await recallTools();
   const dir = makeTemp('recall-floor-deny-');
@@ -631,7 +632,7 @@ test('a floor denial still writes the recall-floor shadow and the canary follows
   const passFile = path.join(dir, 'pass.jsonl');
   const prevShadow = process.env.KIT_RECALL_FLOOR_SHADOW;
   const prevCanary = process.env.KIT_SHADOW_CANARY;
-  const added = (median, behaveMedian) => ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', `gate: b22 median ${median} baseline 29 brief v3 keys v13`, `behaviour: b22 median ${behaveMedian} baseline 17 suite v3 control 0`, 'behaviour worse: none', 'behaviour tier0 worse: none'];
+  const added = (median, behaveMedian) => ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', `gate: b22 median ${median} baseline 29 brief v3 keys v13`, 'model: claude-haiku-5-5', 'runs: 5', `behaviour: b22 median ${behaveMedian} baseline 17 suite v3 control 0`, 'behaviour model: claude-haiku-5-5', 'behaviour runs: 5', 'behaviour worse: none', 'behaviour tier0 worse: none'];
   const gate = (median, behaveMedian) => checkGate({ changed: ['rules/core.md'], added: added(median, behaveMedian), brief: 3, keys: 13, bar: 29, floor: FLOOR, count: 29, behaviour: { suite: 3, bar: 12, count: 17 } });
   const rowOf = (file) => JSON.parse(fs.readFileSync(file, 'utf8').trim().split('\n').pop());
   process.env.KIT_SHADOW_CANARY = '1';

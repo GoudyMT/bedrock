@@ -303,7 +303,7 @@ test('U10 #160 3 Recall shadow turn-ons + #169 recoveryRail enforce with rollbac
 	const holds = JSON.parse(readUtf8('user/kit-hooks/holds.json')).holds;
 	const byId = Object.fromEntries(holds.map((h) => [h.id, h.mode]));
 	assert.equal(byId['agent-model'], 'log');
-	assert.equal(byId['effort-policy'], 'log');
+	assert.equal(byId['effort-policy'], 'enforce');
 	assert.equal(byId['shell-lint'], 'log');
 });
 

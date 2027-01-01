@@ -69,8 +69,8 @@ const newSetFacts = (behaveControl = 0, extra = {}) => ({
 	was: { brief: 2, keys: 12, count: 14, bar: 13, edited: false },
 	behaviour: { suite: 3, base: 2, baseCount: 14, bar: 17, count: 17, moved: false },
 	changed: ['docs/evals/recall-questions.md', 'docs/evals/recall-scorer-brief.md', 'docs/evals/behaviour-scenarios.json', 'scripts/recall.mjs'],
-	added: ['gate: x median 29 baseline 29 brief v3 keys v13', 'control: 0', 'scorers: 2', 'worse: none', 'tier0 worse: none', 'release median: 29',
-		`behaviour: x median 17 baseline 17 suite v3 control ${behaveControl}`, 'behaviour worse: none', 'behaviour tier0 worse: none'],
+	added: ['gate: x median 29 baseline 29 brief v3 keys v13', 'model: claude-haiku-5-5', 'runs: 5', 'control: 0', 'scorers: 2', 'worse: none', 'tier0 worse: none', 'release median: 29',
+		`behaviour: x median 17 baseline 17 suite v3 control ${behaveControl}`, 'behaviour model: claude-haiku-5-5', 'behaviour runs: 5', 'behaviour worse: none', 'behaviour tier0 worse: none'],
 	...extra,
 });
 
@@ -349,7 +349,7 @@ test('U5 fail-closed: recall.mjs given corrupt cues.json or non-zero control fai
 	assert.equal(recall.checkGate(newSetFacts(8)).ok, false);
 
 	// The gate command itself reads rules/cues.json at the head commit.
-	const rels = ['docs/evals/recall-questions.md', 'docs/evals/recall-scorer-brief.md', 'docs/evals/behaviour-scenarios.json'];
+	const rels = ['docs/evals/recall-questions.md', 'docs/evals/recall-scorer-brief.md', 'docs/evals/behaviour-scenarios.json', 'docs/evals/gate-anchors.json'];
 	const keys = recall.currentVersion(read(rels[0]));
 	const count = recall.questionCount(read(rels[0]), keys);
 	const suite = suiteVersion();
@@ -366,8 +366,8 @@ test('U5 fail-closed: recall.mjs given corrupt cues.json or non-zero control fai
 		put(repo, 'rules/cues.json', cues);
 		const scored = commit(repo, 'rules');
 		put(repo, 'docs/evals/results/recall-scores.md', ['# Scores', '',
-			`gate: x median ${count} baseline ${count} brief v${recall.currentVersion(read(rels[1]))} keys v${keys}`, 'control: 0', 'scorers: 2', 'worse: none', 'tier0 worse: none',
-			`behaviour: x median ${n} baseline ${n} suite v${suite.version} control 0`, 'behaviour worse: none', 'behaviour tier0 worse: none',
+			`gate: x median ${count} baseline ${count} brief v${recall.currentVersion(read(rels[1]))} keys v${keys}`, 'model: gemini-4-neon', 'runs: 5', 'control: 0', 'scorers: 2', 'worse: none', 'tier0 worse: none',
+			`behaviour: x median ${n} baseline ${n} suite v${suite.version} control 0`, 'behaviour model: gemini-4-neon', 'behaviour runs: 5', 'behaviour worse: none', 'behaviour tier0 worse: none',
 			...(cuesOff ? [`cues-off: x median ${count}`] : []), `scored: ${scored}`, ''].join('\n'));
 		commit(repo, 'score');
 		const r = node([path.join(KIT, 'scripts', 'recall.mjs'), 'gate', base, 'HEAD'], repo);
