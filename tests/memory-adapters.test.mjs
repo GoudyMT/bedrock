@@ -396,7 +396,7 @@ test('all 4 adapters fail closed with exitCode = 2 on kill-file tamper in-proces
 	});
 });
 
-// why: guards U5 v2.7.3 conversation_id fallback and <=150 LOC / pure ASCII / LF-only across all 5 thin adapters
+// why: guards rule:security-standards - conversation_id fallback and <=150 LOC / pure ASCII / LF-only across all 5 thin adapters
 test('all 5 adapters accept conversation_id fallback and stay <= 150 LOC pure ASCII LF-only', () => {
 	assert.equal(CLAUDE_PROVIDER, 'claude');
 	const allFive = [
@@ -449,7 +449,7 @@ test('all 5 adapters accept conversation_id fallback and stay <= 150 LOC pure AS
 	});
 });
 
-// why: guards U5 v2.7.3 PreCompact, post_edit Action Tap, and PreInvocation workspace-signal peek wiring across all 5 thin adapters
+// why: guards rule:security-standards - PreCompact, post_edit Action Tap, and PreInvocation workspace-signal peek wiring across all 5 thin adapters
 test('all 5 adapters wire PreCompact Rotation Seal, post_edit Action Tap, and PreInvocation workspace-signal peek cleanly', () => {
 	const { root, home, commonDir, key } = makeSandboxRepo({ memoryPromptRoute: 'enforce' });
 	const allFive = [

@@ -2641,10 +2641,10 @@ test('install user (v2.7.3 U8): resolves fnm_multishells node path to stable nod
   assert.doesNotMatch(lc, /fnm_multishells/i, 'launchCommand must resolve ephemeral fnm_multishells node path');
 
   // Inline single-quoted commands and legacy args are both recognized by isKitHookEntry, runsKitGuard, and settingsProblem.
-  const inlineSkill = { type: 'command', command: "node '/Users/O'\\''Brien/.claude/kit-hook.cjs' skill-gate", timeout: 10, onFailure: 'block' };
+  const inlineSkill = { type: 'command', command: "node '/opt/O'\\''Brien/.claude/kit-hook.cjs' skill-gate", timeout: 10, onFailure: 'block' };
   const legacySkill = { type: 'command', command: 'node', args: ['{{PROJECT_DIR}}/.claude/kit-hook.cjs', 'skill-gate'], timeout: 10, onFailure: 'block' };
   const inlineMem = { type: 'command', command: "node '{{CLAUDE_HOME}}/kit-tools/memory-adapters/claude.mjs'", timeout: 10 };
-  const inlineOldGuard = { type: 'command', command: "node '/Users/O'\\''Brien/.claude/guard.cjs'" };
+  const inlineOldGuard = { type: 'command', command: "node '/opt/O'\\''Brien/.claude/guard.cjs'" };
   assert.equal(launch.isKitHookEntry(inlineSkill), true);
   assert.equal(launch.isKitHookEntry(legacySkill), true);
   assert.equal(launch.isKitHookEntry(inlineMem), true);

@@ -1,5 +1,5 @@
 // Unit U2 (v2.7.3): unit-lock.mjs --mint-m4b --plan-shards 4 Stage-0 serialization and Dashboard Finding #4 unit events.
-import { test } from 'node:test';
+import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

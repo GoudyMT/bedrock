@@ -1,5 +1,5 @@
 // Unit U2 (v2.7.3): scripts/verify.mjs --ci-parity wiring for scripts/ci-static-checks.mjs.
-import { test } from 'node:test';
+import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

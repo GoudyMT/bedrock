@@ -1285,7 +1285,7 @@ test('#224-C2: live --second-sweep exits 1 SECOND_SWEEP_LOCK before the login pr
 	assert.ok(!out(eRun).includes('secondSweep'));
 });
 
-// why: guards U11 unified run-slot indexer - catches .behave dirs, .ckpt.json, control-/cuesoff-, or KIT/reports/evals split-brain causing silent overwrite of paid runs
+// why: guards rule:security-standards - unified run-slot indexer catches .behave dirs, .ckpt.json, control-/cuesoff-, or KIT/reports/evals split-brain causing silent overwrite of paid runs
 test('U11: unified slot indexer counts .md, .behave, .ckpt.json, control-, and cuesoff- across outDir and KIT/reports/evals', async () => {
 	const m = await import('../scripts/recall-arms.mjs');
 	const tmp = kitTemp.makeTemp('recall-arms-u11-idx-');
@@ -1332,7 +1332,7 @@ test('U11: unified slot indexer counts .md, .behave, .ckpt.json, control-, and c
 	assert.equal(startOf(ctx, 'base-')?.argv[0], `base-${label}-4`, 'live base arm matches slot n=4');
 });
 
-// why: guards U11 canonical NTFS slot lockdir and pre-spawn overwrite refusal - catches concurrent TOCTOU races, per-out-dir lock drift, stale lock leaks, and silent overwrites
+// why: guards rule:security-standards - canonical NTFS slot lockdir and pre-spawn overwrite refusal catches concurrent TOCTOU races, per-out-dir lock drift, stale lock leaks, and silent overwrites
 test('U11: canonical NTFS slot lockdir serializes runs, reclaims only stale dead locks, and checkPreSpawnOverwrite fails closed', async () => {
 	const m = await import('../scripts/recall-arms.mjs');
 	const tmp = kitTemp.makeTemp('recall-arms-u11-lock-');
@@ -1410,7 +1410,7 @@ test('U11: canonical NTFS slot lockdir serializes runs, reclaims only stale dead
 	}
 });
 
-// why: guards U11 multi-arm spend-cap preflight and EXIT_PREFLIGHT=4 - catches half-burned pairs tripping PROVIDER_DAILY_SPEND_CAP mid-flight and undeclared EXIT_PREFLIGHT crashes
+// why: guards rule:security-standards - multi-arm spend-cap preflight and EXIT_PREFLIGHT=4 catches half-burned pairs tripping PROVIDER_DAILY_SPEND_CAP mid-flight and undeclared EXIT_PREFLIGHT crashes
 test('U11: multi-arm spend-cap guard blocks over-cap runs at $0 with EXIT_PREFLIGHT=4 and --preflight-only missing login exits 4', async () => {
 	const m = await import('../scripts/recall-arms.mjs');
 	assert.equal(m.EXIT_PREFLIGHT, 4, 'EXIT_PREFLIGHT must equal 4');

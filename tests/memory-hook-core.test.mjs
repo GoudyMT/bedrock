@@ -757,7 +757,7 @@ test('U7 handleMemoryHook wires mem:abstain and mem:use and claude.mjs forwards 
 	});
 });
 
-// why: guards U5 v2.7.3 PreCompact Rotation Seal seam, Trap 3 static imports, SHA-256/HMAC drift detection, <=512B bound, and kill-first safety
+// why: guards rule:security-standards - PreCompact Rotation Seal seam, Trap 3 static imports, SHA-256/HMAC drift detection, <=512B bound, and kill-first safety
 test('U5 v2.7.3 PreCompact Rotation Seal seam persists <=512B scrubbed seal, detects drift, honors shadow/kill, and keeps Trap 3 static imports', async () => {
 	const core = await import(pathToFileURL(CORE_PATH).href);
 	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
@@ -875,7 +875,7 @@ test('U5 v2.7.3 PreCompact Rotation Seal seam persists <=512B scrubbed seal, det
 	});
 });
 
-// why: guards U5 v2.7.3 PostToolUse/post_edit vendor-neutral Action Tap seam, failure-anchor pinning, secret scrubbing, and conversation_id fallback
+// why: guards rule:security-standards - PostToolUse/post_edit vendor-neutral Action Tap seam, failure-anchor pinning, secret scrubbing, and conversation_id fallback
 test('U5 v2.7.3 PostToolUse/post_edit Action Tap seam records scrubbed per-agent rows across vendor tools without blocking', async () => {
 	const core = await import(pathToFileURL(CORE_PATH).href);
 	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
@@ -972,7 +972,7 @@ test('U5 v2.7.3 PostToolUse/post_edit Action Tap seam records scrubbed per-agent
 	});
 });
 
-// why: guards U5 v2.7.3 PreInvocation workspace-signal peek seam (git-dirty + kit-unit-files.txt + explicit signals, zero false positives)
+// why: guards rule:security-standards - PreInvocation workspace-signal peek seam (git-dirty + kit-unit-files.txt + explicit signals, zero false positives)
 test('U5 v2.7.3 PreInvocation workspace-signal peek wakes path-scoped cards on vague prompts with zero false positives', async () => {
 	const core = await import(pathToFileURL(CORE_PATH).href);
 	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);

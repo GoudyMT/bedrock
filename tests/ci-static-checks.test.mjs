@@ -190,7 +190,7 @@ test('U1 runFixtureDepCheck enforces name-mention closure and respects stub and 
 			'// later test mentions parent-core.mjs and leaf-core.mjs',
 		].join('\n'),
 		// readdirSync filtering only .cjs|.sh without .mjs in kit-tools
-		'tests/readdir-stale.test.mjs': 'const list = fs.readdirSync("user/kit-tools").filter((f) => /\\.(cjs|sh)$/.test(f));\n',
+		'tests/readdir-stale.test.mjs': 'const list = fs.readdirSync("user/kit-tools").filter((f) => /\\.(cjs|sh)$/.test(f));\n', // fixture-dep-allow: synthetic test input
 	};
 	const added = ['user/kit-tools/parent-core.mjs', 'user/kit-tools/leaf-core.mjs'];
 
