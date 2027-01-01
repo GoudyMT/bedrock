@@ -739,7 +739,7 @@ function weakness(body) {
 	const cf = analyzeJsControlFlow(body, masked);
 	if (cf.deadBranches > 0) return 'guards an assertion behind a dead branch or constant-falsy short-circuit';
 	if (cf.envWrappedAsserts > 0) return 'wraps an assertion inside a process.env conditional';
-	if (countJsTautologies(body, masked) > 0) return 'asserts a tautology (such as assert.strictEqual(7, 7) or expect(1).toBe(1)): it passes whatever the code does';
+	if (countJsTautologies(body, masked) > 0) return 'asserts a constant tautology (such as assert.strictEqual(7, 7) or expect(1).toBe(1)): it passes whatever the code does';
 	// A constant: a value the code cannot change (true, 1, a literal), or the same text on both sides of an equality.
 	const constant = (c) => (EQUAL_FAMILY.test(c.method) ? c.args.length >= 2 && (c.args.slice(0, 2).every((a) => LITERAL.test(a)) || c.args[0] === c.args[1]) : /^(ok|assert|ifError|doesNotThrow)$/.test(c.method) && c.args.length >= 1 && LITERAL.test(c.args[0]));
 	if (calls.length && calls.every(constant)) return 'asserts only a constant (such as assert.ok(true)): it passes whatever the code does';
@@ -760,7 +760,7 @@ function retestWeakness(body) {
 	const cf = analyzeJsControlFlow(body, masked);
 	if (cf.deadBranches > 0) return 'guards an assertion behind a dead branch or constant-falsy short-circuit';
 	if (cf.envWrappedAsserts > 0) return 'wraps an assertion inside a process.env conditional';
-	if (countJsTautologies(body, masked, { allowComputedSelf: true }) > 0) return 'asserts a tautology (such as assert.strictEqual(7, 7) or expect(1).toBe(1)): it passes whatever the code does';
+	if (countJsTautologies(body, masked, { allowComputedSelf: true }) > 0) return 'asserts a constant tautology (such as assert.strictEqual(7, 7) or expect(1).toBe(1)): it passes whatever the code does';
 	const literalOnly = (c) => (EQUAL_FAMILY.test(c.method) ? c.args.length >= 2 && c.args.slice(0, 2).every((a) => LITERAL.test(a)) : /^(ok|assert|ifError|doesNotThrow)$/.test(c.method) && c.args.length >= 1 && LITERAL.test(c.args[0]));
 	if (calls.length && calls.every(literalOnly)) return 'asserts only a constant (such as assert.ok(true)): it passes whatever the code does';
 	return null;
