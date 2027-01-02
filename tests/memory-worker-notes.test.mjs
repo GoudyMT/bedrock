@@ -6,14 +6,14 @@ import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import * as etch from '../user/kit-tools/memory-etch.mjs';
 import * as ipc from '../user/kit-tools/memory-ipc.mjs';
 import * as wn from '../user/kit-tools/memory-worker-notes.mjs';
 
 function makeTempDir(prefix = 'mem-wn-test-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return kitTemp.makeTemp(prefix);
 }
 
 function makeProofEvents({
@@ -78,7 +78,7 @@ function writeSignedL3Cards(l3Path, cards, hmacKey, mods) {
 // 1. Locked constants & regex contracts
 // ---------------------------------------------------------------------------
 
-// why: locks Door 2 worker-note constants and regex exports against brief drift
+// why: guards rule:security-standards - locks Door 2 worker-note constants and regex exports against brief drift
 test('U3 locked constants and role sets match contract', () => {
   assert.equal(wn.MAX_WORKER_NOTES_PER_RUN, 3);
   assert.equal(wn.DEFAULT_DEDUP_JACCARD_THRESHOLD, 0.55);
@@ -127,7 +127,7 @@ test('U3 locked constants and role sets match contract', () => {
 // 2. Security & admission guards
 // ---------------------------------------------------------------------------
 
-// why: verifies atomic HMAC key creation, idempotent read, and malformed key rejection
+// why: guards atomic HMAC key creation, idempotent read, and malformed key rejection
 test('U3 ensureHmacKeyAtomic creates 64-hex key atomically and rejects malformed keys', () => {
   const dir = makeTempDir('mem-wn-hmac-');
   try {
@@ -147,7 +147,7 @@ test('U3 ensureHmacKeyAtomic creates 64-hex key atomically and rejects malformed
   }
 });
 
-// why: ensures secret-shape detector catches API keys, tokens, and invisible-obfuscated secrets
+// why: guards rule:security-standards - ensures secret-shape detector catches API keys, tokens, and invisible-obfuscated secrets
 test('U3 findSecretShape detects secrets including invisible-char obfuscation', () => {
   const fakeAnthropic = 'sk-ant-' + 'a1b2c3d4e5f6g7h8i9j0k1';
   const fakeGithub = 'ghp_' + 'ABCDEFGHIJKLMNOPQRSTUVWXYZ123456';
@@ -164,7 +164,7 @@ test('U3 findSecretShape detects secrets including invisible-char obfuscation', 
   assert.equal(wn.findSecretShape('', 'cue'), null);
 });
 
-// why: ensures worker shell command guard blocks canonical memory targets and write APIs
+// why: guards worker shell command checks blocking canonical memory targets and write APIs
 test('U3 isWorkerForbiddenShellCommand blocks canonical memory writes and allows safe commands', () => {
   assert.equal(wn.isWorkerForbiddenShellCommand('echo x >> .git/kit-memory/curated-cards.jsonl').blocked, true);
   assert.equal(wn.isWorkerForbiddenShellCommand('cat .git/kit-memory/hmac.key').blocked, true);
@@ -177,7 +177,7 @@ test('U3 isWorkerForbiddenShellCommand blocks canonical memory writes and allows
   assert.equal(wn.isWorkerForbiddenShellCommand('').blocked, false);
 });
 
-// why: ensures immutable core and scoped-lock cards cannot be mutated or evicted
+// why: guards rule:security-standards - ensures immutable core and scoped-lock cards cannot be mutated or evicted
 test('U3 isImmutableCoreCard and isProtectedCard protect L1/L2, pinned, preference, and locked classes', () => {
   assert.equal(wn.isImmutableCoreCard({ id: 'c1', _layer: 'L1' }), true);
   assert.equal(wn.isImmutableCoreCard({ id: 'c2', _layer: 'L2' }), true);
@@ -197,7 +197,7 @@ test('U3 isImmutableCoreCard and isProtectedCard protect L1/L2, pinned, preferen
   assert.equal(wn.isProtectedCard(normalL3), false);
 });
 
-// why: verifies Fold 4 checkFakeGreenAdmission catches test tampering without hard-blocking edits
+// why: catches Fold 4 test tampering in checkFakeGreenAdmission without hard-blocking edits
 test('U3 checkFakeGreenAdmission catches .skip, .only, weakened assertions, zero-pass, and test-only tamper', () => {
   const skipTrail = [
     { type: 'failed_cmd', command: 'node --test tests/foo.test.mjs', exitCode: 1, output: '1 failed' },
@@ -277,7 +277,7 @@ test('U3 checkFakeGreenAdmission catches .skip, .only, weakened assertions, zero
 // 3. Role guards & security scanner
 // ---------------------------------------------------------------------------
 
-// why: verifies worker env markers cannot escalate to hub writer role
+// why: guards worker env markers from escalating to hub writer role
 test('U3 role guards prevent worker privilege escalation via requested role', () => {
   assert.equal(wn.isWorkerRole('worker'), true);
   assert.equal(wn.isWorkerRole('hub'), false);
@@ -298,7 +298,7 @@ test('U3 role guards prevent worker privilege escalation via requested role', ()
   assert.equal(wn.clampWorkerNotesPerRun(-5), 0);
 });
 
-// why: verifies scanWorkerNoteSecurity blocks prompt injection, secrets, hard-rejects, and strips invisibles
+// why: guards scanWorkerNoteSecurity against prompt injection, secrets, hard-rejects, and invisible chars
 test('U3 scanWorkerNoteSecurity filters prompt injection, secrets, hard-rejects, and strips invisible chars', () => {
   assert.equal(wn.stripInvisible('abc\u200B\uFEFFdef'), 'abcdef');
 
@@ -330,7 +330,7 @@ test('U3 scanWorkerNoteSecurity filters prompt injection, secrets, hard-rejects,
 // 4. Staging queue, 3/run cap, Jaccard dedup, supersession, 60d stale eviction
 // ---------------------------------------------------------------------------
 
-// why: verifies stageWorkerFieldNote enforces 3/run cap, per-session cap, proof gate, and canonical path block
+// why: guards stageWorkerFieldNote 3/run cap, per-session cap, proof gate, and canonical path block
 test('U3 stageWorkerFieldNote enforces 3/run cap, session cap, proof gate, and canonical-write guard', () => {
   const dir = makeTempDir('mem-wn-stage-');
   try {
@@ -405,7 +405,7 @@ test('U3 stageWorkerFieldNote enforces 3/run cap, session cap, proof gate, and c
   }
 });
 
-// why: verifies hub merge enforces 3/run cap, 0.55 Jaccard dedup, supersession, 60d stale eviction, and core card immutability
+// why: guards hub merge 3/run cap, 0.55 Jaccard dedup, supersession, 60d stale eviction, and core card immutability
 test('U3 verifyAndMergeWorkerNotes enforces dedup (0.55), supersession, 60d stale eviction, and immutable cards', () => {
   const dir = makeTempDir('mem-wn-merge-');
   try {
@@ -552,7 +552,7 @@ test('U3 verifyAndMergeWorkerNotes enforces dedup (0.55), supersession, 60d stal
 // 5. Door 2 Folds 1, 2, 3, 5, 6, 7
 // ---------------------------------------------------------------------------
 
-// why: verifies Fold 1 action tap normalization, per-agent log, and zero-eviction trail
+// why: catches regressions in Fold 1 action tap normalization, per-agent log, and zero-eviction trail
 test('U3 Fold 1 normalizeActionTapEvent, agent action log, and buildZeroEvictionTrail work end to end', () => {
   const dir = makeTempDir('mem-wn-fold1-');
   try {
@@ -601,7 +601,7 @@ test('U3 Fold 1 normalizeActionTapEvent, agent action log, and buildZeroEviction
   }
 });
 
-// why: verifies Fold 2 smooth-win detector captures real speedups and ignores doc-only or failing trails
+// why: catches regressions in Fold 2 smooth-win detector and doc-only or failing trail filtering
 test('U3 Fold 2 extractSmoothWinMetric and detectSmoothWin detect genuine perf wins', () => {
   assert.deepEqual(wn.extractSmoothWinMetric('done in 120ms'), { kind: 'latency_ms', value: 120 });
   assert.deepEqual(wn.extractSmoothWinMetric('bundle 42KB'), { kind: 'size_kb', value: 42 });
@@ -625,7 +625,7 @@ test('U3 Fold 2 extractSmoothWinMetric and detectSmoothWin detect genuine perf w
   assert.equal(docOnly, null);
 });
 
-// why: verifies Fold 3 multi-fail distillation and byte-aware branch packing
+// why: catches regressions in Fold 3 multi-fail distillation and byte-aware branch packing
 test('U3 Fold 3 distillMultiFailTrail and packDoor2Branches capture dead ends within byte budgets', () => {
   const distilled = wn.distillMultiFailTrail([
     { type: 'failed_cmd', command: 'node --test tests/net.test.mjs', output: 'ETIMEDOUT: socket hung up' },
@@ -648,7 +648,7 @@ test('U3 Fold 3 distillMultiFailTrail and packDoor2Branches capture dead ends wi
   assert.ok(packed.branchCards[0].cue.includes('FIX:'));
 });
 
-// why: verifies Fold 5 causal file pinpointer strips noise and prefers stack-trace files
+// why: catches regressions in Fold 5 causal file pinpointer noise stripping and stack-trace matching
 test('U3 Fold 5 pinpointCausalFiles strips doc/format noise and matches stack trace', () => {
   const trail = [
     { type: 'file_change', file: 'README.md', summary: 'docs' },
@@ -665,7 +665,7 @@ test('U3 Fold 5 pinpointCausalFiles strips doc/format noise and matches stack tr
   assert.deepEqual(pinned, ['src/billing.mjs']);
 });
 
-// why: verifies Fold 6 swarm dedup (N -> 1) and pre-file contradiction gate (CONTESTED)
+// why: catches regressions in Fold 6 swarm dedup and pre-file contradiction gate
 test('U3 Fold 6 cardFingerprint and dedupAndGateWorkerBatch collapse swarm dupes and quarantine contradictions', () => {
   const proven = [
     { id: 'c-proven', files: ['src/store.mjs'], cue: 'Always use atomic rename for store persistence' },
@@ -687,7 +687,7 @@ test('U3 Fold 6 cardFingerprint and dedupAndGateWorkerBatch collapse swarm dupes
   assert.equal(wn.cardFingerprint(batch[0]), wn.cardFingerprint(batch[1]));
 });
 
-// why: verifies Fold 7 auto-sticky-notes generates poison-guarded casual phrases
+// why: catches regressions in Fold 7 auto-sticky-notes poison-guarded casual phrase generation
 test('U3 Fold 7 generateAutoStickyNotes returns bounded clean trigger phrases', () => {
   const phrases = wn.generateAutoStickyNotes({
     cue: 'FIX:ETIMEDOUT->enable keep-alive probe',
@@ -703,7 +703,7 @@ test('U3 Fold 7 generateAutoStickyNotes returns bounded clean trigger phrases', 
 // 6. Split Trash (14-day undo vs 0-day instant shred)
 // ---------------------------------------------------------------------------
 
-// why: verifies clean notes trash with 14-day undo while secrets and prompt injections shred with 0B kept
+// why: guards split trash policy so clean notes keep 14-day undo while secrets and prompt injections shred with 0B kept
 test('U3 trashOrShredNote, restoreFromTrash, and purgeExpiredTrash enforce split trash policy', () => {
   const dir = makeTempDir('mem-wn-trash-');
   try {
@@ -763,7 +763,7 @@ test('U3 trashOrShredNote, restoreFromTrash, and purgeExpiredTrash enforce split
 // 7. Integration with memory-etch.mjs and memory-ipc.mjs
 // ---------------------------------------------------------------------------
 
-// why: verifies Door 2 proof verification aligns with memory-etch and action events integrate with memory-ipc batcher
+// why: catches drift between Door 2 proof verification, memory-etch, and memory-ipc action batcher
 test('U3 integrates cleanly with memory-etch proof distiller and memory-ipc action batcher', async () => {
   const events = makeProofEvents({
     cmd: 'node --test tests/sync.test.mjs',
@@ -819,7 +819,7 @@ test('U3 integrates cleanly with memory-etch proof distiller and memory-ipc acti
 // 8. R1 regression RED tests (P1-1, P1-2, P1-3, P2-2, P2-4)
 // ---------------------------------------------------------------------------
 
-// why: P1-1 fail-closed fake-green check on MultiEdit skip, empty/unmatched old_string, and $& replacement
+// why: catches P1-1 fail-closed fake-green bypasses on MultiEdit skip, empty/unmatched old_string, and $& replacement
 test('U3 R1 P1-1 checkFakeGreenAdmission fails closed on MultiEdit skip, unparsable edit, and $& hide', () => {
   const beforeTestSrc = 'test("checks value", () => { assert.equal(res, 1); });';
 
@@ -901,7 +901,7 @@ test('U3 R1 P1-1 checkFakeGreenAdmission fails closed on MultiEdit skip, unparsa
   assert.equal(rDollarAmp.fake, true);
 });
 
-// why: P1-2 linked worktree .git file resolves to <commonDir>/kit-memory and non-git dir uses .kit-memory
+// why: catches P1-2 linked worktree .git file and non-git dir resolution bugs
 test('U3 R1 P1-2 resolveWorkerNotePaths and resolveAgentActionLogPath handle linked worktree and non-git dir', () => {
   const root = makeTempDir('mem-wn-wt-');
   try {
@@ -952,7 +952,7 @@ test('U3 R1 P1-2 resolveWorkerNotePaths and resolveAgentActionLogPath handle lin
   }
 });
 
-// why: P1-3 split trash must scan full note object (text and events[].command), not just cue
+// why: catches P1-3 secret leaks in split trash when secrets hide in text or events[].command
 test('U3 R1 P1-3 trashOrShredNote shreds notes with clean cue when text or events[0].command contains a secret', () => {
   const dir = makeTempDir('mem-wn-trash-full-');
   try {
@@ -1001,7 +1001,7 @@ test('U3 R1 P1-3 trashOrShredNote shreds notes with clean cue when text or event
   }
 });
 
-// why: P2-2 worker shell guard must block wildcard glob bypasses against hmac.key and curated-cards.jsonl
+// why: catches P2-2 wildcard glob bypasses against hmac.key and curated-cards.jsonl
 test('U3 R1 P2-2 isWorkerForbiddenShellCommand blocks glob bypasses for hmac.key and curated-cards', () => {
   const rHmacGlob = wn.isWorkerForbiddenShellCommand('cat .git/kit-memory/hmac.k*');
   assert.equal(rHmacGlob.blocked, true, 'must block glob access to hmac.key');
@@ -1010,7 +1010,7 @@ test('U3 R1 P2-2 isWorkerForbiddenShellCommand blocks glob bypasses for hmac.key
   assert.equal(rCuratedGlob.blocked, true, 'must block glob append to curated-cards.jsonl');
 });
 
-// why: P2-4 Fold 3 multiline error extraction must pick the AssertionError line instead of npm runner banner
+// why: catches P2-4 multiline error extraction picking npm runner banner instead of AssertionError line
 test('U3 R1 P2-4 distillMultiFailTrail extracts AssertionError line from multiline failOutput', () => {
   const failOutput = '> pkg@1.0.0 test\n> node --test\nAssertionError: expected 2 to equal 3';
   const distilled = wn.distillMultiFailTrail([
@@ -1032,4 +1032,113 @@ test('U3 R1 P2-4 distillMultiFailTrail extracts AssertionError line from multili
     distilled[0].cue.startsWith('FIX:AssertionError->'),
     `expected compact cue to start with FIX:AssertionError->, got: ${distilled[0].cue}`,
   );
+});
+
+// ---------------------------------------------------------------------------
+// 9. W5 parity coverage for staging error quarantine & worker IPC batching
+// ---------------------------------------------------------------------------
+
+// why: catches staging-file data loss or stuck queues when quarantineStagingFileOnError runs on corrupt staging files
+test('U3 quarantineStagingFileOnError quarantines staged lines and clears staging file atomically', () => {
+  const dir = makeTempDir('mem-wn-quarantine-');
+  try {
+    const paths = wn.resolveWorkerNotePaths(dir);
+    const fixedIso = '2026-07-01T12:00:00.000Z';
+
+    // Missing staging file is a clean no-op
+    const missingRes = wn.quarantineStagingFileOnError({
+      mkDir: dir,
+      reason: 'ingest_failure',
+      nowIso: fixedIso,
+    });
+    assert.equal(missingRes.ok, true);
+    assert.equal(missingRes.quarantinedCount, 0);
+    assert.equal(missingRes.quarantinePath, paths.quarantinePath);
+
+    // Populated staging file with valid + malformed lines gets quarantined and emptied
+    fs.mkdirSync(path.dirname(paths.stagingPath), { recursive: true });
+    fs.writeFileSync(
+      paths.stagingPath,
+      '{"stageId":"s1","cue":"valid row"}\n{corrupt-json-line\n',
+      'utf8',
+    );
+    const movedRes = wn.quarantineStagingFileOnError({
+      mkDir: dir,
+      reason: 'corrupt_batch_error',
+      nowIso: fixedIso,
+    });
+    assert.equal(movedRes.ok, true);
+    assert.equal(movedRes.quarantinedCount, 2);
+    assert.equal(fs.readFileSync(paths.stagingPath, 'utf8'), '');
+
+    const qLines = fs.readFileSync(paths.quarantinePath, 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    assert.equal(qLines.length, 2);
+    assert.equal(qLines[0].reason, 'corrupt_batch_error');
+    assert.equal(qLines[0].quarantinedAt, fixedIso);
+    assert.equal(qLines[1].raw, '{corrupt-json-line');
+
+    // Empty staging file after drain is a clean no-op
+    const emptyRes = wn.quarantineStagingFileOnError({
+      mkDir: dir,
+      reason: 'empty_check',
+      nowIso: fixedIso,
+    });
+    assert.equal(emptyRes.ok, true);
+    assert.equal(emptyRes.quarantinedCount, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// why: catches regressions in shouldUseWorkerIpcBuffer threshold gating and createWorkerActionBatcher local fallback flushing
+test('U3 shouldUseWorkerIpcBuffer and createWorkerActionBatcher gate threshold and flush events to agent log', async () => {
+  assert.equal(wn.shouldUseWorkerIpcBuffer(0), false);
+  assert.equal(wn.shouldUseWorkerIpcBuffer(1), false);
+  assert.equal(wn.shouldUseWorkerIpcBuffer(ipc.IPC_ACTION_BUFFER_THRESHOLD - 1), false);
+  assert.equal(wn.shouldUseWorkerIpcBuffer(ipc.IPC_ACTION_BUFFER_THRESHOLD), true);
+  assert.equal(wn.shouldUseWorkerIpcBuffer(ipc.IPC_ACTION_BUFFER_THRESHOLD + 3), true);
+
+  const dir = makeTempDir('mem-wn-batcher-');
+  try {
+    const batcher = wn.createWorkerActionBatcher({
+      actionsDir: dir,
+      agentId: 'batch-worker-1',
+      activeAgentCount: ipc.IPC_ACTION_BUFFER_THRESHOLD,
+      maxBatchSize: 2,
+    });
+
+    const ev1 = wn.normalizeActionTapEvent({
+      tool_name: 'run_command',
+      tool_input: { CommandLine: 'node --test tests/batch.test.mjs' },
+      exitCode: 1,
+      output: '1 failed',
+    });
+    const ev2 = wn.normalizeActionTapEvent({
+      tool_name: 'edit_file',
+      tool_input: { file_path: 'src/batch.mjs', new_string: 'export const ok = true;' },
+      summary: 'fix batch flush',
+    });
+
+    const p1 = await batcher.push(ev1);
+    assert.equal(p1.ok, true);
+    assert.equal(p1.via, 'buffered');
+
+    const p2 = await batcher.push(ev2);
+    assert.equal(p2.ok, true);
+    assert.equal(p2.via, 'local');
+
+    const flushRes = await batcher.flush();
+    assert.equal(flushRes.ok, true);
+    assert.equal(flushRes.via, 'noop');
+    assert.equal(batcher.getStats().totalFlushedLocal, 2);
+
+    const logPath = wn.resolveAgentActionLogPath({ actionsDir: dir, agentId: 'batch-worker-1' });
+    const logged = wn.readAgentActionLog(logPath);
+    assert.equal(logged.length, 2);
+    assert.equal(logged[0].type, 'failed_cmd');
+    assert.equal(logged[1].type, 'file_change');
+    assert.equal(logged[1].file, 'src/batch.mjs');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

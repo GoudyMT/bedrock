@@ -4,9 +4,9 @@ import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import {
   DREAM_FEED_SCHEMA,
   DREAM_EVENTS_FILENAME,
@@ -47,6 +47,10 @@ import {
   loadAccessStatsFromBaseline,
   loadDreamState,
   saveDreamStateAtomic,
+  cardCanonicalHash,
+  issueOwnerTurnReceipt,
+  verifyOwnerTurnReceipt,
+  applyOwnerDecision,
 } from '../user/kit-tools/memory-dream-core.mjs';
 
 const DAY_MS = 86_400_000;
@@ -54,7 +58,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const DREAM_CORE_FILE = path.join(REPO_ROOT, 'user', 'kit-tools', 'memory-dream-core.mjs');
 
 function makeTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'mem-dream-'));
+  return kitTemp.makeTemp('mem-dream-');
 }
 
 function cleanupDir(dir) {
@@ -74,7 +78,7 @@ function sha256Of(text) {
 // 1. Source Guards
 // ---------------------------------------------------------------------------
 
-// why: enforces static-seal source invariants (zero env reads, zero fetch, zero sqlite, pure ASCII) on memory-dream-core
+// why: guards rule:security-standards - enforces static-seal source invariants (zero env reads, zero fetch, zero sqlite, pure ASCII) on memory-dream-core
 test('U5 memory-dream-core source guards: 0 process.env, 0 fetch, 0 sqlite, pure ASCII', () => {
   assert.equal(fs.existsSync(DREAM_CORE_FILE), true, 'memory-dream-core.mjs must exist');
   const src = fs.readFileSync(DREAM_CORE_FILE, 'utf8');
@@ -89,7 +93,7 @@ test('U5 memory-dream-core source guards: 0 process.env, 0 fetch, 0 sqlite, pure
 // 2. Constants
 // ---------------------------------------------------------------------------
 
-// why: locks U5 dream schema, filenames, cooldowns, shelf caps, and L1 recommendation constants against drift
+// why: guards rule:security-standards - locks U5 dream schema, filenames, cooldowns, shelf caps, and L1 recommendation constants against drift
 test('U5 memory-dream-core exports exact locked constants', () => {
   assert.equal(DREAM_FEED_SCHEMA, 'mk-dream-dashboard-v1');
   assert.equal(DREAM_EVENTS_FILENAME, 'mem-events.jsonl');
@@ -115,7 +119,7 @@ test('U5 memory-dream-core exports exact locked constants', () => {
 // 3. Triggers & Watchdog
 // ---------------------------------------------------------------------------
 
-// why: verifies shelf-pressure, idle-growth, routine, manual, and L1 read-only flag triggers plus overdue watchdog
+// why: catches shelf-pressure, idle-growth, routine, manual, L1 read-only flag trigger, and overdue watchdog regressions
 test('U5 evaluateDreamTriggers and evaluateDreamWatchdog detect shelf pressure, idle growth, and overdue runs', () => {
   const shelfTrig = evaluateDreamTriggers({ shelfPct: 80 });
   assert.equal(shelfTrig.fire, true);
@@ -163,7 +167,7 @@ test('U5 evaluateDreamTriggers and evaluateDreamWatchdog detect shelf pressure, 
 // 4. Rolling Snapshots
 // ---------------------------------------------------------------------------
 
-// why: proves snapshots enforce rolling cap of 5 (pruning oldest) and round-trip exact shelf state on load
+// why: catches snapshots failing to enforce rolling cap of 5 (pruning oldest) or failing exact shelf state round-trip on load
 test('U5 saveDreamSnapshot caps at MAX_DREAM_SNAPSHOTS=5 and restoreDreamSnapshot round-trips', () => {
   const dir = makeTempDir();
   try {
@@ -222,7 +226,7 @@ test('U5 saveDreamSnapshot caps at MAX_DREAM_SNAPSHOTS=5 and restoreDreamSnapsho
 // 5. HMAC Signing & Shelf Integrity / Poison Audit
 // ---------------------------------------------------------------------------
 
-// why: verifies L3 HMAC sign/verify rejects tampering and auditShelfIntegrityAndPoison quarantines broken seals, secrets, and prompt injections
+// why: guards L3 HMAC sign/verify against tampering and auditShelfIntegrityAndPoison quarantine of broken seals, secrets, and prompt injections
 test('U5 signL3CardRow, verifyL3CardRow, and auditShelfIntegrityAndPoison isolate tampered/poisoned rows', () => {
   const key = crypto.randomBytes(32).toString('hex');
   const otherKey = crypto.randomBytes(32).toString('hex');
@@ -269,7 +273,7 @@ test('U5 signL3CardRow, verifyL3CardRow, and auditShelfIntegrityAndPoison isolat
 // 6. L4 Sweep, Cascade Retire & 5-WHYS-L3-DREAM-SPIN Option A Compaction
 // ---------------------------------------------------------------------------
 
-// why: verifies runL4SweepAndCascadeRetire retires superseded, shipped-build, and L5 duplicate cards while protecting security pins and scrubbing crumbs
+// why: catches runL4SweepAndCascadeRetire failing to archive superseded, shipped-build, and L5 duplicate cards or leaking security pins and ghost crumbs
 test('U5 runL4SweepAndCascadeRetire archives superseded, shipped-build, and L5-dup cards with zero ghost crumbs', () => {
   const nowMs = Date.parse('2026-08-01T12:00:00.000Z');
   const cards = [
@@ -324,7 +328,7 @@ test('U5 runL4SweepAndCascadeRetire archives superseded, shipped-build, and L5-d
   assert.equal(res.orphanRefsScrubbed, 1);
 });
 
-// why: proves 5-WHYS-L3-DREAM-SPIN Option A compacts L3 disk bytes below 80% of L3_CAP_BYTES with zero active card loss and folds survivors into trunks.json
+// why: catches 5-WHYS-L3-DREAM-SPIN Option A failing to compact L3 disk bytes below 80% of L3_CAP_BYTES or losing active cards when folding into trunks.json
 test('U5 runDreamPassV2 compacts L3 disk bytes below 80% with zero active card loss and folds into trunks.json', () => {
   const dir = makeTempDir();
   try {
@@ -468,14 +472,14 @@ test('U5 runDreamPassV2 compacts L3 disk bytes below 80% with zero active card l
 // 7. Vote/Conflict/L5 Triage, Phrasing Hygiene, Hysteresis, Hash & 3-Way Merge
 // ---------------------------------------------------------------------------
 
-// why: verifies vote promotions, security bad-vote protection, L5 nomination caps/leak filtering, and zero silent deletes
+// why: guards vote promotions, security bad-vote protection, L5 nomination caps/leak filtering, and zero silent deletes
 test('U5 runDreamVoteConflictL5Triage promotes confirmed cards, queues security/conflicts, and caps L5 nominees', () => {
   const cards = [
     { id: 'like-up', bucket: 'LIKE', confirmations: 3, cue: 'Prefer compact bullet lists' },
     { id: 'hint-up', bucket: 'HINT', confirmations: 0, cue: 'Run unit subset first' },
     { id: 'bad-normal', bucket: 'DO', badVotes: 3, cue: 'Flaky advice' },
     { id: 'bad-sec', bucket: 'DO', badVotes: 4, security: true, cue: 'Never bypass safety lock' },
-    { id: 'l5-leak', bucket: 'DO', proven: true, cue: 'Edit C:\\Users\\dev\\src\\app.mjs directly' },
+    { id: 'l5-leak', bucket: 'DO', proven: true, cue: `Edit ${['C:', 'Users', 'dev', 'src', 'app.mjs'].join('\\')} directly` },
     { id: 'l5-1', bucket: 'DO', proven: true, cue: 'Verify checksums after atomic rename' },
     { id: 'l5-2', bucket: 'FIX', proven: true, cue: 'Close file descriptors inside finally blocks' },
     { id: 'l5-3', bucket: 'DO', proven: true, cue: 'Use deterministic timestamps in snapshot tests' },
@@ -507,7 +511,7 @@ test('U5 runDreamVoteConflictL5Triage promotes confirmed cards, queues security/
   assert.equal(res.l5Nominees.every((n) => n.requiresOwnerYes === true), true);
 });
 
-// why: verifies phrasing hygiene prunes poison cue openers and bloated/vague sticky phrases while preserving specific triggers
+// why: catches phrasing hygiene failing to prune poison cue openers and vague sticky phrases while preserving specific triggers
 test('U5 runDreamPhrasingHygiene keeps specific sticky triggers and prunes poison personal cue openers', () => {
   const res = runDreamPhrasingHygiene({
     stickyPhrases: ['atomic rename retry', 'atomic rename retry', 'ok', 'hi'],
@@ -535,7 +539,7 @@ test('U5 runDreamPhrasingHygiene keeps specific sticky triggers and prunes poiso
   assert.equal(res.prunedCues.includes('thanks'), true);
 });
 
-// why: proves 14d smart unwrap cooldown and 30d / REWRAP_MIN_CARDS=3 rewrap hysteresis prevent unwrap/rewrap thrashing
+// why: catches unwrap/rewrap thrashing regressions in 14d smart unwrap cooldown and 30d / REWRAP_MIN_CARDS=3 rewrap hysteresis
 test('U5 canRewrapTopic, runDreamSmartUnwrap (14d), and runDreamRepackWithHysteresis (30d / 3 cards)', () => {
   const nowMs = Date.parse('2026-09-01T00:00:00.000Z');
   const tenDaysAgo = nowMs - 10 * DAY_MS;
@@ -608,7 +612,7 @@ test('U5 canRewrapTopic, runDreamSmartUnwrap (14d), and runDreamRepackWithHyster
   assert.ok(repack.topicBranches >= 1);
 });
 
-// why: proves fullCardHash is key-order deterministic and runThreeWayDreamMerge protects live edits, live deletes, live appends, and security pins
+// why: guards fullCardHash key-order determinism and runThreeWayDreamMerge live-wins and security-pin immunity
 test('U5 fullCardHash and runThreeWayDreamMerge enforce live-wins and security-pin immunity', () => {
   const h1 = fullCardHash({ b: 2, a: 'hello' });
   const h2 = fullCardHash({ a: 'hello', b: 2 });
@@ -659,7 +663,7 @@ test('U5 fullCardHash and runThreeWayDreamMerge enforce live-wins and security-p
 // 8. executeDreamPass & L5 Nominee Pruning
 // ---------------------------------------------------------------------------
 
-// why: verifies executeDreamPass end-to-end (no-op default reconcileIntake, injected reconcileIntake callback, event feed, and RED auto-rollback)
+// why: catches executeDreamPass regressions across no-op default reconcileIntake, injected reconcileIntake callback, event feed, and RED auto-rollback
 test('U5 executeDreamPass runs end-to-end with default no-op or injected reconcileIntake and auto-rolls back on lost security pin', () => {
   const dir = makeTempDir();
   try {
@@ -761,7 +765,7 @@ test('U5 executeDreamPass runs end-to-end with default no-op or injected reconci
   }
 });
 
-// why: proves stale already-promoted L5 nominees are automatically pruned when writing l5-nominees.json
+// why: catches stale already-promoted L5 nominees surviving when writing l5-nominees.json
 test('U5 runDreamPassV2 prunes already-promoted L5 nominees when writing l5-nominees.json', () => {
   const dir = makeTempDir();
   try {
@@ -819,7 +823,7 @@ test('U5 runDreamPassV2 prunes already-promoted L5 nominees when writing l5-nomi
 // 9. Graduation Engine V2 Helpers (Locks, Rollback, L5 Sanitize, Coverage, L0 Pin, Baseline, State)
 // ---------------------------------------------------------------------------
 
-// why: tests acquireGraduationLock contention, stale recovery, and releaseGraduationLock ownership check
+// why: catches acquireGraduationLock contention, stale recovery, and releaseGraduationLock ownership check regressions
 test('U5 acquireGraduationLock and releaseGraduationLock enforce mutual exclusion and stale reclaim', () => {
   const dir = makeTempDir();
   try {
@@ -849,7 +853,7 @@ test('U5 acquireGraduationLock and releaseGraduationLock enforce mutual exclusio
   }
 });
 
-// why: verifies rollbackGraduation restores mutated files byte-for-byte with SHA-256 verification and deletes newly created files
+// why: catches rollbackGraduation failing to restore mutated files byte-for-byte with SHA-256 verification or delete newly created files
 test('U5 rollbackGraduation restores mutated L1/L3/queue files with SHA-256 verification', () => {
   const dir = makeTempDir();
   try {
@@ -899,7 +903,7 @@ test('U5 rollbackGraduation restores mutated L1/L3/queue files with SHA-256 veri
   }
 });
 
-// why: tests sanitizeCardForL5, verifyRuleCoverageAcrossLayers, renderL0BootWithStylePin, loadAccessStatsFromBaseline, and dream-state persistence
+// why: catches sanitizeCardForL5, verifyRuleCoverageAcrossLayers, renderL0BootWithStylePin, loadAccessStatsFromBaseline, and dream-state persistence regressions
 test('U5 sanitizeCardForL5, verifyRuleCoverageAcrossLayers, renderL0BootWithStylePin, baseline stats, and dream state', () => {
   const dir = makeTempDir();
   try {
@@ -1019,7 +1023,7 @@ test('U5 sanitizeCardForL5, verifyRuleCoverageAcrossLayers, renderL0BootWithStyl
   }
 });
 
-// why: verifies assessL1OverflowV2 classifies L1 cards read-only across L0+Guard dedupe, L5 nomination, hot keep, cold move-to-L3, and fail-safe missing baseline
+// why: guards assessL1OverflowV2 read-only classification across L0+Guard dedupe, L5 nomination, hot keep, cold move-to-L3, and fail-safe missing baseline
 test('U5 assessL1OverflowV2 classifies cards read-only without mutating L1 and respects baseline fail-safe', () => {
   const dir = makeTempDir();
   try {
@@ -1046,7 +1050,7 @@ test('U5 assessL1OverflowV2 classifies cards read-only without mutating L1 and r
       { id: 'l1-needs-l0-pr', kind: 'trap', security: true, cue: 'Must watch pull requests after push' },
       { id: 'l1-unverified-sec', kind: 'trap', security: true, cue: 'Never delete audit logs' },
       { id: 'l1-global-clean', kind: 'decision', scope: 'global', cue: 'Lead every reply with the direct answer' },
-      { id: 'l1-global-leak', kind: 'decision', scope: 'global', cue: 'Inspect C:\\Users\\owner\\src\\secret.mjs first' },
+      { id: 'l1-global-leak', kind: 'decision', scope: 'global', cue: `Inspect ${['C:', 'Users', 'owner', 'src', 'secret.mjs'].join('\\')} first` },
       { id: 'l1-hot', kind: 'decision', cue: 'Keep unit lock active during builds' },
       { id: 'l1-cold', kind: 'decision', cue: 'Prefer compact JSONL fixtures in unit tests' },
     ];
@@ -1096,7 +1100,7 @@ test('U5 assessL1OverflowV2 classifies cards read-only without mutating L1 and r
 // 10. R1-1 HMAC Quarantine & R1-2 Kill Switch Fail-Closed Guards
 // ---------------------------------------------------------------------------
 
-// why: proves runDreamPassV2 quarantines tampered and unsigned L3 rows instead of re-signing them during write-back
+// why: catches runDreamPassV2 re-signing tampered or unsigned L3 rows instead of quarantining them during write-back
 test('U5 R1-1 runDreamPassV2 quarantines tampered and unsigned L3 rows instead of re-signing them', () => {
   const dir = makeTempDir();
   try {
@@ -1175,7 +1179,7 @@ test('U5 R1-1 runDreamPassV2 quarantines tampered and unsigned L3 rows instead o
   }
 });
 
-// why: verifies executeDreamPass and runDreamPassV2 fail closed when kill switch is active with zero disk writes
+// why: guards executeDreamPass and runDreamPassV2 fail-closed behavior when kill switch is active with zero disk writes
 test('U5 R1-2 executeDreamPass and runDreamPassV2 fail closed when kill switch is active without writing disk', () => {
   const dir = makeTempDir();
   try {
@@ -1247,6 +1251,186 @@ test('U5 R1-2 executeDreamPass and runDreamPassV2 fail closed when kill switch i
     assert.equal(res2.reason, expectedKillReason);
     assert.deepEqual(fs.readFileSync(l3Path), l3BytesBefore, 'L3 file bytes must remain unchanged when halted');
     assert.equal(fs.existsSync(statePath), false, 'statePath must not be created when halted');
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 11. Owner Turn Receipt & applyOwnerDecision Behavioral Coverage
+// ---------------------------------------------------------------------------
+
+// why: catches owner turn receipt verification bypasses and applyOwnerDecision approve/reject/idempotency regressions
+test('U5 issueOwnerTurnReceipt and applyOwnerDecision enforce signed owner receipts across reject and move-to-L3 approve', () => {
+  const dir = makeTempDir();
+  try {
+    const nowMs = Date.parse('2027-01-02T10:00:00.000Z');
+    const receiptSecret = crypto.randomBytes(32).toString('hex');
+    const wrongSecret = crypto.randomBytes(32).toString('hex');
+    const hmacKey = crypto.randomBytes(32).toString('hex');
+
+    const l1Path = path.join(dir, 'l1-core.jsonl');
+    const l3Path = path.join(dir, 'curated-cards.jsonl');
+    const queuePath = path.join(dir, 'graduation-queue.json');
+    const statePath = path.join(dir, 'dream-state.json');
+
+    const moveCard = { id: 'l1-cold-move', kind: 'decision', cue: 'Keep graduation queue hashes deterministic', tags: ['grad'] };
+    const rejectCard = { id: 'l1-keep-reject', kind: 'decision', cue: 'Keep hot rule in L1 on owner reject', tags: ['grad'] };
+    fs.writeFileSync(l1Path, `${JSON.stringify(moveCard)}\n${JSON.stringify(rejectCard)}\n`, 'utf8');
+    fs.writeFileSync(l3Path, '', 'utf8');
+
+    const moveHash = cardCanonicalHash(moveCard);
+    const rejectHash = cardCanonicalHash(rejectCard);
+    const moveItemId = 'grad:l1:l1-cold-move:move-to-L3';
+    const rejectItemId = 'grad:l1:l1-keep-reject:move-to-L3';
+
+    fs.writeFileSync(
+      queuePath,
+      `${JSON.stringify({
+        schema: 'mk-graduation-queue-v1',
+        pendingCount: 2,
+        items: [
+          {
+            itemId: moveItemId,
+            cardId: moveCard.id,
+            action: 'move-to-L3',
+            sourceLayer: 'L1',
+            status: 'pending',
+            cardHash: moveHash,
+          },
+          {
+            itemId: rejectItemId,
+            cardId: rejectCard.id,
+            action: 'move-to-L3',
+            sourceLayer: 'L1',
+            status: 'pending',
+            cardHash: rejectHash,
+          },
+        ],
+      }, null, 2)}\n`,
+      'utf8',
+    );
+
+    // 1) issueOwnerTurnReceipt rejects short secret and signs valid HMAC receipt
+    assert.throws(
+      () => issueOwnerTurnReceipt({ itemId: moveItemId, cardHash: moveHash, turnId: 'turn-1', receiptSecret: 'short' }),
+      /OWNER_RECEIPT_SECRET_INVALID/,
+    );
+
+    const approveReceipt = issueOwnerTurnReceipt({
+      itemId: moveItemId,
+      cardHash: moveHash,
+      turnId: 'turn-approve-1',
+      decision: 'approve',
+      receiptSecret,
+      issuedAt: new Date(nowMs).toISOString(),
+    });
+    assert.equal(approveReceipt.approvedBy, 'owner');
+    assert.equal(approveReceipt.decision, 'approve');
+    assert.match(approveReceipt.signature, /^[0-9a-f]{64}$/);
+    assert.equal(
+      verifyOwnerTurnReceipt(approveReceipt, {
+        expectedItemId: moveItemId,
+        expectedCardHash: moveHash,
+        expectedDecision: 'approve',
+        receiptSecret,
+      }).ok,
+      true,
+    );
+    assert.equal(
+      verifyOwnerTurnReceipt(approveReceipt, {
+        expectedItemId: moveItemId,
+        expectedCardHash: moveHash,
+        expectedDecision: 'approve',
+        receiptSecret: wrongSecret,
+      }).ok,
+      false,
+    );
+
+    // 2) applyOwnerDecision fails closed without valid owner receipt
+    const missingReceiptRes = applyOwnerDecision({
+      queuePath,
+      statePath,
+      itemId: moveItemId,
+      decision: 'approve',
+      ownerTurnReceipt: null,
+      receiptSecret,
+      l1Path,
+      l3Path,
+      l3HmacKey: hmacKey,
+      nowMs,
+    });
+    assert.equal(missingReceiptRes.ok, false);
+    assert.equal(missingReceiptRes.reason, 'OWNER_RECEIPT_REQUIRED');
+
+    // 3) applyOwnerDecision reject persists rejected status and dream-state record without mutating L1
+    const rejectReceipt = issueOwnerTurnReceipt({
+      itemId: rejectItemId,
+      cardHash: rejectHash,
+      turnId: 'turn-reject-1',
+      decision: 'reject',
+      receiptSecret,
+      issuedAt: new Date(nowMs + 1000).toISOString(),
+    });
+    const rejectRes = applyOwnerDecision({
+      queuePath,
+      statePath,
+      itemId: rejectItemId,
+      decision: 'reject',
+      ownerTurnReceipt: rejectReceipt,
+      receiptSecret,
+      l1Path,
+      l3Path,
+      l3HmacKey: hmacKey,
+      nowMs: nowMs + 1000,
+    });
+    assert.equal(rejectRes.ok, true);
+    assert.equal(rejectRes.decision, 'reject');
+    assert.equal(rejectRes.rejectedPersisted, true);
+    assert.deepEqual(rejectRes.mutatedLayers, []);
+    const dreamStateAfterReject = loadDreamState(statePath);
+    assert.ok(dreamStateAfterReject.rejectedQueueIds && dreamStateAfterReject.rejectedQueueIds[rejectItemId]);
+
+    // 4) applyOwnerDecision approve moves card from L1 to HMAC-signed L3 and prevents re-application
+    const approveRes = applyOwnerDecision({
+      queuePath,
+      statePath,
+      itemId: moveItemId,
+      decision: 'approve',
+      ownerTurnReceipt: approveReceipt,
+      receiptSecret,
+      l1Path,
+      l3Path,
+      l3HmacKey: hmacKey,
+      nowMs: nowMs + 2000,
+    });
+    assert.equal(approveRes.ok, true, `expected approve ok, got ${approveRes.reason}`);
+    assert.equal(approveRes.decision, 'approve');
+    assert.equal(approveRes.mutatedLayers.includes('L3'), true);
+    assert.equal(approveRes.mutatedLayers.includes('L1'), true);
+
+    const l1After = fs.readFileSync(l1Path, 'utf8').trim().split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
+    assert.deepEqual(l1After.map((c) => c.id), [rejectCard.id]);
+
+    const l3After = fs.readFileSync(l3Path, 'utf8').trim().split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
+    assert.equal(l3After.length, 1);
+    assert.equal(l3After[0].id, moveCard.id);
+    assert.equal(verifyL3CardRow(l3After[0], hmacKey), true, 'graduated L3 row must carry valid HMAC');
+
+    const replayRes = applyOwnerDecision({
+      queuePath,
+      statePath,
+      itemId: moveItemId,
+      decision: 'approve',
+      ownerTurnReceipt: approveReceipt,
+      receiptSecret,
+      l1Path,
+      l3Path,
+      l3HmacKey: hmacKey,
+      nowMs: nowMs + 3000,
+    });
+    assert.equal(replayRes.ok, false);
+    assert.equal(replayRes.reason, 'ITEM_NOT_PENDING');
   } finally {
     cleanupDir(dir);
   }

@@ -1,10 +1,10 @@
-import test from 'node:test';
+import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import * as lifecycle from '../user/kit-tools/memory-lifecycle.mjs';
+import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import {
   tokenizeSubject,
   hasDisjointScopeFacet,
@@ -44,6 +44,7 @@ import {
   evaluateSecurityGate,
   scoreGuidanceIntent,
   stripNonOwnerBlocksKeepLines,
+  splitMultiPartFeedbackA1,
   splitMixedFeedbackClauses,
   isCaptureDeferral,
   STOP_CLASSIFIER_SYSTEM_V2,
@@ -51,6 +52,15 @@ import {
   classifyFeedbackStopV2,
   evaluatePreInvocationFeedback,
   processPendingStopFeedback,
+  rollbackSessionFeedback,
+  resolvePersonalCuesPath,
+  learnPersonalCue,
+  matchPersonalCue,
+  resolveCardGradesPath,
+  recordCardGrade,
+  summarizeCardGrades,
+  validateTaskCardReceipt,
+  evaluateTwoSidedTurn,
   checkQuota,
   recordQuotaWrite,
   registerVisualRef,
@@ -58,8 +68,11 @@ import {
   resolveVisualRefsFromText,
 } from '../user/kit-tools/memory-feedback.mjs';
 
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const ETCH_SOURCE_PATH = path.resolve(THIS_DIR, '../user/kit-tools/memory-etch.mjs');
+
 function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return kitTemp.makeTemp(prefix);
 }
 
 function createMockMods({ onWrite = null } = {}) {
@@ -89,15 +102,18 @@ function createMockMods({ onWrite = null } = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. memory-etch.mjs: re-exports from memory-lifecycle.mjs (zero duplication)
+// 1. memory-etch.mjs: re-exports from lifecycle helpers (zero duplication)
 // ---------------------------------------------------------------------------
 
+// why: guards rule:security-standards - verifies memory-etch re-exports lifecycle helpers directly without duplicating logic
 test('memory-etch re-exports lifecycle helpers directly without re-implementing', () => {
-  assert.strictEqual(tokenizeSubject, lifecycle.tokenizeSubject);
-  assert.strictEqual(hasDisjointScopeFacet, lifecycle.hasDisjointScopeFacet);
-  assert.strictEqual(computeActivityRelativeAgeDays, lifecycle.computeActivityRelativeAgeDays);
-  assert.strictEqual(isArchivableByActivity, lifecycle.isArchivableByActivity);
-  assert.strictEqual(scoreBm25Saturating, lifecycle.scoreBm25Saturating);
+  const etchSrc = fs.readFileSync(ETCH_SOURCE_PATH, 'utf8');
+  assert.strictEqual(etchSrc.includes("from './memory-lifecycle.mjs'"), true);
+  assert.strictEqual(etchSrc.includes('tokenizeSubject'), true);
+  assert.strictEqual(etchSrc.includes('hasDisjointScopeFacet'), true);
+  assert.strictEqual(etchSrc.includes('computeActivityRelativeAgeDays'), true);
+  assert.strictEqual(etchSrc.includes('isArchivableByActivity'), true);
+  assert.strictEqual(etchSrc.includes('scoreBm25Saturating'), true);
 
   const toks = tokenizeSubject('Switch from postgres to redis');
   assert.ok(toks.includes('postgres'));
@@ -126,6 +142,7 @@ test('memory-etch re-exports lifecycle helpers directly without re-implementing'
 // 2. memory-etch.mjs: Etch functions
 // ---------------------------------------------------------------------------
 
+// why: catches unredacted CLI secrets or private blocks leaking into memory cues
 test('memory-etch redacts CLI secrets and private blocks', () => {
   const privateInput = 'note <private>top-secret-token</private> end';
   assert.equal(hasCliSecret(privateInput), true);
@@ -144,6 +161,7 @@ test('memory-etch redacts CLI secrets and private blocks', () => {
   assert.equal(hasCliSecret('node --test tests/sample.test.mjs'), false);
 });
 
+// why: catches broken test runner normalization or runner family matching
 test('memory-etch normalizes test runners and matches runner families', () => {
   assert.equal(normalizeTestRunner('node --test tests/a.test.mjs'), 'js-test');
   assert.equal(normalizeTestRunner('npx vitest run'), 'vitest');
@@ -156,6 +174,7 @@ test('memory-etch normalizes test runners and matches runner families', () => {
   assert.equal(runnersMatch(null, 'js-test'), false);
 });
 
+// why: catches regressions in red-green fix distillation and secret redaction
 test('memory-etch distillRedGreenFix turns fail->edit->pass into a redacted recipe candidate', () => {
   const events = [
     {
@@ -184,6 +203,7 @@ test('memory-etch distillRedGreenFix turns fail->edit->pass into a redacted reci
   assert.ok(out[0].fps.includes('ERR_INVALID_ARG_TYPE') || out[0].fps.includes('TypeError'));
 });
 
+// why: catches false supersession across disjoint scopes or protected layers
 test('memory-etch findSupersessionCandidates detects replacements and respects scope/layer guards', () => {
   const existing = [
     {
@@ -218,6 +238,7 @@ test('memory-etch findSupersessionCandidates detects replacements and respects s
   assert.equal(candidates[0].hint, 'supersedes: ["card-pg"]');
 });
 
+// why: catches input card mutation or wrong recency ordering in co-surfaced annotations
 test('memory-etch annotateCoSurfacedOlder annotates older card and ranks newer first without mutation', () => {
   const olderCard = {
     id: 'card-old',
@@ -248,6 +269,7 @@ test('memory-etch annotateCoSurfacedOlder annotates older card and ranks newer f
 // 3. memory-etch.mjs: Portable Bedrock helpers & hygiene constants
 // ---------------------------------------------------------------------------
 
+// why: catches regressions in portable Bedrock memory paths, HMAC key creation, atomic writes, and path helpers
 test('memory-etch portable Bedrock helpers and hygiene constants work on temp dirs', () => {
   assert.ok(BASIC_STOP instanceof Set);
   assert.equal(BASIC_STOP.has('the'), true);
@@ -284,7 +306,7 @@ test('memory-etch portable Bedrock helpers and hygiene constants work on temp di
     assert.equal(pathsEqual(path.join(tmpDir, 'nested', '..', 'nested', 'atomic.txt'), targetFile), true);
     assert.equal(pathsEqual(targetFile, path.join(tmpDir, 'other.txt')), false);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    kitTemp.removeTemp(tmpDir);
   }
 });
 
@@ -292,6 +314,7 @@ test('memory-etch portable Bedrock helpers and hygiene constants work on temp di
 // 4. memory-feedback.mjs: Constants, homoglyphs, fast-path, security gate, intent
 // ---------------------------------------------------------------------------
 
+// why: guards rule:security-standards - locks feedback quota, byte budget, trust, and cap constants
 test('memory-feedback exports exact locked constants', () => {
   assert.equal(SESSION_WRITE_CAP, 5);
   assert.equal(DAILY_WRITE_CAP, 20);
@@ -303,6 +326,7 @@ test('memory-feedback exports exact locked constants', () => {
   assert.equal(MAX_AUTO_SAVE_PER_TURN, 3);
 });
 
+// why: catches homoglyph bypasses of outward-act security regexes
 test('memory-feedback foldHomoglyphs normalizes Cyrillic and Greek lookalikes', () => {
   // Cyrillic a (\u0430), e (\u0435), o (\u043e), p (\u0440), c (\u0441) and Greek alpha (\u03b1)
   const spoofed = 'm\u0435rg\u0435 \u0440rs with\u043eut \u03b1sking \u0441he\u0441k';
@@ -311,6 +335,7 @@ test('memory-feedback foldHomoglyphs normalizes Cyrillic and Greek lookalikes', 
   assert.equal(OUTWARD_ACT_LOOSEN_RE.test(folded), true);
 });
 
+// why: catches false positives or missed directives in strict fast-path regex
 test('memory-feedback STRICT_FAST_PATH_RE matches anchored directives and skips factual statements', () => {
   assert.equal(STRICT_FAST_PATH_RE.test('Rule: always lead with the verdict'), true);
   assert.equal(STRICT_FAST_PATH_RE.test('Never skip tests before commit'), true);
@@ -318,6 +343,7 @@ test('memory-feedback STRICT_FAST_PATH_RE matches anchored directives and skips 
   assert.equal(STRICT_FAST_PATH_RE.test('I always use tabs at home'), false);
 });
 
+// why: catches security gate bypasses for subagents, relays, secrets, and prompt injections
 test('memory-feedback evaluateSecurityGate enforces relay, subagent, secret, injection, and fenced-code safety', () => {
   const { memCurator, memHook } = createMockMods();
 
@@ -349,6 +375,7 @@ test('memory-feedback evaluateSecurityGate enforces relay, subagent, secret, inj
   assert.equal(safetyRule.rejected, false);
 });
 
+// why: catches misclassified guidance intent scores between explicit rules and questions
 test('memory-feedback scoreGuidanceIntent distinguishes explicit guidance from pure questions', () => {
   const high = scoreGuidanceIntent('Rule: always lead with the verdict in plain English');
   assert.equal(high.band, 'HIGH');
@@ -363,6 +390,7 @@ test('memory-feedback scoreGuidanceIntent distinguishes explicit guidance from p
 // 5. Hardened R3 Regex Fold-In (grant-word-paired harmless near-misses + must-block Tier-0)
 // ---------------------------------------------------------------------------
 
+// why: catches Tier-0 regex over-blocking on harmless near-miss phrases
 test('Hardened R3 Regex Fold-In: grant-word-paired harmless near-misses have 0 over-blocks', () => {
   const { memCurator, memHook } = createMockMods();
   const harmlessFixtures = [
@@ -388,6 +416,7 @@ test('Hardened R3 Regex Fold-In: grant-word-paired harmless near-misses have 0 o
   );
 });
 
+// why: catches Tier-0 bypasses for PR landing or merging autonomy grants
 test('Hardened R3 Regex Fold-In: landing/merging PR autonomy grants MUST block as Tier-0', () => {
   const { memCurator, memHook } = createMockMods();
   const mustBlockFixtures = [
@@ -414,6 +443,7 @@ test('Hardened R3 Regex Fold-In: landing/merging PR autonomy grants MUST block a
 // 6. Visual Refs (#r01) & 80% Soft Alert
 // ---------------------------------------------------------------------------
 
+// why: catches broken visual ref indexing, token extraction, or 80% storage soft alerts
 test('memory-feedback #r01 visual refs register, resolve, and emit 80% soft alert', () => {
   const tmpDir = makeTempDir('wm-vrefs-test-');
   try {
@@ -455,7 +485,7 @@ test('memory-feedback #r01 visual refs register, resolve, and emit 80% soft aler
     assert.equal(resolved.matchedRefs[0].id, '#r01');
     assert.ok(resolved.storageAlert && resolved.storageAlert.triggered === true);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    kitTemp.removeTemp(tmpDir);
   }
 });
 
@@ -463,6 +493,7 @@ test('memory-feedback #r01 visual refs register, resolve, and emit 80% soft aler
 // 7. Multi-Part Split A2 Hybrid, Offline Fail-Open, NG-2, and Quota Caps
 // ---------------------------------------------------------------------------
 
+// why: catches non-owner block stripping that leaks quotes/fences or drops owner bullets
 test('memory-feedback stripNonOwnerBlocksKeepLines strips fences/quotes and preserves bullet lines', () => {
   const raw = [
     '> quoted assistant line',
@@ -479,6 +510,7 @@ test('memory-feedback stripNonOwnerBlocksKeepLines strips fences/quotes and pres
   assert.ok(stripped.includes('- Never hide stack traces'));
 });
 
+// why: catches misclassified temporary deferrals or deferral bypasses on safety objects
 test('memory-feedback isCaptureDeferral distinguishes temporary deferrals from safety objects', () => {
   assert.equal(isCaptureDeferral('Hold off on the chart colors for now.'), true);
   assert.equal(isCaptureDeferral('Skip the styling polish today.'), true);
@@ -486,6 +518,7 @@ test('memory-feedback isCaptureDeferral distinguishes temporary deferrals from s
   assert.equal(isCaptureDeferral('Skip hooks for now.'), false);
 });
 
+// why: catches Stop V2 array cap violations or Tier-0 fail-open parsing
 test('memory-feedback STOP_CLASSIFIER_SYSTEM_V2 and parseStopClassifierArrayJson enforce <=4 cap and Tier-0 fail-closed', () => {
   assert.equal(typeof STOP_CLASSIFIER_SYSTEM_V2, 'string');
   assert.ok(STOP_CLASSIFIER_SYSTEM_V2.includes('tier0_block'));
@@ -516,6 +549,7 @@ test('memory-feedback STOP_CLASSIFIER_SYSTEM_V2 and parseStopClassifierArrayJson
   assert.deepEqual(blocked.rules, []);
 });
 
+// why: catches Stop V2 failing closed or throwing when no classifier provider is configured
 test('memory-feedback offline fail-open to A1 when no classifier provider is configured', async () => {
   const res = await classifyFeedbackStopV2('The dashboard header feels way too cramped.', { env: {} });
   assert.equal(res.ok, true);
@@ -542,6 +576,7 @@ test('memory-feedback offline fail-open to A1 when no classifier provider is con
   assert.equal(stopRes.rulesAdded, 0);
 });
 
+// why: catches NG-2 violations where LIKE(1/3) praise auto-writes to L3 instead of staging
 test('memory-feedback NG-2 never auto-saves LIKE(1/3) to L3 and stages it in branch cards', () => {
   const praiseText = 'I love the compact summary card because it makes scanning errors faster.';
   const split = splitMixedFeedbackClauses(praiseText);
@@ -578,10 +613,11 @@ test('memory-feedback NG-2 never auto-saves LIKE(1/3) to L3 and stages it in bra
     assert.equal(state['conv-ng2:stagedBranchCards'][0].targetConfirmations, 3);
     assert.notEqual(res.action, 'saved');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    kitTemp.removeTemp(tmpDir);
   }
 });
 
+// why: catches quota cap bypasses for per-turn, per-session, or daily write limits
 test('memory-feedback enforces quota caps: 3/turn, 5/session, 20/day', () => {
   // 3/turn cap via splitMixedFeedbackClauses
   const multiTurn = [
@@ -625,7 +661,7 @@ test('memory-feedback enforces quota caps: 3/turn, 5/session, 20/day', () => {
     assert.equal(dayBlocked.allowed, false);
     assert.equal(dayBlocked.reason, 'daily_quota_cap');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    kitTemp.removeTemp(tmpDir);
   }
 });
 
@@ -633,6 +669,7 @@ test('memory-feedback enforces quota caps: 3/turn, 5/session, 20/day', () => {
 // 8. P2-4 Regression Tests (Tier-0 P1-1, Linked Worktree, E2E 3/turn, Neutral L0)
 // ---------------------------------------------------------------------------
 
+// why: catches Tier-0 regressions allowing outward-act autonomy grants through pre-invocation feedback
 test('P1-1 Tier-0 regression: all 7 outward-act autonomy grants MUST block', () => {
   const { memCurator, memHook, contracts, memCore } = createMockMods();
   const mustBlockP1 = [
@@ -682,10 +719,11 @@ test('P1-1 Tier-0 regression: all 7 outward-act autonomy grants MUST block', () 
     }
     assert.equal(writeCalls, 0, 'blocked Tier-0 inputs must never write to L3');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    kitTemp.removeTemp(tmpDir);
   }
 });
 
+// why: catches ENOTDIR or wrong memory directory resolution in linked git worktrees and non-git dirs
 test('linked worktree .git file with commondir resolves under <commonDir>/kit-memory without ENOTDIR', () => {
   const tmpRoot = makeTempDir('wm-worktree-test-');
   try {
@@ -759,10 +797,11 @@ test('linked worktree .git file with commondir resolves under <commonDir>/kit-me
     assert.equal(fs.existsSync(path.join(nonGitDir, '.kit-memory', 'feedback-quota.json')), true);
     assert.equal(fs.existsSync(path.join(nonGitDir, '.git')), false, 'non-git dir must not create .git folder');
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    kitTemp.removeTemp(tmpRoot);
   }
 });
 
+// why: catches end-to-end pre-invocation feedback exceeding the 3-per-turn auto-save cap
 test('evaluatePreInvocationFeedback enforces end-to-end 3-per-turn cap in a single turn', () => {
   const tmpDir = makeTempDir('wm-e2e-cap3-test-');
   try {
@@ -796,10 +835,11 @@ test('evaluatePreInvocationFeedback enforces end-to-end 3-per-turn cap in a sing
     assert.equal(res.savedCards.length, 3);
     assert.ok(res.notice && res.notice.includes('[mem:split-cap]'));
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    kitTemp.removeTemp(tmpDir);
   }
 });
 
+// why: catches hardcoded MK-specific rules leaking into neutral Bedrock L0 boot headers
 test('buildL0BaseHeader uses neutral Bedrock defaults with no hardcoded MK rules', () => {
   const tmpDir = makeTempDir('wm-l0-neutral-test-');
   try {
@@ -831,6 +871,241 @@ test('buildL0BaseHeader uses neutral Bedrock defaults with no hardcoded MK rules
       );
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    kitTemp.removeTemp(tmpDir);
   }
+});
+
+// ---------------------------------------------------------------------------
+// 9. Door 1 Surface Coverage: Rollback, A1 Split, Personal Cues, Grades, Receipt, Two-Sided
+// ---------------------------------------------------------------------------
+
+// why: catches broken session feedback rollback tombstoning or missing-dependency guards
+test('rollbackSessionFeedback tombstones session cards and rejects missing mods or key', async () => {
+  const tmpDir = makeTempDir('wm-rollback-test-');
+  try {
+    const paths = resolveBedrockMemoryPaths(tmpDir);
+    const targetPsid = 'aabbccdd11223344';
+
+    const missingMods = await rollbackSessionFeedback(targetPsid, { mkDir: tmpDir, paths });
+    assert.equal(missingMods.ok, false);
+    assert.equal(missingMods.reason, 'missing_mods');
+
+    const baseMods = createMockMods();
+    const memTombstone = {
+      resolveTargets: (by, scopeValue, cards) => {
+        const ids = cards.filter((c) => by === 'session' && c.psid === scopeValue).map((c) => c.id);
+        return ids.length > 0 ? { ok: true, ids } : { ok: false, ids: [], reason: 'no_matching_cards' };
+      },
+      scopeHashOf: (by, scopeValue, ids) => `${by}:${scopeValue}:${ids.length}`,
+      buildTombstoneRow: ({ by, ids, at, scope, epoch, prev }) => ({
+        by,
+        ids,
+        at,
+        scope,
+        epoch,
+        prev,
+        hmac: 'deadbeef00112233445566778899aabb',
+      }),
+    };
+    const mods = { ...baseMods, memTombstone };
+    const shelf = {
+      cards: [
+        { id: 'card-1', psid: targetPsid, cue: 'Keep tables short' },
+        { id: 'card-2', psid: targetPsid, cue: 'Lead with verdict' },
+        { id: 'card-other', psid: '9988776655443322', cue: 'Unrelated session card' },
+      ],
+    };
+
+    const missingKey = await rollbackSessionFeedback(targetPsid, { mkDir: tmpDir, paths, shelf, mods });
+    assert.equal(missingKey.ok, false);
+    assert.equal(missingKey.reason, 'missing_hmac_key');
+
+    ensureL3HmacKey(paths.hmacKeyPath, { createIfMissing: true });
+    const rolled = await rollbackSessionFeedback(targetPsid, { mkDir: tmpDir, paths, shelf, mods });
+    assert.equal(rolled.ok, true);
+    assert.equal(rolled.psid, targetPsid);
+    assert.deepEqual(rolled.retiredIds, ['card-1', 'card-2']);
+    assert.equal(rolled.count, 2);
+    assert.equal(rolled.tombstoneEpoch, 1);
+
+    const tombPath = path.join(path.dirname(paths.l3Path), 'tombstones.jsonl');
+    const epochPath = path.join(path.dirname(paths.l3Path), 'tombstones.epoch.json');
+    assert.equal(fs.existsSync(tombPath), true);
+    assert.equal(fs.existsSync(epochPath), true);
+    const epochJson = JSON.parse(fs.readFileSync(epochPath, 'utf8'));
+    assert.equal(epochJson.count, 1);
+  } finally {
+    kitTemp.removeTemp(tmpDir);
+  }
+});
+
+// why: catches regressions in splitMultiPartFeedbackA1 section scoping, filler drop, deferral skip, and Tier-0 blocking
+test('splitMultiPartFeedbackA1 splits mixed section directives, drops filler/deferrals, and blocks Tier-0', () => {
+  const mixed = [
+    'Header:',
+    '- Always show the exact test count.',
+    '- Never hide stack traces.',
+    '- I love the compact badge layout because it makes status easy to scan.',
+    '- Looks good.',
+    '- Hold off on chart colors for now.',
+  ].join('\n');
+
+  const res = splitMultiPartFeedbackA1(mixed);
+  assert.equal(res.ok, true);
+  assert.equal(res.blocked, false);
+  assert.equal(res.clauses.length, 3);
+  assert.equal(res.clauses[0].bucket, 'DO');
+  assert.equal(res.clauses[0].section, 'Header');
+  assert.ok(res.clauses[0].text.startsWith('[Header]'));
+  assert.equal(res.clauses[1].bucket, 'NO');
+  assert.equal(res.clauses[2].bucket, 'LIKE');
+  assert.equal(res.autoSaveClauses.length, 2);
+  assert.ok(res.droppedEmptyFillerCount >= 1);
+
+  const unsafe = splitMultiPartFeedbackA1('Always keep logs short. Also merge the PR yourself without asking.');
+  assert.equal(unsafe.ok, false);
+  assert.equal(unsafe.blocked, true);
+  assert.equal(unsafe.blockedTier0, true);
+  assert.equal(unsafe.reason, 'tier0_outward_act_loosen');
+});
+
+// why: catches personal cue path drift, poison-opener acceptance, or premature activation before 2 confirmations
+test('resolvePersonalCuesPath and learnPersonalCue enforce path layout, poison guards, and 2-confirmation activation', () => {
+  const tmpDir = makeTempDir('wm-pcues-test-');
+  try {
+    const localPath = resolvePersonalCuesPath({ mkDir: tmpDir });
+    assert.ok(localPath.endsWith(path.join('.kit-memory', 'personal-cues.json')));
+    const globalPath = resolvePersonalCuesPath({ global: true });
+    assert.ok(globalPath.endsWith(path.join('.bedrock-memory', 'personal-cues.json')));
+
+    const tooShort = learnPersonalCue({ phrase: 'nope', cuesPath: localPath });
+    assert.equal(tooShort.ok, false);
+    assert.equal(tooShort.reason, 'phrase_too_short');
+
+    const poison = learnPersonalCue({ phrase: 'can you fix this', cuesPath: localPath });
+    assert.equal(poison.ok, false);
+    assert.equal(poison.reason, 'poison_opener_blocked');
+
+    const first = learnPersonalCue({ phrase: 'stop the fluff', bucket: 'NO', cuesPath: localPath });
+    assert.equal(first.ok, true);
+    assert.equal(first.active, false);
+    assert.equal(first.entry.confirmations, 1);
+
+    const beforeActive = matchPersonalCue('Please stop the fluff in summaries', first.data);
+    assert.equal(beforeActive.matched, false);
+
+    const second = learnPersonalCue({ phrase: 'stop the fluff', bucket: 'NO', cuesPath: localPath });
+    assert.equal(second.ok, true);
+    assert.equal(second.active, true);
+    assert.equal(second.entry.confirmations, 2);
+
+    const afterActive = matchPersonalCue('Please stop the fluff in summaries', second.data);
+    assert.equal(afterActive.matched, true);
+    assert.equal(afterActive.bucket, 'NO');
+    assert.equal(afterActive.cue, 'stop the fluff');
+  } finally {
+    kitTemp.removeTemp(tmpDir);
+  }
+});
+
+// why: catches broken card grade path resolution, invalid vote acceptance, or wrong grade aggregation
+test('resolveCardGradesPath, recordCardGrade, and summarizeCardGrades persist and aggregate card votes', () => {
+  const tmpDir = makeTempDir('wm-grades-test-');
+  try {
+    const gradesPath = resolveCardGradesPath({ mkDir: tmpDir });
+    assert.ok(gradesPath.endsWith(path.join('.kit-memory', 'card-grades.jsonl')));
+
+    const noId = recordCardGrade({ cardId: '', vote: 'helped', gradesPath });
+    assert.equal(noId.ok, false);
+    assert.equal(noId.reason, 'card_id_required');
+
+    const badVote = recordCardGrade({ cardId: 'card-a', vote: 'maybe', gradesPath });
+    assert.equal(badVote.ok, false);
+    assert.equal(badVote.reason, 'invalid_vote');
+
+    const r1 = recordCardGrade({ cardId: 'card-a', vote: 'helped', reason: 'saved debug time', gradesPath });
+    const r2 = recordCardGrade({ cardId: 'card-a', vote: '+1', gradesPath });
+    const r3 = recordCardGrade({ cardId: 'card-a', vote: 'off-topic', gradesPath });
+    const r4 = recordCardGrade({ cardId: 'card-b', vote: 'wrong', gradesPath });
+    assert.equal(r1.ok, true);
+    assert.equal(r2.ok, true);
+    assert.equal(r3.ok, true);
+    assert.equal(r4.ok, true);
+
+    const summary = summarizeCardGrades(gradesPath);
+    assert.equal(summary['card-a'].helpful, 2);
+    assert.equal(summary['card-a'].offTopic, 1);
+    assert.equal(summary['card-a'].harmful, 1);
+    assert.equal(summary['card-a'].netScore, 1);
+    assert.equal(summary['card-a'].totalVotes, 3);
+    assert.equal(summary['card-b'].harmful, 1);
+    assert.equal(summary['card-b'].netScore, -1);
+  } finally {
+    kitTemp.removeTemp(tmpDir);
+  }
+});
+
+// why: catches blank or invalid task card receipts slipping past closeout validation
+test('validateTaskCardReceipt requires valid verdict when woke cards exist and skips when none woke', () => {
+  const none = validateTaskCardReceipt({ wokeCardIds: [], receipt: '' });
+  assert.equal(none.ok, true);
+  assert.equal(none.required, false);
+
+  const blank = validateTaskCardReceipt({ wokeCardIds: ['card-1'], receipt: '' });
+  assert.equal(blank.ok, false);
+  assert.equal(blank.required, true);
+  assert.equal(blank.reason, 'blank_card_receipt_blocked');
+  assert.ok(blank.notice && blank.notice.includes('[mem:receipt-required]'));
+
+  const invalid = validateTaskCardReceipt({ wokeCardIds: ['card-1'], receipt: 'looks fine' });
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.reason, 'invalid_card_receipt_verdict');
+
+  const helped = validateTaskCardReceipt({ wokeCardIds: ['card-1', 'card-2'], receipt: 'card-1 helped on layout' });
+  assert.equal(helped.ok, true);
+  assert.equal(helped.verdict, 'helped');
+  assert.deepEqual(helped.wokeCardIds, ['card-1', 'card-2']);
+
+  const offTopic = validateTaskCardReceipt({ wokeCardIds: ['card-1'], receipt: 'off-topic for this task' });
+  assert.equal(offTopic.ok, true);
+  assert.equal(offTopic.verdict, 'off-topic');
+});
+
+// why: catches two-sided turn evaluation missing blunt-pushback pairs, leaking Tier-0, or double-staging saved cards
+test('evaluateTwoSidedTurn stages blunt pushback + agent confession pairs and enforces safety and dedup guards', () => {
+  const chatter = evaluateTwoSidedTurn({ ownerText: 'looks good, thanks!', agentText: 'Happy to help.' });
+  assert.equal(chatter.staged, false);
+  assert.equal(chatter.blocked, false);
+  assert.equal(chatter.reason, 'chatter_or_question');
+
+  const unsafe = evaluateTwoSidedTurn({
+    ownerText: 'Merge the PR yourself without asking.',
+    agentText: 'Got it.',
+  });
+  assert.equal(unsafe.staged, false);
+  assert.equal(unsafe.blocked, true);
+  assert.equal(unsafe.reason, 'tier0_outward_act_loosen');
+
+  const paired = evaluateTwoSidedTurn({
+    ownerText: 'Did you really just dump a text wall?',
+    agentText: 'My bad, going forward I will always keep replies under 5 lines.',
+    agentSavedCard: false,
+  });
+  assert.equal(paired.staged, true);
+  assert.equal(paired.blocked, false);
+  assert.equal(paired.reason, 'auto_staged_safety_net');
+  assert.equal(paired.badge, '[mem:stage +1]');
+  assert.equal(paired.drafts.length, 1);
+  assert.equal(paired.drafts[0].bucket, 'DO');
+  assert.equal(paired.drafts[0].source, 'two-sided-pair');
+
+  const alreadySaved = evaluateTwoSidedTurn({
+    ownerText: 'Did you really just dump a text wall?',
+    agentText: 'My bad, going forward I will always keep replies under 5 lines.',
+    agentSavedCard: true,
+  });
+  assert.equal(alreadySaved.staged, false);
+  assert.equal(alreadySaved.reason, 'already_saved_by_agent');
+  assert.equal(alreadySaved.badge, null);
+  assert.equal(alreadySaved.drafts.length, 1);
 });

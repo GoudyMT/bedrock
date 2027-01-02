@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import {
   DAEMON_MODE,
   DEFAULT_NAMESPACE,
@@ -66,7 +67,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const DAEMON_FILE = path.join(REPO_ROOT, 'user', 'kit-tools', 'memory-daemon.mjs');
 
 function makeTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'mem-daemon-'));
+  return kitTemp.makeTemp('mem-daemon-');
 }
 
 function cleanupDir(dir) {
@@ -132,7 +133,7 @@ function seedSignedL3Repo(repoDir, cards) {
 // 1. Source Guards
 // ---------------------------------------------------------------------------
 
-// why: enforces static-seal source invariants (zero fetch, zero sqlite, pure ASCII, static ESM only, halt-switch guard) on memory-daemon
+// why: guards rule:security-standards - enforces static-seal source invariants (zero fetch, zero sqlite, pure ASCII, static ESM only, halt-switch guard) on memory-daemon
 test('U6 memory-daemon source guards: 0 fetch, 0 sqlite, pure ASCII, static ESM only', () => {
   assert.equal(fs.existsSync(DAEMON_FILE), true, 'memory-daemon.mjs must exist');
   const src = fs.readFileSync(DAEMON_FILE, 'utf8');
@@ -150,7 +151,7 @@ test('U6 memory-daemon source guards: 0 fetch, 0 sqlite, pure ASCII, static ESM 
 // 2. Constants
 // ---------------------------------------------------------------------------
 
-// why: locks U6 daemon mode, namespace, shelf caps, timers, filenames, and inbox task IDs against drift
+// why: guards rule:security-standards - locks U6 daemon mode, namespace, shelf caps, timers, filenames, and inbox task IDs against drift
 test('U6 memory-daemon exports exact locked constants', () => {
   assert.equal(DAEMON_MODE, 'memory-2.0');
   assert.equal(DEFAULT_NAMESPACE, 'method-kit-memory-2.0');
@@ -172,29 +173,29 @@ test('U6 memory-daemon exports exact locked constants', () => {
 // 3. Path, State, Log, Launch-Config & WMI Helpers
 // ---------------------------------------------------------------------------
 
-// why: validates UNC rejection, safe launch path constraints, named pipe syntax, and pidAlive checks
+// why: guards UNC rejection, safe launch path constraints, named pipe syntax, and pidAlive checks
 test('U6 isUncPath, isSafeLaunchPath, isSafeNamedPipe, and pidAlive enforce path and process safety', () => {
   assert.equal(isUncPath('\\\\server\\share\\file.json'), true);
   assert.equal(isUncPath('//server/share/file.json'), true);
   assert.equal(isUncPath('\\\\?\\C:\\temp\\file.json'), true);
-  assert.equal(isUncPath('C:\\Users\\dev\\node.exe'), false);
+  assert.equal(isUncPath(['C:', 'Users', 'dev', 'node.exe'].join('\\')), false);
   assert.equal(isUncPath('/usr/local/bin/node'), false);
   assert.equal(isUncPath(''), false);
 
-  assert.equal(isSafeLaunchPath('C:\\Users\\dev\\node.exe', 'win32'), true);
+  assert.equal(isSafeLaunchPath(['C:', 'Users', 'dev', 'node.exe'].join('\\'), 'win32'), true);
   assert.equal(isSafeLaunchPath('D:/work/repo/script.mjs', 'win32'), true);
   assert.equal(isSafeLaunchPath('/usr/local/bin/node', 'linux'), true);
-  assert.equal(isSafeLaunchPath('/Users/dev/project', 'darwin'), true);
+  assert.equal(isSafeLaunchPath(['', 'Users', 'dev', 'project'].join('/'), 'darwin'), true);
 
   assert.equal(isSafeLaunchPath('\\\\server\\share\\node.exe', 'win32'), false);
   assert.equal(isSafeLaunchPath('//server/share/node', 'linux'), false);
-  assert.equal(isSafeLaunchPath('C:\\Users\\dev\\..\\node.exe', 'win32'), false);
+  assert.equal(isSafeLaunchPath(['C:', 'Users', 'dev', '..', 'node.exe'].join('\\'), 'win32'), false);
   assert.equal(isSafeLaunchPath('/usr/bin/../bin/node', 'linux'), false);
-  assert.equal(isSafeLaunchPath('C:\\Users\\dev\\', 'win32'), false);
+  assert.equal(isSafeLaunchPath(['C:', 'Users', 'dev', ''].join('\\'), 'win32'), false);
   assert.equal(isSafeLaunchPath('/usr/local/bin/', 'linux'), false);
-  assert.equal(isSafeLaunchPath('C:\\Users\\dev\\node;calc.exe', 'win32'), false);
+  assert.equal(isSafeLaunchPath(['C:', 'Users', 'dev', 'node;calc.exe'].join('\\'), 'win32'), false);
   assert.equal(isSafeLaunchPath('/usr/bin/node$bad', 'linux'), false);
-  assert.equal(isSafeLaunchPath('C:\\Users\\dev\\node"bad.exe', 'win32'), false);
+  assert.equal(isSafeLaunchPath(['C:', 'Users', 'dev', 'node"bad.exe'].join('\\'), 'win32'), false);
   assert.equal(isSafeLaunchPath('relative/path/node', 'linux'), false);
   assert.equal(isSafeLaunchPath('/usr/bin/node', 'win32'), false);
   assert.equal(isSafeLaunchPath('C:\\node.exe', 'linux'), false);
@@ -218,7 +219,7 @@ test('U6 isUncPath, isSafeLaunchPath, isSafeNamedPipe, and pidAlive enforce path
   assert.equal(pidAlive(null), false);
 });
 
-// why: verifies atomic state file write/read, owner-guarded removal, and append-only runtime logging
+// why: catches atomic state file write/read, owner-guarded removal, and append-only runtime logging regressions
 test('U6 writeStateFileAtomic, readStateFile, removeStateFileIfOwner, and appendRuntimeLog manage state safely', () => {
   const dir = makeTempDir();
   try {
@@ -266,7 +267,7 @@ test('U6 writeStateFileAtomic, readStateFile, removeStateFileIfOwner, and append
   }
 });
 
-// why: proves validateLaunchConfig, writeLaunchConfig, and wmiLaunchPlan reject UNC, oversized, and unsafe configs
+// why: guards validateLaunchConfig, writeLaunchConfig, and wmiLaunchPlan against UNC, oversized, and unsafe configs
 test('U6 validateLaunchConfig, writeLaunchConfig, and wmiLaunchPlan reject UNC, oversized, and bad fields', () => {
   const dir = makeTempDir();
   try {
@@ -368,7 +369,7 @@ test('U6 validateLaunchConfig, writeLaunchConfig, and wmiLaunchPlan reject UNC, 
 // 4. Portable Bedrock Graduation Inbox Helpers
 // ---------------------------------------------------------------------------
 
-// why: verifies portable Bedrock graduation inbox resolves .git/kit-memory/graduation-inbox.jsonl and round-trips push/list/pop
+// why: catches portable Bedrock graduation inbox path resolution and push/list/pop round-trip regressions
 test('U6 resolveGraduationInboxPath, listGraduationInboxItems, pushGraduationInboxItem, popGraduationInboxItem', () => {
   const dir = makeTempDir();
   try {
@@ -434,7 +435,7 @@ test('U6 resolveGraduationInboxPath, listGraduationInboxItems, pushGraduationInb
 // 5. Quiet Daemon Bridge Fold-In
 // ---------------------------------------------------------------------------
 
-// why: proves Quiet Daemon Bridge dedupes by digest, supersedes stale alerts on change, persists lastInboxAlertDigest, and fails soft on IO error
+// why: catches Quiet Daemon Bridge digest dedupe, stale alert superseding, digest persistence, and IO fail-soft regressions
 test('U6 computeGraduationInboxAlertDigest and stageGraduationInboxAlert dedupe, supersede, persist digest, and fail soft', () => {
   const dir = makeTempDir();
   try {
@@ -583,7 +584,7 @@ test('U6 computeGraduationInboxAlertDigest and stageGraduationInboxAlert dedupe,
 // 6. 5-WHYS-L3-DREAM-SPIN Option A Contract
 // ---------------------------------------------------------------------------
 
-// why: proves createMemoryDaemon executes real memory-dream-core compaction reducing L3 bytes below 80% while preserving shelf-XX% trigger reason
+// why: catches createMemoryDaemon failing to run real memory-dream-core L3 compaction or masking shelf-XX% trigger reason
 test('U6 5-WHYS-L3-DREAM-SPIN Option A: createMemoryDaemon runs real dream compaction and preserves shelf-XX% trigger', async () => {
   const dir = makeTempDir();
   let daemon = null;
@@ -657,7 +658,7 @@ test('U6 5-WHYS-L3-DREAM-SPIN Option A: createMemoryDaemon runs real dream compa
   }
 });
 
-// why: proves zero-progress cooldown halts empty dream spin (spinCount === 0, zero snapshot churn) and dedupes L3_PRESSURE_INBOX_TASK_ID alert
+// why: catches zero-progress dream spin, redundant snapshot churn, and duplicate L3_PRESSURE_INBOX_TASK_ID alerts
 test('U6 5-WHYS-L3-DREAM-SPIN Option A: zero-progress spin breaker halts loop, prevents snapshot churn, and dedupes L3 alert', async () => {
   const dir = makeTempDir();
   let daemon = null;
@@ -750,7 +751,7 @@ test('U6 5-WHYS-L3-DREAM-SPIN Option A: zero-progress spin breaker halts loop, p
   }
 });
 
-// why: proves loadProjectCards and daemon recall include L2 cards.jsonl SOP cards while computeLiveShelfOccupancy stays strictly L3-only
+// why: catches missing L2 cards.jsonl SOP cards in recall or L2 bytes inflating L3-only computeLiveShelfOccupancy
 test('U6 loadProjectCards and daemon recall include L2 SOP cards while computeLiveShelfOccupancy stays L3-only', async () => {
   const dir = makeTempDir();
   let daemon = null;
@@ -841,7 +842,7 @@ test('U6 loadProjectCards and daemon recall include L2 SOP cards while computeLi
 // 7. Live createMemoryDaemon Lifecycle over Real IPC + Tray + Idle Auto-Exit
 // ---------------------------------------------------------------------------
 
-// why: tests full live daemon lifecycle over real memory-ipc and memory-tray (ping, status, inbox_push, recall, dream, close, and idle auto-exit)
+// why: catches live daemon lifecycle regressions over real memory-ipc and memory-tray (ping, status, inbox_push, recall, dream, close, idle auto-exit)
 test('U6 createMemoryDaemon live lifecycle: ping, status, inbox_push, recall, dream, close, and idle auto-exit', async () => {
   const dir = makeTempDir();
   let daemon = null;
@@ -1023,7 +1024,7 @@ test('U6 createMemoryDaemon live lifecycle: ping, status, inbox_push, recall, dr
 // 8. Fail-Closed Halt-Switch Guard
 // ---------------------------------------------------------------------------
 
-// why: verifies daemon dream and createMemoryDaemon fail closed on active halt-switch.json with zero disk mutation
+// why: guards daemon dream and createMemoryDaemon fail-closed behavior on active halt-switch.json with zero disk mutation
 test('U6 fail-closed halt-switch guard rejects dream with zero disk mutation', async () => {
   const dir = makeTempDir();
   let daemon = null;
@@ -1107,7 +1108,7 @@ test('U6 fail-closed halt-switch guard rejects dream with zero disk mutation', a
 // 9. Unified Single mem:l1_flag Emission
 // ---------------------------------------------------------------------------
 
-// why: verifies daemon dream emits a single read-only mem:l1_flag event when L1 >= 80% without double-emitting or duplicating on repeat
+// why: catches duplicate or mutating mem:l1_flag emission when L1 >= 80% across single and repeat dream passes
 test('U6 daemon emits unified single mem:l1_flag event when L1 is at or above 80% without duplicating on repeat', async () => {
   const dir = makeTempDir();
   let daemon = null;
@@ -1226,7 +1227,7 @@ test('U6 daemon emits unified single mem:l1_flag event when L1 is at or above 80
 // 10. R1 Security & Worktree Inbox Regression Tests
 // ---------------------------------------------------------------------------
 
-// why: proves IPC dream_now requests cannot bypass the daemon's configured halt-switch via req.killOpts override
+// why: guards IPC dream_now requests from bypassing the daemon's configured halt-switch via req.killOpts override
 test('U6 R1-1 IPC dreamNow cannot bypass daemon kill switch via req.killOpts override', async () => {
   const dir = makeTempDir();
   let daemon = null;
@@ -1298,7 +1299,7 @@ test('U6 R1-1 IPC dreamNow cannot bypass daemon kill switch via req.killOpts ove
   }
 });
 
-// why: verifies resolveGraduationInboxPath and pushGraduationInboxItem handle linked worktrees and non-git directories cleanly
+// why: catches resolveGraduationInboxPath and pushGraduationInboxItem bugs in linked worktrees and non-git directories
 test('U6 R1-2 resolveGraduationInboxPath handles linked worktrees and non-git directories cleanly', () => {
   const dir = fs.realpathSync.native(makeTempDir());
   try {

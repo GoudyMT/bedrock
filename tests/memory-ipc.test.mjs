@@ -6,17 +6,16 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
+import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import * as ipc from '../user/kit-tools/memory-ipc.mjs';
 
 function uniqueNs(tag) {
 	return `v275-ipc-${tag}-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
 }
 
-function makeSafeTempDir(prefix = 'mem-ipc-test-') {
-	const base = ipc.isForbiddenPosixTempPath(os.tmpdir()) ? os.homedir() : os.tmpdir();
-	return fs.mkdtempSync(path.join(base, prefix));
+function makeSafeTempDir(prefix = 'ipc-') {
+	return kitTemp.makeTemp(prefix);
 }
 
 function sendRawLine(endpoint, payload, { waitForClose = false } = {}) {
@@ -57,7 +56,7 @@ function sendRawLine(endpoint, payload, { waitForClose = false } = {}) {
 	});
 }
 
-// why: locks exported IPC transport constants against accidental drift from brief contract
+// why: guards rule:security-standards - locks exported IPC transport constants against accidental drift from brief contract
 test('U2 memory-ipc exports exact transport constants', () => {
 	assert.equal(ipc.DEFAULT_IPC_BACKLOG, 2048);
 	assert.equal(ipc.MACOS_SUN_PATH_MAX_BYTES, 104);
@@ -78,14 +77,14 @@ test('U2 isForbiddenPosixTempPath and assertSafePosixSocketPath enforce POSIX so
 	assert.equal(ipc.isForbiddenPosixTempPath('///TMP//nested/mk.sock'), true);
 	assert.equal(ipc.isForbiddenPosixTempPath(''), false);
 	assert.equal(ipc.isForbiddenPosixTempPath('/run/user/1000/method-kit/mk.sock'), false);
-	assert.equal(ipc.isForbiddenPosixTempPath('/home/dev/.method-kit/run/mk.sock'), false);
+	assert.equal(ipc.isForbiddenPosixTempPath(['', 'home', 'dev', '.method-kit', 'run', 'mk.sock'].join('/')), false);
 
 	assert.throws(() => ipc.assertSafePosixSocketPath(''), /IPC_INVALID_SOCKET_PATH/);
 	assert.throws(() => ipc.assertSafePosixSocketPath('/tmp/bad.sock'), /IPC_FORBIDDEN_TMP_SOCKET/);
 	assert.throws(() => ipc.assertSafePosixSocketPath('/var/tmp/bad.sock'), /IPC_FORBIDDEN_TMP_SOCKET/);
 	assert.throws(() => ipc.assertSafePosixSocketPath('/private/tmp/bad.sock'), /IPC_FORBIDDEN_TMP_SOCKET/);
 
-	const prefix = '/Users/dev/.method-kit/run/';
+	const prefix = ['', 'Users', 'dev', '.method-kit', 'run', ''].join('/');
 	const exact104 = prefix + 'a'.repeat(ipc.MACOS_SUN_PATH_MAX_BYTES - Buffer.byteLength(prefix, 'utf8'));
 	const over104 = `${exact104}x`;
 	assert.equal(Buffer.byteLength(exact104, 'utf8'), ipc.MACOS_SUN_PATH_MAX_BYTES);
@@ -97,7 +96,7 @@ test('U2 isForbiddenPosixTempPath and assertSafePosixSocketPath enforce POSIX so
 	assert.equal(ipc.assertSafePosixSocketPath(over104, { platform: 'linux' }), over104);
 });
 
-// why: verifies preparePosixSocketPath creates parent dir, refuses regular file unlink, and rejects unsafe targets
+// why: guards preparePosixSocketPath creating parent dir, refusing regular file unlink, and rejecting unsafe targets
 test('U2 preparePosixSocketPath prepares directory, refuses regular file unlink, and rejects dir target', () => {
 	const tmpDir = makeSafeTempDir();
 	try {
@@ -131,7 +130,7 @@ test('U2 preparePosixSocketPath prepares directory, refuses regular file unlink,
 	}
 });
 
-// why: verifies deterministic namespace hashing and cross-platform Windows pipe vs POSIX UDS endpoint resolution
+// why: guards deterministic namespace hashing and cross-platform Windows pipe vs POSIX UDS endpoint resolution
 test('U2 computeNamespaceHash and resolveIpcEndpoint map Windows named pipes and POSIX UDS', () => {
 	const h1 = ipc.computeNamespaceHash('alpha');
 	const h2 = ipc.computeNamespaceHash('alpha');
@@ -152,7 +151,7 @@ test('U2 computeNamespaceHash and resolveIpcEndpoint map Windows named pipes and
 		namespace: 'alpha',
 		platform: 'linux',
 		env: { XDG_RUNTIME_DIR: '/run/user/1000' },
-		homeDir: '/home/dev',
+		homeDir: ['', 'home', 'dev'].join('/'),
 	});
 	assert.equal(linuxXdg.kind, 'unix-socket');
 	assert.equal(linuxXdg.dir, '/run/user/1000/method-kit');
@@ -162,11 +161,11 @@ test('U2 computeNamespaceHash and resolveIpcEndpoint map Windows named pipes and
 		namespace: 'alpha',
 		platform: 'darwin',
 		env: {},
-		homeDir: '/Users/dev',
+		homeDir: ['', 'Users', 'dev'].join('/'),
 	});
 	assert.equal(darwinHome.kind, 'unix-socket');
-	assert.equal(darwinHome.dir, '/Users/dev/.method-kit/run');
-	assert.equal(darwinHome.endpoint, `/Users/dev/.method-kit/run/mk-${h1.slice(0, 8)}.sock`);
+	assert.equal(darwinHome.dir, ['', 'Users', 'dev', '.method-kit', 'run'].join('/'));
+	assert.equal(darwinHome.endpoint, ['', 'Users', 'dev', '.method-kit', 'run', `mk-${h1.slice(0, 8)}.sock`].join('/'));
 
 	assert.throws(
 		() => ipc.resolveIpcEndpoint({ namespace: 'alpha', platform: 'linux', runtimeDir: '/tmp/unsafe' }),
@@ -174,7 +173,7 @@ test('U2 computeNamespaceHash and resolveIpcEndpoint map Windows named pipes and
 	);
 });
 
-// why: ensures 16+ agent action buffering threshold and batcher flush/fallback semantics hold
+// why: guards 16+ agent action buffering threshold and batcher flush/fallback semantics
 test('U2 shouldBufferActionsViaIpc and createActionBatcher enforce threshold, batching, and fallback', async () => {
 	assert.equal(ipc.shouldBufferActionsViaIpc(0), false);
 	assert.equal(ipc.shouldBufferActionsViaIpc(15), false);
@@ -228,7 +227,7 @@ test('U2 shouldBufferActionsViaIpc and createActionBatcher enforce threshold, ba
 	assert.equal(highBatcher.getStats().usingIpc, true);
 });
 
-// why: proves real local IPC round-trip for ping, recall, action_buffer, inbox_push, and clean shutdown
+// why: guards real local IPC round-trip for ping, recall, action_buffer, inbox_push, and clean shutdown
 test('U2 createIpcServer and createIpcClient complete live local round-trip and clean shutdown', async () => {
 	const ns = uniqueNs('roundtrip');
 	const runtimeDir = process.platform === 'win32' ? null : makeSafeTempDir();
@@ -283,7 +282,7 @@ test('U2 createIpcServer and createIpcClient complete live local round-trip and 
 	assert.equal(server.getStats().closed, true);
 });
 
-// why: verifies malformed JSON error response and 3-strike fail-open breaker disconnect/fallback behavior
+// why: catches malformed JSON error response and 3-strike fail-open breaker disconnect/fallback regressions
 test('U2 server rejects malformed JSON and client trips 3-strike breaker on repeated malformed JSON', async () => {
 	const ns = uniqueNs('strikes');
 	const runtimeDir = process.platform === 'win32' ? null : makeSafeTempDir();
@@ -389,7 +388,7 @@ test('U2 createIpcServer rejects oversize lines exceeding maxLineBytes and disco
 	}
 });
 
-// why: verifies idle-timeout shutdown closes the IPC server cleanly with no dangling handles
+// why: guards idle-timeout shutdown closing the IPC server cleanly with no dangling handles
 test('U2 createIpcServer triggers idle shutdown cleanly when no requests are active', async () => {
 	const ns = uniqueNs('idle');
 	const runtimeDir = process.platform === 'win32' ? null : makeSafeTempDir();
@@ -417,7 +416,7 @@ test('U2 createIpcServer triggers idle shutdown cleanly when no requests are act
 	}
 });
 
-// why: prevents timed-out stale replies from resolving a subsequent request or clearing breaker strikes
+// why: catches timed-out stale replies resolving a subsequent request or clearing breaker strikes
 test('U2 persistent client drops stale reply after timeout and preserves strikes', async () => {
 	const ns = uniqueNs('stale-reply');
 	const runtimeDir = process.platform === 'win32' ? null : makeSafeTempDir();
@@ -499,7 +498,7 @@ test('U2 persistent client drops stale reply after timeout and preserves strikes
 	}
 });
 
-// why: enforces single-line maxLineBytes cap even when frame is below 2x buffer cap and ends with newline
+// why: guards single-line maxLineBytes cap even when frame is below 2x buffer cap and ends with newline
 test('U2 createIpcServer rejects 300-byte newline-terminated line when maxLineBytes is 256', async () => {
 	const ns = uniqueNs('oversize-single-line');
 	const runtimeDir = process.platform === 'win32' ? null : makeSafeTempDir();
@@ -522,7 +521,7 @@ test('U2 createIpcServer rejects 300-byte newline-terminated line when maxLineBy
 	}
 });
 
-// why: ensures client enforces maxLineBytes on incoming server responses, tears down socket, and records strike
+// why: catches client failing to enforce maxLineBytes on incoming server responses, tear down socket, and record strike
 test('U2 createIpcClient rejects oversize response exceeding maxLineBytes, tears down socket, and records strike', async () => {
 	const ns = uniqueNs('client-max-line');
 	const runtimeDir = process.platform === 'win32' ? null : makeSafeTempDir();

@@ -4,8 +4,8 @@ import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import {
   createIpcServer,
   createIpcClient,
@@ -31,7 +31,7 @@ import {
 } from '../user/kit-tools/memory-tray.mjs';
 
 function makeTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'mem-tray-'));
+  return kitTemp.makeTemp('mem-tray-');
 }
 
 function removeDirSafe(dir) {
@@ -42,8 +42,12 @@ function removeDirSafe(dir) {
 }
 
 function makeSafeIpcDir() {
-  const base = isForbiddenPosixTempPath(os.tmpdir()) ? os.homedir() : os.tmpdir();
-  return fs.mkdtempSync(path.join(base, 'mem-tray-ipc-'));
+  const dir = kitTemp.makeTemp('mem-tray-ipc-');
+  if (isForbiddenPosixTempPath(dir)) {
+    removeDirSafe(dir);
+    return null;
+  }
+  return dir;
 }
 
 function uniqueNs(tag) {
@@ -54,7 +58,7 @@ function uniqueNs(tag) {
 // 1. Constants
 // ---------------------------------------------------------------------------
 
-// why: catches accidental drift in exported tray and split-trash constant values
+// why: guards rule:security-standards - exact tray rotation, aging, and 14d split-trash constants prevent unbounded disk growth or retention drift
 test('U4 memory-tray exports exact tray and trash constants', () => {
   assert.equal(TRAY_FILENAME, 'direct-inbox-tray.jsonl');
   assert.equal(TRAY_AGING_MS, 5 * 60 * 1000);
@@ -69,22 +73,21 @@ test('U4 memory-tray exports exact tray and trash constants', () => {
 
 // why: catches lexicographic archive sorting bugs and missing-dir crashes in listTrayFilesSorted
 test('U4 listTrayFilesSorted sorts archives numerically, places active last, and handles missing dir', () => {
-  const missing = path.join(os.tmpdir(), `mem-tray-missing-${crypto.randomBytes(6).toString('hex')}`);
-  assert.deepEqual(listTrayFilesSorted(missing), {
-    files: [],
-    archiveFiles: [],
-    hasActive: false,
-    maxArchiveNum: 0,
-  });
-  assert.deepEqual(listTrayFilesSorted(''), {
-    files: [],
-    archiveFiles: [],
-    hasActive: false,
-    maxArchiveNum: 0,
-  });
-
   const dir = makeTempDir();
   try {
+    const missing = path.join(dir, `mem-tray-missing-${crypto.randomBytes(6).toString('hex')}`);
+    assert.deepEqual(listTrayFilesSorted(missing), {
+      files: [],
+      archiveFiles: [],
+      hasActive: false,
+      maxArchiveNum: 0,
+    });
+    assert.deepEqual(listTrayFilesSorted(''), {
+      files: [],
+      archiveFiles: [],
+      hasActive: false,
+      maxArchiveNum: 0,
+    });
     fs.writeFileSync(path.join(dir, 'tray.10.jsonl'), '{"id":"a10"}\n', 'utf8');
     fs.writeFileSync(path.join(dir, 'tray.2.jsonl'), '{"id":"a2"}\n', 'utf8');
     fs.writeFileSync(path.join(dir, 'tray.1.jsonl'), '{"id":"a1"}\n', 'utf8');
@@ -375,14 +378,13 @@ test('U4 enqueueTrayNote uses passed trayWriter when provided', () => {
 test('U4 drainAllTrayFiles drains archives in numeric order then active with aging promotion', () => {
   assert.throws(() => drainAllTrayFiles({}), /TRAY_PATH_REQUIRED/);
 
-  const missingDir = path.join(os.tmpdir(), `mem-tray-nodir-${crypto.randomBytes(6).toString('hex')}`);
-  const emptyRes = drainAllTrayFiles({ trayPath: path.join(missingDir, TRAY_FILENAME) });
-  assert.equal(emptyRes.ok, true);
-  assert.deepEqual(emptyRes.items, []);
-  assert.deepEqual(emptyRes.drainedFiles, []);
-
   const dir = makeTempDir();
   try {
+    const missingDir = path.join(dir, `mem-tray-nodir-${crypto.randomBytes(6).toString('hex')}`);
+    const emptyRes = drainAllTrayFiles({ trayPath: path.join(missingDir, TRAY_FILENAME) });
+    assert.equal(emptyRes.ok, true);
+    assert.deepEqual(emptyRes.items, []);
+    assert.deepEqual(emptyRes.drainedFiles, []);
     const trayPath = path.join(dir, TRAY_FILENAME);
     const nowMs = 1_700_000_600_000;
     const agedMs = nowMs - TRAY_AGING_MS - 1000;

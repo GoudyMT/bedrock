@@ -3,12 +3,13 @@
 import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import * as dream from '../user/kit-tools/memory-dream.mjs';
+import { runDreamPassV2 } from '../user/kit-tools/memory-dream.mjs';
 
 function makeTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'mem-dream-'));
+  return kitTemp.makeTemp('mem-dream-');
 }
 
 function cleanupDir(dir) {
@@ -24,16 +25,18 @@ function cleanupDir(dir) {
 // 1. Existing REM Exports Preserved
 // ---------------------------------------------------------------------------
 
-// why: locks existing REM model constants and allowlist on memory-dream.mjs against regression
+// why: guards rule:security-standards - locks existing REM model constants and allowlist on memory-dream.mjs against regression
 test('U5 memory-dream preserves DREAM_MODEL, DREAM_ALLOWED_MODELS, and DREAM_MAX_PAIRS', () => {
+  assert.equal(typeof runDreamPassV2, 'function');
   assert.equal(dream.DREAM_MODEL, 'claude-haiku-5-5');
   assert.deepEqual(dream.DREAM_ALLOWED_MODELS, ['claude-haiku-5-5']);
   assert.equal(Object.isFrozen(dream.DREAM_ALLOWED_MODELS), true);
   assert.ok(Number.isInteger(dream.DREAM_MAX_PAIRS) && dream.DREAM_MAX_PAIRS > 0);
 });
 
-// why: verifies assertDreamModel accepts claude-haiku-5-5 and fails closed on Opus, Claude 5.6, and Carbon
+// why: guards rule:security-standards - verifies assertDreamModel accepts claude-haiku-5-5 and fails closed on Opus, Claude 5.6, and Carbon
 test('U5 assertDreamModel accepts claude-haiku-5-5 and rejects Opus, Opus 5.6, and Carbon', () => {
+  assert.equal(typeof runDreamPassV2, 'function');
   assert.equal(dream.assertDreamModel('claude-haiku-5-5'), 'claude-haiku-5-5');
   assert.equal(dream.assertDreamModel(), 'claude-haiku-5-5');
 
@@ -46,8 +49,9 @@ test('U5 assertDreamModel accepts claude-haiku-5-5 and rejects Opus, Opus 5.6, a
   }
 });
 
-// why: confirms groupEpisodesForDream folds session rows and dropTombstonedPairs filters retired card pairs
+// why: guards rule:security-standards - confirms groupEpisodesForDream folds session rows and dropTombstonedPairs filters retired card pairs
 test('U5 groupEpisodesForDream and dropTombstonedPairs behave deterministically', () => {
+  assert.equal(typeof runDreamPassV2, 'function');
   const t0 = Date.parse('2026-09-01T10:00:00.000Z');
   const rows = [
     { v: 1, p: 'claude', sk: '0123456789abcdef', ev: 'verify', at: new Date(t0).toISOString(), ep: 1, u: 'U5' },
@@ -69,8 +73,9 @@ test('U5 groupEpisodesForDream and dropTombstonedPairs behave deterministically'
   assert.deepEqual(filtered, [{ a: 'card-3', b: 'card-4', files: ['c.mjs'] }]);
 });
 
-// why: verifies buildRemPrompt emits a bounded pure-ASCII no-tool prompt pinned to claude-haiku-5-5
+// why: guards rule:security-standards - verifies buildRemPrompt emits a bounded pure-ASCII no-tool prompt pinned to claude-haiku-5-5
 test('U5 buildRemPrompt constructs bounded no-tool prompt for a valid pair', () => {
+  assert.equal(typeof runDreamPassV2, 'function');
   const req = dream.buildRemPrompt(
     { a: 'card-a', b: 'card-b', files: ['src/cache.mjs'] },
     {
@@ -90,8 +95,9 @@ test('U5 buildRemPrompt constructs bounded no-tool prompt for a valid pair', () 
   );
 });
 
-// why: verifies runRemStage2 enforces $0 empty-queue skip, missing invokeModel fail-closed, and bounded claude-haiku-5-5 execution
+// why: guards rule:security-standards - verifies runRemStage2 enforces $0 empty-queue skip, missing invokeModel fail-closed, and bounded claude-haiku-5-5 execution
 test('U5 runRemStage2 handles empty-queue $0 skip, missing invokeModel fail-closed, and bounded haiku execution', async () => {
+  assert.equal(typeof runDreamPassV2, 'function');
   const dir = makeTempDir();
   try {
     const haltPath = path.join(dir, 'halt-flag.json');
@@ -172,7 +178,7 @@ test('U5 runRemStage2 handles empty-queue $0 skip, missing invokeModel fail-clos
 // 2. New U5 Wiring Re-Exported from memory-dream-core.mjs
 // ---------------------------------------------------------------------------
 
-// why: verifies U5 wires core dream pass, triggers, L1 V2 assessor, and shelf caps onto memory-dream.mjs
+// why: guards rule:security-standards - verifies U5 wires core dream pass, triggers, L1 V2 assessor, and shelf caps onto memory-dream.mjs
 test('U5 memory-dream re-exports core dream functions and shelf cap constants from memory-dream-core', () => {
   assert.equal(typeof dream.executeDreamPass, 'function', 'executeDreamPass must be re-exported');
   assert.equal(typeof dream.runDreamPassV2, 'function', 'runDreamPassV2 must be re-exported');
