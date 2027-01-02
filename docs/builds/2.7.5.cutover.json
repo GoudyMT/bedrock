@@ -1,0 +1,12 @@
+{
+  "version": "2.7.5",
+  "baseSha": "d2e9952f6e2e5f62ec81250108d8e5913625c1b5",
+  "liveBaseVersion": "2.7.4",
+  "defaultFlips": [],
+  "deprecatedFlags": [],
+  "rollbackLatchPath": null,
+  "requiredCmdUpdates": [
+    "Run install user from the v2.7.5 tag first, then install project in each repo to pick up Memory 2.0 Fast Wave (Door 1 feedback + etch, local IPC, Door 2 worker notes, 2-lane rotating tray, auto-dream folds 1-6 + L1 graduation, and warm-standby daemon + quiet bridge)."
+  ],
+  "noDefaultFlipReason": "All v2.7.5 Memory 2.0 Fast Wave modules preserve existing default modes with rollbackLatchPath null."
+}
