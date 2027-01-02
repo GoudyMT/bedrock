@@ -290,7 +290,7 @@ function buildSyntheticRegressionBundle() {
 }
 
 // U2 memory-golden-line module invariants
-// why: catches non-ASCII bytes, external imports, process.env/scratch defaults, or drifted locked constants
+// why: guards rule:memory-golden-line-contracts - catches non-ASCII bytes, external imports, process.env/scratch defaults, or drifted locked constants
 test('pure ASCII, zero external deps, zero env/Method-Kit scratch defaults, frozen constants', () => {
   const src = fs.readFileSync(MODULE_PATH, 'utf8');
   for (let i = 0; i < src.length; i += 1) {

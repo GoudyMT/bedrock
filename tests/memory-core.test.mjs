@@ -995,6 +995,7 @@ test('cold-importing memory-hook-core, memory-lifecycle, memory-curator, and mem
 	const hookCore = await import('../user/kit-tools/memory-hook-core.mjs');
 	const lifecycle = await import('../user/kit-tools/memory-lifecycle.mjs');
 	const curator = await import('../user/kit-tools/memory-curator.mjs');
+	assert.equal(fs.existsSync(path.resolve('user/kit-tools/memory-hybrid.mjs')), true, 'memory-hybrid.mjs must exist');
 	const hybrid = await import('../user/kit-tools/memory-hybrid.mjs');
 	assert.equal(typeof hookCore.handleMemoryHook, 'function');
 	assert.equal(typeof lifecycle.applyEbbinghausSearchFactor, 'function');

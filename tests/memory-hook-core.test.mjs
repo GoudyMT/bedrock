@@ -1094,6 +1094,9 @@ test('formatTurn0Badge and formatTurn0BadgeStrip enforce pure ASCII and <= 120 b
 // why: guards rule:security-standards - locked disk/IPC feed reader enforces no-symlink, size caps, v:1 schema, and HMAC fail-closed
 test('locked disk/IPC feed reader handles absent files as clean no-op, accepts signed v:1 rows, and fails closed on tamper, oversize, schema, or symlink', async () => {
 	const core = await import(pathToFileURL(CORE_PATH).href);
+	assert.equal(typeof core.readMemoryFeedBadges, 'function', 'memory-hook-core.mjs must export readMemoryFeedBadges');
+	assert.equal(typeof core.readDaemonStatusFeed, 'function', 'memory-hook-core.mjs must export readDaemonStatusFeed');
+	assert.equal(typeof core.readMemoryFeeds, 'function', 'memory-hook-core.mjs must export readMemoryFeeds');
 	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
 
 	const { root, home, commonDir } = makeRepoWithOriginMain({ memoryPromptRoute: 'enforce' });

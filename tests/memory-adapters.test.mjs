@@ -550,6 +550,13 @@ test('all 5 adapters wire PreCompact Rotation Seal, post_edit Action Tap, and Pr
 test('all 5 adapters stay <= 150 LOC and surface Turn-0 badge strip and Turn-1 seal OK/DRIFT metadata', async () => {
 	const contracts = await import('../user/kit-tools/contracts.mjs');
 	const core = await import('../user/kit-tools/memory-hook-core.mjs');
+	assert.equal(typeof core.flushRotationSeal, 'function', 'memory-hook-core.mjs must export flushRotationSeal');
+	assert.equal(typeof core.formatTurn0Badge, 'function', 'memory-hook-core.mjs must export formatTurn0Badge');
+	assert.equal(typeof core.formatTurn0BadgeStrip, 'function', 'memory-hook-core.mjs must export formatTurn0BadgeStrip');
+	assert.equal(typeof core.TURN0_BADGE_MAX_BYTES, 'number', 'memory-hook-core.mjs must export TURN0_BADGE_MAX_BYTES');
+	assert.equal(typeof core.MEM_BADGES_FEED_FILE, 'string', 'memory-hook-core.mjs must export MEM_BADGES_FEED_FILE');
+	assert.equal(typeof core.MEM_DAEMON_STATUS_FILE, 'string', 'memory-hook-core.mjs must export MEM_DAEMON_STATUS_FILE');
+	assert.equal(typeof core.ROTATION_SEAL_FILE, 'string', 'memory-hook-core.mjs must export ROTATION_SEAL_FILE');
 	const { root, home, commonDir, key } = makeSandboxRepo({ memoryPromptRoute: 'enforce' });
 	const memDir = path.join(commonDir, 'kit-memory');
 	fs.mkdirSync(memDir, { recursive: true });

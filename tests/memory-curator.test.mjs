@@ -798,7 +798,7 @@ test('#238 writeCuratedCard surfaces classScoped and classCollision flags while 
 	assert.deepEqual(ranked.map((r) => r.card.id).sort(), ['op-1', 'op-2']);
 });
 
-// why: catches missing bedrock exports or regressions in pre-cloud scrub gate and curator mode APIs
+// why: guards rule:memory-curator-contracts - catches missing bedrock exports or regressions in pre-cloud scrub gate and curator mode APIs
 test('memory-curator preserves all bedrock exports and exposes pre-cloud scrub gate and curator mode symbols', async () => {
 	const mod = await import('../user/kit-tools/memory-curator.mjs');
 
@@ -841,6 +841,9 @@ test('memory-curator preserves all bedrock exports and exposes pre-cloud scrub g
 // why: catches unredacted secrets, PII, paths, or canaries slipping past scrubTextForCloud, detectUnredactedSecrets, and shannonEntropy
 test('scrubTextForCloud redacts credentials/PII/paths, detectUnredactedSecrets catches leaks, and shannonEntropy scores randomness', async () => {
 	const mod = await import('../user/kit-tools/memory-curator.mjs');
+	assert.equal(typeof mod.scrubTextForCloud, 'function');
+	assert.equal(typeof mod.detectUnredactedSecrets, 'function');
+	assert.equal(typeof mod.shannonEntropy, 'function');
 
 	const synAnt = ['sk', 'ant', 'api03', 'AbCdEfGhIjKlMnOpQrStUvWxYz0123'].join('-');
 	const synGhp = ['gh', 'p_', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('');
@@ -907,6 +910,7 @@ test('scrubTextForCloud redacts credentials/PII/paths, detectUnredactedSecrets c
 // why: catches runPreCloudScrubGate failing open on secrets, encoded payloads, canary leaks, L1 layer, size cap, or budget timeout
 test('runPreCloudScrubGate enforces fail-closed blocking for secrets, encoded leaks, canaries, L1, size cap, and timeout budget', async () => {
 	const mod = await import('../user/kit-tools/memory-curator.mjs');
+	assert.equal(typeof mod.runPreCloudScrubGate, 'function');
 
 	// Clean L3 prose and defensive prohibitive rules are allowed outbound.
 	const clean = mod.runPreCloudScrubGate('Normalize CRLF before hashing. Never use --no-verify when committing.');
@@ -982,6 +986,7 @@ test('runPreCloudScrubGate enforces fail-closed blocking for secrets, encoded le
 // why: catches scrubPayloadForCloud failing to scrub outbound payloads or failing open on private keys, split secrets, canaries, leaky scrubbers, or timeout
 test('scrubPayloadForCloud scrubs outbound payloads and fails closed on private keys, split secrets, canary leaks, leaky scrubbers, and budget timeout', async () => {
 	const mod = await import('../user/kit-tools/memory-curator.mjs');
+	assert.equal(typeof mod.scrubPayloadForCloud, 'function');
 
 	const synAnt = ['sk', 'ant', 'api03', 'AbCdEfGhIjKlMnOpQrStUvWxYz0123'].join('-');
 	const synAws = ['AKI', 'AIOSFODNN7EXAMPLE'].join('');
@@ -1078,6 +1083,7 @@ test('scrubPayloadForCloud scrubs outbound payloads and fails closed on private 
 // why: catches createMemoryCurator violating local-only zero-cloud guarantees or breaking hybrid pre-cloud scrub, fallback, and pending queue behavior
 test('createMemoryCurator enforces local-only zero-cloud NREM fallback and hybrid fail-closed pre-cloud scrub + provider fallback', async () => {
 	const mod = await import('../user/kit-tools/memory-curator.mjs');
+	assert.equal(typeof mod.createMemoryCurator, 'function');
 
 	// 1. local-only mode never invokes cloud providers even when supplied.
 	let localCloudCalled = 0;

@@ -719,6 +719,10 @@ test('U4 memory-lifecycle.mjs exports single-source shared helpers with exact se
 // why: catches broken Ebbinghaus retention decay, access-reinforced stability, L1/L2 exemption, or search-factor ranking
 test('U4 memory-lifecycle.mjs Ebbinghaus retention decay reinforces accessed cards and exempts L1/L2/pinned/protected cards', async () => {
 	const mod = await import('../user/kit-tools/memory-lifecycle.mjs');
+	assert.equal(typeof mod.computeEbbinghausRetention, 'function', 'memory-lifecycle.mjs must export computeEbbinghausRetention');
+	assert.equal(typeof mod.applyEbbinghausSearchFactor, 'function', 'memory-lifecycle.mjs must export applyEbbinghausSearchFactor');
+	assert.equal(typeof mod.isDecayExemptCard, 'function', 'memory-lifecycle.mjs must export isDecayExemptCard');
+	assert.equal(typeof mod.collectAccessStats, 'function', 'memory-lifecycle.mjs must export collectAccessStats');
 	const nowIso = '2026-04-01T00:00:00.000Z';
 	const oldIso = '2026-02-15T00:00:00.000Z'; // 45 days before nowIso
 
@@ -769,6 +773,9 @@ test('U4 memory-lifecycle.mjs Ebbinghaus retention decay reinforces accessed car
 // why: catches polarity contradiction dampening failing to suppress older opposite directives or falsely dampening disjoint/exempt cards
 test('U4 memory-lifecycle.mjs polarity contradiction dampening suppresses older opposite directives while respecting scope and exemptions', async () => {
 	const mod = await import('../user/kit-tools/memory-lifecycle.mjs');
+	assert.equal(typeof mod.classifyDirectivePolarity, 'function', 'memory-lifecycle.mjs must export classifyDirectivePolarity');
+	assert.equal(typeof mod.detectPolarityContradictions, 'function', 'memory-lifecycle.mjs must export detectPolarityContradictions');
+	assert.equal(typeof mod.applyPolarityContradictionDampening, 'function', 'memory-lifecycle.mjs must export applyPolarityContradictionDampening');
 
 	assert.equal(mod.classifyDirectivePolarity('Always use pnpm workspaces for builds'), 'positive');
 	assert.equal(mod.classifyDirectivePolarity('Never use pnpm workspaces for builds'), 'negative');

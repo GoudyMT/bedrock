@@ -62,7 +62,7 @@ function makeCleanCard(overrides = {}) {
 	};
 }
 
-// why: catches missing exports, changed format constants, non-ASCII source bytes, or banned sqlite/network imports
+// why: guards rule:memory-pack-contracts - catches missing exports, changed format constants, non-ASCII source bytes, or banned sqlite/network imports
 test('memory-pack exports expected constants and functions with pure ASCII source', () => {
 	assert.equal(MKPACK_FORMAT, 'mkpack-v1');
 	assert.equal(MAX_PACK_BYTES, 262_144);

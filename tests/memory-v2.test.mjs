@@ -34,7 +34,7 @@ import {
   assessL1Overflow,
 } from '../user/kit-tools/memory-v2.mjs';
 
-// why: catches drift in owner-locked Memory 2.0 trunk, branch, triage, or L1 overflow constants
+// why: guards rule:memory-v2-contracts - catches drift in owner-locked Memory 2.0 trunk, branch, triage, or L1 overflow constants
 test('constants match Memory 2.0 owner-locked limits', () => {
   assert.equal(TRUNK_MIN_BRANCHES, 6);
   assert.equal(TRUNK_MAX_BRANCHES, 10);
