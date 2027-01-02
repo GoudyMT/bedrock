@@ -24,9 +24,15 @@ export function runCodexMemoryHook(event = {}, opts = {}) {
 		},
 		{ ...opts, provider: PROVIDER },
 	);
+	const turn0Meta = {
+		...(res.turn0BadgeStrip ? { badges: res.turn0BadgeStrip } : {}),
+		...(res.sealCheck ? { sealStatus: res.sealStatus, sealCheck: res.sealCheck } : {}),
+	};
 	const output = res.bytes > 0
-		? { context: res.text, indicator: res.ch1, receipt: res.receipt }
-		: (res.seal ? { indicator: res.ch1, seal: res.seal } : {});
+		? { context: res.text, indicator: res.ch1, receipt: res.receipt, ...turn0Meta }
+		: (res.seal
+			? { indicator: res.ch1, seal: res.seal, ...turn0Meta }
+			: (Object.keys(turn0Meta).length > 0 ? { indicator: res.ch1, ...turn0Meta } : {}));
 	return { ...res, output };
 }
 

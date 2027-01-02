@@ -25,7 +25,21 @@ export function runClaudeMemoryHook(event = {}, opts = {}) {
 		{ ...opts, provider: PROVIDER },
 	);
 	let output = null;
-	if (res.bytes > 0 && (evName === 'UserPromptSubmit' || evName === 'PreToolUse' || evName === 'PreInvocation')) {
+	const isPromptEvent = evName === 'UserPromptSubmit' || evName === 'PreInvocation' || evName === 'SessionStart';
+	const badgeStrip = res.turn0BadgeStrip || '';
+	if (isPromptEvent && res.mode === 'enforce') {
+		const parts = [badgeStrip, res.bytes > 0 ? res.text : ''].filter(Boolean);
+		if (parts.length > 0) {
+			output = {
+				hookSpecificOutput: {
+					hookEventName: evName,
+					additionalContext: parts.join('\n'),
+					...(badgeStrip ? { badges: badgeStrip } : {}),
+					...(res.sealCheck ? { sealStatus: res.sealStatus, sealCheck: res.sealCheck } : {}),
+				},
+			};
+		}
+	} else if (res.bytes > 0 && evName === 'PreToolUse') {
 		output = {
 			hookSpecificOutput: {
 				hookEventName: evName,

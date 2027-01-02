@@ -32,7 +32,9 @@ export function runT3MemoryHook(event = {}, opts = {}) {
 		receipt: res.receipt,
 		mismatch: Boolean(res.mismatch),
 		rollbackLatchPath: null,
+		...(res.turn0BadgeStrip ? { badges: res.turn0BadgeStrip } : {}),
 		...(res.seal ? { seal: res.seal } : {}),
+		...(res.sealCheck ? { sealStatus: res.sealStatus, sealCheck: res.sealCheck } : {}),
 	};
 	return { ...res, output };
 }
