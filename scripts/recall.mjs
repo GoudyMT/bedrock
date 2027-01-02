@@ -2332,7 +2332,9 @@ export function checkHeadCiGreenForRecall({
           const prev = latestByName.get(x.name);
           if (!prev || Number(x.id || 0) >= Number(prev.id || 0)) latestByName.set(x.name, x);
         }
-        const runs = [...latestByName.values()];
+        // Exclude human-signoff check(s) that wait for the post-recall owner-approved PR label (never early signoff).
+        const HUMAN_SIGNOFF_CHECKS = new Set(['owner label for protected ' + 'paths']);
+        const runs = [...latestByName.values()].filter((x) => !HUMAN_SIGNOFF_CHECKS.has(String(x.name || '').trim().toLowerCase()));
         const completed = runs.filter((x) => x && x.status === 'completed');
         const hasKitTestsSuccess = completed.some((x) => /kit-tests/i.test(String(x.name || '')) && x.conclusion === 'success');
         const anyBad = runs.some((x) => x && (x.status !== 'completed' || (x.conclusion !== 'success' && x.conclusion !== 'skipped' && x.conclusion !== 'neutral')));

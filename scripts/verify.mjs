@@ -669,6 +669,44 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 	return results;
 }
 
+/**
+ * Triple-Regression P2 (v2.7.3 U2): runs scripts/ci-static-checks.mjs from the base commit copy
+ * (falling back to the checkout's own copy when absent in base). Returns status 'skip' when the
+ * script is not present in either location.
+ */
+export function ciStaticChecksRow(root, baseDir = null, baseRef = null) {
+	const id = 'ci-static-checks';
+	const script = scriptFor(baseDir, root, 'scripts/ci-static-checks.mjs');
+	if (!script) return { id, status: 'skip', output: '' };
+	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$|^GIT_(DIR|WORK_TREE|INDEX_FILE)$/.test(k))), KIT_MAP_OFF: '1', KIT_CHECK_ROOT: root };
+	// Checked against HEAD's committed tree when root is a git repo (what a push actually sends),
+	// matching build-fresh so unstaged working-tree edits (e.g. hook test stubs) do not pollute parity.
+	const hasHead = fs.existsSync(path.join(root, '.git')) && read(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).status === 0;
+	const runIn = (targetRoot, extraArgs = []) => spawnSync(process.execPath, [script, '--root', targetRoot, ...extraArgs], { cwd: targetRoot, env, encoding: 'utf8', timeout: 180000, maxBuffer: MAX_BUFFER, windowsHide: true });
+	const addedArgs = () => {
+		const ref = [baseRef, process.env.BASE_SHA, 'origin/main', 'main', 'master']
+			.find((r) => r && !String(r).startsWith('-') && read(root, ['rev-parse', '--verify', '--quiet', `${r}^{commit}`]).status === 0);
+		if (!ref) return [];
+		let diff = read(root, ['diff', '--name-only', '--diff-filter=A', `${ref}...HEAD`]);
+		if (diff.status !== 0) diff = read(root, ['diff', '--name-only', '--diff-filter=A', ref, 'HEAD']);
+		if (diff.status !== 0) return [];
+		const added = String(diff.stdout || '').split(/\r?\n/).map((f) => f.trim().replace(/\\/g, '/')).filter((f) => /\.(?:mjs|cjs|js)$/.test(f) && !f.startsWith('tests/')).sort();
+		return added.length ? ['--added', added.join(',')] : [];
+	};
+	const ran = hasHead
+		? kitTemp.withTemp('kit-ci-static-', (headDir) => {
+			unpackBase(root, 'HEAD', headDir, ['scripts', 'project', 'user', 'tests', '.github']);
+			return runIn(headDir, addedArgs());
+		})
+		: runIn(root);
+	const ok = ran.status === 0;
+	return {
+		id,
+		status: ok ? 'pass' : 'fail',
+		output: ok ? '' : `${ran.stdout || ''}${ran.stderr || ''}${ran.error ? ran.error.message : ''}`.slice(-4000),
+	};
+}
+
 /** CI's tracked-tree checks over this checkout; returns [{ id, status: 'pass'|'fail'|'skip', output }]. */
 function treeChecks(root, baseDir, base, opts = {}) {
 	// The kit's switches and a hook's git variables stay out of the checks; KIT_MAP_OFF keeps map vars from coming back.
@@ -739,6 +777,7 @@ function treeChecks(root, baseDir, base, opts = {}) {
 	simple('model-table', MODEL_TABLE, 'check', root);
 	simple('hold-check', 'user/kit-tools/hold-check.mjs', '.');
 	simple('spawn-check', 'scripts/spawn-check.mjs', '.');
+	results.push(ciStaticChecksRow(root, baseDir, base));
 	for (const row of deltaParityChecks(root, baseDir, base, opts)) {
 		if (row.id === 'rule-map') continue;
 		results.push(row);

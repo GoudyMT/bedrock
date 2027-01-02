@@ -1278,20 +1278,52 @@ test('every kit role runs the canary at its stop, and the project settings run t
 test('both guards run on every shell tool and block the call when they fail', () => {
   // T2: one entry runs the one guard process on every tool and blocks on failure (handoff item 26). Since V3 (1.25.1)
   // that entry is the launcher in the user settings (tests/guards-outside.test.mjs). Since v2.6.0 (#201), project
-  // settings.json may carry only the single narrow PreToolUse Skill -> kit-hook.cjs skill-gate hook with onFailure: block.
+  // settings.json may carry only the single narrow PreToolUse Skill -> kit-hook.cjs skill-gate hook with onFailure: block,
+  // using single-quoted inline command escaping (v2.7.3 U6) so Cursor CLI does not strip args.
   const pre = JSON.parse(read(path.resolve('project/.claude/settings.json'))).hooks.PreToolUse;
   assert.deepEqual(pre, [{
     matcher: 'Skill',
     hooks: [{
       type: 'command',
-      command: 'node',
-      args: ['{{PROJECT_DIR}}/.claude/kit-hook.cjs', 'skill-gate'],
+      command: "node '{{PROJECT_DIR}}/.claude/kit-hook.cjs' skill-gate",
       timeout: 10,
       onFailure: 'block',
     }],
   }]);
   const { routes } = require(path.resolve('project/.claude/guard.cjs'));
   for (const tool of ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']) for (const g of ['guard-delete.cjs', 'guard-outward.cjs']) assert.ok(routes(tool).includes(g), `${g} on ${tool}`);
+});
+
+// why: guards rule:kit-standards (v2.7.3 U6: project settings.json registers non-blocking PreCompact memory adapter and single-quoted inline commands without args)
+test('project settings.json wires non-blocking PreCompact memory hook and single-quoted inline commands', () => {
+  const s = JSON.parse(read(path.resolve('project/.claude/settings.json')));
+  const hooks = s.hooks || {};
+  const PRE_COMPACT_TIMEOUT_SEC = 30;
+  assert.deepEqual(hooks.PreCompact, [
+    {
+      hooks: [{
+        type: 'command',
+        command: "node '{{PROJECT_DIR}}/.claude/kit-hook.cjs' pre-compact",
+        timeout: PRE_COMPACT_TIMEOUT_SEC,
+      }],
+    },
+    {
+      hooks: [{
+        type: 'command',
+        command: "node '{{CLAUDE_HOME}}/kit-tools/memory-adapters/claude.mjs'",
+        timeout: 10,
+      }],
+    },
+  ]);
+  for (const [event, groups] of Object.entries(hooks)) {
+    for (const g of groups || []) {
+      for (const h of g.hooks || []) {
+        assert.equal(Object.hasOwn(h, 'args'), false, `${event} hook must inline args into command`);
+        assert.match(h.command, /^node '[^'"]+?'(?: [a-z-]+)?$/, `${event} hook must single-quote its script path`);
+        assert.equal(h.command.includes('"'), false, `${event} hook must not use double quotes`);
+      }
+    }
+  }
 });
 
 // why: guards rule:kit-standards

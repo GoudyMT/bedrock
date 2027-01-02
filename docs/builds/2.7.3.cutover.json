@@ -1,0 +1,12 @@
+{
+  "version": "2.7.3",
+  "baseSha": "bcd0237c844258bc30fb8d51e0af848509432707",
+  "liveBaseVersion": "2.7.2",
+  "defaultFlips": [],
+  "deprecatedFlags": [],
+  "rollbackLatchPath": null,
+  "requiredCmdUpdates": [
+    "Run install user from the v2.7.3 tag first, then install project in each repo to pick up base-copy CI static checks, 4-shard unit-lock planning, recall and test-tamper guards, Memory 2.0 seams, inline settings commands, and merge-gate CI parity."
+  ],
+  "noDefaultFlipReason": "All v2.7.3 crit-slate hardening, recall guards, test-tamper locks, and Memory 2.0 seams preserve existing default modes with rollbackLatchPath null."
+}

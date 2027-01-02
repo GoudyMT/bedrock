@@ -9,7 +9,7 @@ export const PROVIDER = 't3';
 
 export function runT3MemoryHook(event = {}, opts = {}) {
 	const src = event && typeof event === 'object' ? event : {};
-	const evName = String(src.event || src.hook_event_name || 'prompt');
+	const evName = String(src.event || src.hook_event_name || src.hookEventName || 'prompt');
 	const rawTurnId = src.turnId ?? src.turn_id;
 	const rawRole = src.role ?? src.agent_role ?? src.agentRole;
 	const rawToolName = src.tool_name ?? src.toolName;
@@ -18,7 +18,7 @@ export function runT3MemoryHook(event = {}, opts = {}) {
 			...src,
 			provider: PROVIDER,
 			event: evName,
-			session_id: src.threadId ?? src.session_id ?? '',
+			session_id: String(src.threadId || src.session_id || src.conversation_id || src.conversationId || ''),
 			...(rawTurnId !== undefined && rawTurnId !== null && String(rawTurnId) !== '' ? { turnId: String(rawTurnId) } : {}),
 			...(rawRole !== undefined && rawRole !== null && String(rawRole) !== '' ? { role: String(rawRole) } : {}),
 			...(rawToolName !== undefined && rawToolName !== null && String(rawToolName) !== '' ? { tool_name: String(rawToolName) } : {}),
@@ -32,6 +32,7 @@ export function runT3MemoryHook(event = {}, opts = {}) {
 		receipt: res.receipt,
 		mismatch: Boolean(res.mismatch),
 		rollbackLatchPath: null,
+		...(res.seal ? { seal: res.seal } : {}),
 	};
 	return { ...res, output };
 }

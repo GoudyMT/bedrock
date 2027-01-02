@@ -1209,17 +1209,28 @@ test('#224-C2: checkSecondSweepOwner passes only a TTY with no agent marker, unc
 	assert.equal(m.checkSecondSweepOwner({ isTTY: true, env: child }).ok, true, 'only the scrubbed child env would have passed');
 });
 
-// why: guards rule:security-standards and NG #308 - catches --second-sweep forwarded to the base or control arm, or dropped from the candidate and cues-off arms
-test('#224-C2: armChildArgs forwards --second-sweep to the candidate and cues-off arms only, never base or control', async () => {
+// why: guards rule:security-standards and NG #308 - catches --second-sweep forwarded to arm.isBase without host-TTY checkSecondSweepOwner() approval, ever forwarded to control/--no-kit, or dropped from candidate, cues-off, or owner-approved frozen-release base
+test('#224-C2: armChildArgs forwards --second-sweep to arm.isBase only after host-TTY checkSecondSweepOwner() passes, and never to control', async () => {
 	const m = await import('../scripts/recall-arms.mjs');
 	assert.equal(typeof m.armChildArgs, 'function', 'recall-arms.mjs exports armChildArgs');
 	const arm = (extra) => ({ name: 'x-lbl-1', script: 's.mjs', kit: '/k', ...extra });
+	const clean = { PATH: 'p' };
+	const ttyPass = m.checkSecondSweepOwner({ isTTY: true, env: clean });
+	const nonTtyFail = m.checkSecondSweepOwner({ isTTY: false, env: clean });
+	const agentFail = m.checkSecondSweepOwner({ isTTY: true, env: { ...clean, CLAUDECODE: '1' } });
+	assert.equal(ttyPass.ok, true, 'host TTY with no agent marker passes');
+	assert.equal(nonTtyFail.ok, false, 'non-TTY fails owner check');
+	assert.equal(agentFail.ok, false, 'agent marker fails owner check');
+
 	assert.deepEqual(m.armChildArgs(arm({})), ['s.mjs', 'x-lbl-1', '/k'], 'no flag, no forward');
 	assert.deepEqual(m.armChildArgs(arm({ secondSweep: true })), ['s.mjs', 'x-lbl-1', '/k', '--second-sweep'], 'the candidate arm gets the flag');
 	assert.deepEqual(m.armChildArgs(arm({ secondSweep: true, cuesOff: true })), ['s.mjs', 'x-lbl-1', '/k', '--second-sweep'], 'the cues-off arm gets the flag');
-	assert.equal(m.armChildArgs(arm({ secondSweep: true, isBase: true })).includes('--second-sweep'), false, 'the base arm never gets the flag');
-	const control = m.armChildArgs(arm({ secondSweep: true, kit: null, noKit: true }));
-	assert.equal(control.includes('--second-sweep'), false, 'the control arm never gets the flag');
+	assert.equal(m.armChildArgs(arm({ secondSweep: true, isBase: true })).includes('--second-sweep'), false, 'arm.isBase without host-TTY owner approval never gets the flag');
+	assert.equal(m.armChildArgs(arm({ secondSweep: true, isBase: true, secondSweepOwnerApproved: nonTtyFail.ok })).includes('--second-sweep'), false, 'arm.isBase with failed non-TTY owner check never gets the flag');
+	assert.equal(m.armChildArgs(arm({ secondSweep: true, isBase: true, secondSweepOwnerApproved: agentFail.ok })).includes('--second-sweep'), false, 'arm.isBase with failed agent-marker owner check never gets the flag');
+	assert.deepEqual(m.armChildArgs(arm({ secondSweep: true, isBase: true, secondSweepOwnerApproved: ttyPass.ok })), ['s.mjs', 'x-lbl-1', '/k', '--second-sweep'], 'arm.isBase gets --second-sweep shim only after host-TTY checkSecondSweepOwner() passes');
+	const control = m.armChildArgs(arm({ secondSweep: true, secondSweepOwnerApproved: ttyPass.ok, kit: null, noKit: true }));
+	assert.equal(control.includes('--second-sweep'), false, 'the control arm never gets the flag even when host-TTY check passed');
 	assert.ok(control.includes('--no-kit'), 'the control arm still gets --no-kit');
 	assert.deepEqual(m.armChildArgs(arm({ secondSweep: true, outDir: '/o', concurrency: 3 })), ['s.mjs', 'x-lbl-1', '/k', '--out-dir', '/o', '--concurrency', '3', '--second-sweep'], 'the flag rides after the other options');
 });
@@ -1272,4 +1283,175 @@ test('#224-C2: live --second-sweep exits 1 SECOND_SWEEP_LOCK before the login pr
 	const eRun = runWith(e, ['--preflight-only'], {});
 	assert.equal(eRun.status, 0, out(eRun));
 	assert.ok(!out(eRun).includes('secondSweep'));
+});
+
+// why: guards rule:security-standards - unified run-slot indexer catches .behave dirs, .ckpt.json, control-/cuesoff-, or KIT/reports/evals split-brain causing silent overwrite of paid runs
+test('U11: unified slot indexer counts .md, .behave, .ckpt.json, control-, and cuesoff- across outDir and KIT/reports/evals', async () => {
+	const m = await import('../scripts/recall-arms.mjs');
+	assert.equal(typeof m.scanDirsForArms, 'function', 'scanDirsForArms must be exported');
+	assert.equal(typeof m.nextNumber, 'function', 'nextNumber must be exported');
+	const tmp = kitTemp.makeTemp('recall-arms-u11-idx-');
+	const d1 = path.join(tmp, 'out');
+	const d2 = path.join(tmp, 'kit', 'reports', 'evals');
+	const d3 = path.join(tmp, 'rel', 'reports', 'evals');
+	for (const d of [d1, d2, d3]) fs.mkdirSync(d, { recursive: true });
+	const lbl = 'v273slot';
+
+	assert.equal(m.nextNumber(lbl, [d1, d2, d3]), 1, 'empty dirs start at 1');
+	fs.mkdirSync(path.join(d1, `cand-${lbl}-1.behave`));
+	fs.mkdirSync(path.join(d1, `base-${lbl}-1.behave`));
+	assert.equal(m.nextNumber(lbl, [d1, d2, d3]), 2, '.behave dirs increment to 2');
+
+	fs.writeFileSync(path.join(d2, `control-${lbl}-3.md`), 'x');
+	assert.equal(m.nextNumber(lbl, [d1, d2, d3]), 4, 'control-*.md in KIT/reports/evals increments to 4');
+
+	fs.writeFileSync(path.join(d3, `cuesoff-${lbl}-5.ckpt.json`), '{}');
+	assert.equal(m.nextNumber(lbl, [d1, d2, d3]), 6, 'cuesoff-*.ckpt.json in release evals increments to 6');
+
+	fs.mkdirSync(path.join(d1, `cand-${lbl}-7`));
+	assert.equal(m.nextNumber(lbl, [d1, d2, d3]), 8, 'bare directory without extension increments to 8');
+
+	fs.mkdirSync(path.join(d1, `slot-${lbl}-99.lockdir`));
+	fs.writeFileSync(path.join(d1, `cand-other${lbl}-50.md`), 'x');
+	assert.equal(m.nextNumber(lbl, [d1, d2, d3]), 8, 'lockdirs and decoy labels are ignored');
+
+	const scanned = m.scanDirsForArms({ outDir: d1, kitDir: path.join(tmp, 'kit'), releaseDir: path.join(tmp, 'rel') });
+	assert.equal(scanned.includes(path.resolve(d1)), true, 'scanDirsForArms includes outDir');
+	assert.equal(scanned.includes(path.resolve(d2)), true, 'scanDirsForArms always includes KIT/reports/evals');
+	assert.equal(scanned.includes(path.resolve(d3)), true, 'scanDirsForArms includes release/reports/evals');
+
+	// End-to-end: pre-existing .behave dirs in ctx.runs force the live runner to advance to n=4.
+	const label = LABEL();
+	const ctx = setup(label);
+	writeLogin(ctx, login(Date.now() + HOUR));
+	fs.mkdirSync(path.join(ctx.runs, `cand-${label}-1.behave`));
+	fs.mkdirSync(path.join(ctx.runs, `base-${label}-1.behave`));
+	fs.writeFileSync(path.join(ctx.runs, `control-${label}-2.md`), 'x');
+	fs.writeFileSync(path.join(ctx.runs, `cuesoff-${label}-3.ckpt.json`), '{}');
+	const res = runArms(ctx);
+	assert.equal(res.status, 0, out(res));
+	assert.equal(startOf(ctx, 'cand-')?.argv[0], `cand-${label}-4`, 'live runner advances past .behave/control/cuesoff');
+	assert.equal(startOf(ctx, 'base-')?.argv[0], `base-${label}-4`, 'live base arm matches slot n=4');
+});
+
+// why: guards rule:security-standards - canonical NTFS slot lockdir and pre-spawn overwrite refusal catches concurrent TOCTOU races, per-out-dir lock drift, stale lock leaks, and silent overwrites
+test('U11: canonical NTFS slot lockdir serializes runs, reclaims only stale dead locks, and checkPreSpawnOverwrite fails closed', async () => {
+	const m = await import('../scripts/recall-arms.mjs');
+	const tmp = kitTemp.makeTemp('recall-arms-u11-lock-');
+	assert.equal(typeof m.canonicalSlotLockRoot, 'function', 'canonicalSlotLockRoot must be exported');
+	const lockRoot = m.canonicalSlotLockRoot(tmp);
+	assert.equal(lockRoot, path.join(path.resolve(tmp), 'docs', 'evals', '.slot-locks'), 'canonical lock root is fixed under <repoRoot>/docs/evals/.slot-locks');
+
+	const runsDir = path.join(tmp, 'runs');
+	fs.mkdirSync(runsDir, { recursive: true });
+	const lbl = 'locktest';
+
+	// Live lock held by alive PID -> second acquire bumps to n=2.
+	assert.equal(typeof m.acquireSlotLock, 'function', 'acquireSlotLock must be exported');
+	const l1 = m.acquireSlotLock({ label: lbl, dirs: [runsDir], lockRoot, nowMs: 1_000_000 });
+	assert.equal(l1.ok, true);
+	assert.equal(l1.n, 1);
+	assert.equal(l1.lockDir, path.join(lockRoot, `slot-${lbl}-1.lockdir`));
+	const owner1 = JSON.parse(fs.readFileSync(path.join(l1.lockDir, 'owner.json'), 'utf8'));
+	assert.equal(owner1.pid, process.pid);
+	assert.equal(owner1.label, lbl);
+	assert.equal(owner1.n, 1);
+
+	const l2 = m.acquireSlotLock({ label: lbl, dirs: [runsDir], lockRoot, nowMs: 1_000_500 });
+	assert.equal(l2.ok, true);
+	assert.equal(l2.n, 2, 'concurrent acquire bumps n when slot 1 is held by an alive PID');
+	assert.equal(l2.reclaimedStale, false);
+
+	// Token-verified release: tampering owner.json token prevents deleting another owner's lock.
+	fs.writeFileSync(l2.ownerPath, JSON.stringify({ pid: process.pid, token: 'other-owner', label: lbl, n: 2, atMs: 1_000_500 }));
+	l2.release();
+	assert.equal(fs.existsSync(l2.lockDir), true, 'release refuses to delete a lockdir owned by another token');
+	fs.rmSync(l2.lockDir, { recursive: true, force: true });
+	l1.release();
+	assert.equal(fs.existsSync(l1.lockDir), false, 'release removes its own lockdir');
+
+	// Dead PID with age < 30s -> NOT reclaimed; bumps n.
+	const freshDeadDir = path.join(lockRoot, `slot-${lbl}-1.lockdir`);
+	fs.mkdirSync(freshDeadDir, { recursive: true });
+	fs.writeFileSync(path.join(freshDeadDir, 'owner.json'), JSON.stringify({ pid: 999999, token: 'dead-1', label: lbl, n: 1, atMs: 1_000_000 }));
+	const l3 = m.acquireSlotLock({ label: lbl, dirs: [runsDir], lockRoot, nowMs: 1_010_000, pidAlive: () => false });
+	assert.equal(l3.ok, true);
+	assert.equal(l3.n, 2, 'dead PID lock younger than 30s is not reclaimed');
+	assert.equal(l3.reclaimedStale, false);
+	l3.release();
+
+	// Dead PID with age >= 30s -> reclaimed and reuses n=1.
+	const l4 = m.acquireSlotLock({ label: lbl, dirs: [runsDir], lockRoot, nowMs: 1_030_000, pidAlive: () => false });
+	assert.equal(l4.ok, true);
+	assert.equal(l4.n, 1, 'stale dead PID lock >= 30s is reclaimed');
+	assert.equal(l4.reclaimedStale, true);
+	l4.release();
+
+	// Pre-spawn overwrite refusal checks exact name and <name>.* across scanned dirs.
+	assert.equal(typeof m.checkPreSpawnOverwrite, 'function', 'checkPreSpawnOverwrite must be exported');
+	assert.equal(m.checkPreSpawnOverwrite([`cand-${lbl}-1`, `base-${lbl}-1`], [runsDir]).ok, true);
+	fs.mkdirSync(path.join(runsDir, `base-${lbl}-1.behave`));
+	const hit = m.checkPreSpawnOverwrite([`cand-${lbl}-1`, `base-${lbl}-1`], [runsDir]);
+	assert.equal(hit.ok, false);
+	assert.equal(hit.code, 'OVERWRITE_REFUSED');
+	assert.match(hit.hit, /base-locktest-1\.behave$/);
+
+	// Live runner honors canonical <repoRoot>/docs/evals/.slot-locks even with custom KIT_RECALL_RUNS and cleans up its lockdir.
+	const liveLabel = LABEL();
+	const ctx = setup(liveLabel);
+	writeLogin(ctx, login(Date.now() + HOUR));
+	const repoLockRoot = m.canonicalSlotLockRoot(KIT_SOURCE);
+	fs.mkdirSync(repoLockRoot, { recursive: true });
+	const heldSlot1 = path.join(repoLockRoot, `slot-${liveLabel}-1.lockdir`);
+	fs.mkdirSync(heldSlot1, { recursive: false });
+	fs.writeFileSync(path.join(heldSlot1, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'live-peer', label: liveLabel, n: 1, atMs: Date.now() }));
+	try {
+		const res = runArms(ctx);
+		assert.equal(res.status, 0, out(res));
+		assert.equal(startOf(ctx, 'cand-')?.argv[0], `cand-${liveLabel}-2`, 'live runner bumped to n=2 while canonical slot-1 lockdir was held');
+		assert.equal(fs.existsSync(path.join(repoLockRoot, `slot-${liveLabel}-2.lockdir`)), false, 'live runner released its slot-2 lockdir on exit');
+	} finally {
+		fs.rmSync(heldSlot1, { recursive: true, force: true });
+	}
+});
+
+// why: guards rule:security-standards - multi-arm spend-cap preflight and EXIT_PREFLIGHT=4 catches half-burned pairs tripping PROVIDER_DAILY_SPEND_CAP mid-flight and undeclared EXIT_PREFLIGHT crashes
+test('U11: multi-arm spend-cap guard blocks over-cap runs at $0 with EXIT_PREFLIGHT=4 and --preflight-only missing login exits 4', async () => {
+	const m = await import('../scripts/recall-arms.mjs');
+	assert.equal(m.EXIT_PREFLIGHT, 4, 'EXIT_PREFLIGHT must equal 4');
+	assert.equal(m.estimateMultiArmSpendUsd(1, 17), 1.87, '1 arm * 17 * 0.11 = $1.87');
+	assert.equal(m.estimateMultiArmSpendUsd(2, 17), 3.74, '2 arms * 17 * 0.11 = $3.74 >= $3.50 observed');
+	assert.equal(m.estimateMultiArmSpendUsd(4, 17), 7.48, '4 arms * 17 * 0.11 = $7.48');
+
+	const under = m.checkMultiArmSpendCap({ provider: 'anthropic', armCount: 2, dailySpentUsd: 10, kitDir: KIT_SOURCE });
+	assert.equal(under.ok, true, '2 arms ($3.74) with $10 spent passes $25 daily / $10 run cap');
+
+	const overDaily = m.checkMultiArmSpendCap({ provider: 'anthropic', armCount: 2, dailySpentUsd: 22, kitDir: KIT_SOURCE });
+	assert.equal(overDaily.ok, false);
+	assert.equal(overDaily.code, 'PROVIDER_DAILY_SPEND_CAP');
+
+	const overRun = m.checkMultiArmSpendCap({ provider: 'anthropic', armCount: 6, dailySpentUsd: 0, kitDir: KIT_SOURCE });
+	assert.equal(overRun.ok, false);
+	assert.equal(overRun.code, 'PROVIDER_RUN_SPEND_CAP');
+
+	// End-to-end: seeded ~/.kit-telemetry/recall-spend.jsonl at $22.00 blocks 2-arm run ($3.74 -> $25.74 > $25) with exit 4 and 0 arms spawned.
+	const ctx = setup(LABEL());
+	writeLogin(ctx, login(Date.now() + HOUR));
+	const telemDir = path.join(ctx.home, '.kit-telemetry');
+	fs.mkdirSync(telemDir, { recursive: true });
+	fs.writeFileSync(path.join(telemDir, 'recall-spend.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), provider: 'anthropic', usd: 22.0 })}\n`);
+	const blocked = runArms(ctx);
+	assert.equal(blocked.status, m.EXIT_PREFLIGHT, `over daily spend cap must exit 4\n${out(blocked)}`);
+	assert.match(blocked.stderr, /PROVIDER_DAILY_SPEND_CAP/, 'stderr reports PROVIDER_DAILY_SPEND_CAP');
+	assert.deepEqual(armsStarted(ctx), [], '0 arms started when spend cap blocks preflight');
+
+	// End-to-end: --preflight-only with missing probe login exits 4 (EXIT_PREFLIGHT) cleanly without ReferenceError.
+	const preCtx = setup(LABEL());
+	const preEnv = { ...process.env, HOME: preCtx.home, USERPROFILE: preCtx.home, KIT_RECALL_SCRIPT: preCtx.stub, STUB_DIR: preCtx.stubDir };
+	delete preEnv.CLAUDE_CONFIG_DIR;
+	delete preEnv.KIT_CLAUDE_HOME;
+	const preRes = spawnSync(process.execPath, [RUNNER, preCtx.label, '--release', preCtx.release, '--probe', preCtx.probe, '--preflight-only'], { encoding: 'utf8', env: preEnv, timeout: 60000 });
+	assert.equal(preRes.status, m.EXIT_PREFLIGHT, `--preflight-only with missing probe login must exit 4\n${out(preRes)}`);
+	assert.match(preRes.stderr, /no probe login file/, 'stderr reports missing probe login');
+	assert.deepEqual(armsStarted(preCtx), [], '0 arms started on preflight failure');
 });

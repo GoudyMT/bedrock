@@ -10,6 +10,7 @@ export function runGenericMemoryHook(event = {}, opts = {}) {
 	const src = event && typeof event === 'object' ? event : {};
 	const safeOpts = opts && typeof opts === 'object' ? opts : {};
 	const provider = String(safeOpts.provider || src.provider || PROVIDER).trim().toLowerCase() || PROVIDER;
+	const evName = String(src.event || src.hook_event_name || src.hookEventName || 'prompt');
 	const rawTurnId = src.turnId ?? src.turn_id;
 	const rawRole = src.role ?? src.agent_role ?? src.agentRole;
 	const rawToolName = src.tool_name ?? src.toolName;
@@ -17,6 +18,8 @@ export function runGenericMemoryHook(event = {}, opts = {}) {
 		{
 			...src,
 			provider,
+			event: evName,
+			session_id: String(src.session_id || src.conversation_id || src.conversationId || ''),
 			...(rawTurnId !== undefined && rawTurnId !== null && String(rawTurnId) !== '' ? { turnId: String(rawTurnId) } : {}),
 			...(rawRole !== undefined && rawRole !== null && String(rawRole) !== '' ? { role: String(rawRole) } : {}),
 			...(rawToolName !== undefined && rawToolName !== null && String(rawToolName) !== '' ? { tool_name: String(rawToolName) } : {}),
@@ -25,7 +28,7 @@ export function runGenericMemoryHook(event = {}, opts = {}) {
 	);
 	const output = res.bytes > 0
 		? { provider: res.provider, indicator: res.ch1, context: res.text, receipt: res.receipt }
-		: { provider: res.provider, indicator: res.ch1, context: '' };
+		: { provider: res.provider, indicator: res.ch1, context: '', ...(res.seal ? { seal: res.seal } : {}) };
 	return { ...res, output };
 }
 

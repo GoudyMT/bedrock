@@ -99,9 +99,9 @@
       "rule": "dual-horizon",
       "home": "standards/evidence-and-failures.md",
       "source": "rules/evidence-and-failures.md",
-      "when": "\\btemporary (?:fix|solution|workaround)\\b|\\bquick fix\\b|\\bshort-?term (?:vs\\.?|versus|or) long-?term\\b|\\bend-?state\\b|\\brework cost\\b",
+      "when": "\\btemporary (?:fix|solution|workaround|patch|hack|pick|choice|option|approach)\\b|\\bquick (?:fix|workaround|hack|patch)\\b|\\bshort[- ]term\\b|\\blong[- ]term\\b|\\bcurrent[- ]version\\b|\\bend[- ]state\\b|\\brework cost\\b|\\bdual[- ]horizon\\b|\\baccepted debt\\b|\\btemporary-?fix gate\\b|\\b(?:future|later) version\\b",
       "quotes": [
-        "**Temporary-fix gate:** name the robust built-once option and quantify the delta",
+        "**Temporary-fix gate:** name the robust built-once option and quantify the delta (work now vs the later forced change + risk); temporary only when robustness is disproportionate AND the later change cheap, isolated and non-compounding - recorded as debt with its retirement trigger; otherwise robust.",
         "A pick a future version will FORCE to change is TEMPORARY; \"durable\" is defended by its mechanism."
       ]
     },

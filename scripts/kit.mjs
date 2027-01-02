@@ -874,21 +874,22 @@ const readRecord = (home, projectDir) => {
  * Returns:
  *     the sha256 of each shim, by hook name
  */
-export function writeShims(home, hooks, proj) {
+export function writeShims(home, hooks, proj, nodePath = process.execPath) {
   fs.mkdirSync(hooks, { recursive: true });
   const launcher = toPosix(path.join(home, 'kit-tools', 'kit-launch.cjs'));
+  const node = launch.stableNodePath(nodePath);
   // Single quotes, so no $, backtick or quote in a folder name is read by the shell (the 1.25.1 sweep); NODE_OPTIONS
   // cleared and node's own folder first, as the launcher's own entry does.
   const q = launch.shq;
   const head = ['#!/bin/sh', '# The kit\'s hook shim (V3): the guard files are checked from outside the project before the project\'s hook runs.',
-    'NODE_OPTIONS=; export NODE_OPTIONS', `PATH=${q(launch.shellDir(path.dirname(process.execPath)))}:"$PATH"; export PATH`];
+    'NODE_OPTIONS=; export NODE_OPTIONS', `PATH=${q(launch.shellDir(path.dirname(node)))}:"$PATH"; export PATH`];
   for (const name of [...GIT_HOOKS, ...OTHER_HOOKS]) {
     const own = `${proj}/.githooks/${name}`;
     // Every shim that runs a project hook checks the guard files first (B19): a branch that carries a new hook would
     // otherwise run it in the same checkout that wrote it. The launcher then hands back a copy of the hook written from
     // the bytes it checked, and that copy runs, never the project's file read again (C11). A shim with no project hook
     // to run exits at once.
-    const checkFirst = `run=$(${q(launch.shellDir(process.execPath))} ${q(launcher)} git-hook ${q(proj)} ${name} </dev/null) || exit 1`;
+    const checkFirst = `run=$(${q(launch.shellDir(node))} ${q(launcher)} git-hook ${q(proj)} ${name} </dev/null) || exit 1`;
     // A launcher from before C11 (1.26.0) checks and prints no copy: the shim names the fix, never runs exec "" (K4).
     const older = `[ -n "$run" ] || { echo "Kit: the kit in the Claude folder is older than this project's; run kit.mjs install user from the release copy, then try again." >&2; exit 1; }`;
     const body = GIT_HOOKS.includes(name) ? [
@@ -915,7 +916,7 @@ function writeGuardRecord(ctx, kitInfo, files, keys, prev, isHost, skipped) {
   const dir = guardDir(ctx.home, ctx.projectDir);
   const hooks = path.join(dir, 'hooks');
   const proj = toPosix(path.resolve(ctx.projectDir));
-  writeShims(ctx.home, hooks, proj);
+  writeShims(ctx.home, hooks, proj, ctx.nodePath || process.execPath);
   // A guard file the kit did not write (a host's own tracked hook it skipped) is recorded as it is, so a swap of it
   // still holds every call.
   // A host's own guard file is recorded as it stands the first time; after that a change to it stays held, even through
@@ -1138,13 +1139,20 @@ export function retentionPeriodFaults(home, { minDays = 180 } = {}) {
   return [];
 }
 
+function hookCommandText(h) {
+  if (!h || typeof h !== 'object') return '';
+  const parts = [typeof h.command === 'string' ? h.command : '', ...(Array.isArray(h.args) ? h.args.map(String) : [])];
+  return parts.join(' ').replace(/'\\''/g, "'").replace(/\\\\/g, '/').replace(/\\/g, '/');
+}
+
 /** The env-clearing line that starts a launcher through kit-start.cjs beside it (U1, v1.56.0). */
 function startLine(launcher, nodePath, mode = '') {
   const start = toPosix(path.join(path.dirname(launcher), 'kit-start.cjs'));
-  return `NODE_OPTIONS= ${launch.shq(launch.shellDir(nodePath))} ${launch.shq(start)} ${launch.shq(toPosix(launcher))}${mode ? ` ${mode}` : ''}`;
+  const stableNode = launch.stableNodePath(nodePath);
+  return `NODE_OPTIONS= ${launch.shq(launch.shellDir(stableNode))} ${launch.shq(start)} ${launch.shq(toPosix(launcher))}${mode ? ` ${mode}` : ''}`;
 }
 
-function wireGate(home, dryRun, lead, { setModel = false, claudeVersion = null, shellOffByKit = false } = {}) {
+function wireGate(home, dryRun, lead, { setModel = false, claudeVersion = null, shellOffByKit = false, nodePath = process.execPath } = {}) {
   const file = path.join(home, 'settings.json');
   let settings = {};
   if (fs.existsSync(file)) {
@@ -1156,7 +1164,7 @@ function wireGate(home, dryRun, lead, { setModel = false, claudeVersion = null, 
   // loads (a settings env reaches every hook); kit-start.cjs holds itself and the launcher to the install record and
   // denies a call no guard answered. An entry of an older form is replaced, never kept beside the new one.
   const launcher = path.join(home, 'kit-tools', 'kit-launch.cjs');
-  const node = process.execPath;
+  const node = launch.stableNodePath(nodePath);
   const skillShell = skillShellHookSupported(claudeVersion);
   const gate = { type: 'command', command: 'node', args: [toPosix(path.join(home, 'kit-hooks', 'kit-gate.cjs'))], timeout: 10 };
   const wants = [
@@ -1173,7 +1181,7 @@ function wireGate(home, dryRun, lead, { setModel = false, claudeVersion = null, 
   if (skillShell) wants.push(['PreSkillShellCommand', 'kit-launch.cjs', { matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: startLine(launcher, node, 'skill-shell'), timeout: 10, onFailure: 'block' }] }]);
   const before = JSON.stringify(settings);
   for (const [event, file, entry] of wants) {
-    const named = (h) => [h.command, ...(h.args || [])].join(' ').includes(file);
+    const named = (h) => hookCommandText(h).includes(file);
     const list = ((settings.hooks ||= {})[event] ||= []);
     if (file === 'kit-gate.cjs' && event === 'UserPromptSubmit') {
       if (!list.some((e) => (e.hooks || []).some(named))) list.push(entry);
@@ -1183,7 +1191,7 @@ function wireGate(home, dryRun, lead, { setModel = false, claudeVersion = null, 
     settings.hooks[event] = [...list.filter((e) => !(e.hooks || []).some(named)), entry];
   }
   if (!skillShell) {
-    const named = (h) => [h.command, ...(h.args || [])].join(' ').includes('kit-launch.cjs');
+    const named = (h) => hookCommandText(h).includes('kit-launch.cjs');
     const left = (settings.hooks.PreSkillShellCommand || []).filter((e) => !(e.hooks || []).some(named));
     if (left.length) settings.hooks.PreSkillShellCommand = left; else delete settings.hooks.PreSkillShellCommand;
     // Only the kit's own switch is remembered: one the owner had set is theirs, and stays after an upgrade.
@@ -1706,7 +1714,8 @@ export function install(ctx) {
     if (Object.keys(owed).length) out.owed = owed;
     if (limitsOffered.length) out.limitsOffered = limitsOffered;
     // The node the launcher entry names (V3): kept here so status and the launcher can check the entry is the one written.
-    if (ctx.target === 'user') out.node = toPosix(process.execPath);
+    const stableNode = launch.stableNodePath(ctx.nodePath || process.execPath);
+    if (ctx.target === 'user') out.node = toPosix(stableNode);
     // SPOF-08: the folder of the git that answered, for the pinned PATH of guard children.
     const git = ctx.target === 'user' ? verifiedProgram('git') : null;
     if (git) out.gitDir = toPosix(path.dirname(git.file));
@@ -1725,7 +1734,7 @@ export function install(ctx) {
     fs.writeFileSync(stampPath, JSON.stringify(out, null, 2) + '\n');
     if (ctx.target === 'user') writeKitSource(ctx.home, ctx.kit);
     if (ctx.target === 'user') {
-      const { gate, shellOffByKit } = wireGate(ctx.home, ctx.dryRun, kitInfo.config.steps?.lead, { setModel: ctx.setModel === true, claudeVersion: (ctx.claudeVersion || installedClaudeVersion)(), shellOffByKit: stamp.disableSkillShellByKit === true });
+      const { gate, shellOffByKit } = wireGate(ctx.home, ctx.dryRun, kitInfo.config.steps?.lead, { setModel: ctx.setModel === true, claudeVersion: (ctx.claudeVersion || installedClaudeVersion)(), shellOffByKit: stamp.disableSkillShellByKit === true, nodePath: stableNode });
       if (gate !== 'added' && gate !== 'present') skipped.push({ file: 'settings.json', reason: gate });
       if (shellOffByKit !== Boolean(out.disableSkillShellByKit)) {
         if (shellOffByKit) out.disableSkillShellByKit = true; else delete out.disableSkillShellByKit;
@@ -1760,7 +1769,7 @@ export function install(ctx) {
           skipped.push({ file: `kit-guard/${n}`, reason: `${toPosix(path.resolve(rec.projectDir))} runs an older kit, so its git hook shims stay as they are; run install project there to bring them up to this release` });
           continue;
         }
-        rec.shims = writeShims(ctx.home, path.join(ctx.home, 'kit-guard', n, 'hooks'), toPosix(path.resolve(rec.projectDir)));
+        rec.shims = writeShims(ctx.home, path.join(ctx.home, 'kit-guard', n, 'hooks'), toPosix(path.resolve(rec.projectDir)), stableNode);
         fs.writeFileSync(recFile, JSON.stringify(rec, null, 2) + '\n');
       }
     }
@@ -1843,7 +1852,7 @@ function unwireGate(home, shellOffByKit) {
   const file = path.join(home, 'settings.json');
   let text, settings;
   try { text = fs.readFileSync(file, 'utf8'); settings = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { return; }
-  const named = (h) => /\/kit-(tools\/kit-(launch|start)|hooks\/kit-gate)\.cjs/.test([h.command, ...(h.args || [])].join(' ').replace(/\\/g, '/'));
+  const named = (h) => /(?:^|[\s'"/])kit-(tools\/kit-(launch|start)|hooks\/kit-gate)\.cjs(?=$|[\s'"])/.test(hookCommandText(h));
   for (const [event, list] of Object.entries(settings.hooks || {})) {
     if (!Array.isArray(list)) continue;
     const left = list.map((e) => ({ ...e, hooks: (e.hooks || []).filter((h) => !named(h)) })).filter((e) => e.hooks.length);
@@ -1904,10 +1913,17 @@ function writeKitSource(home, kit) {
   if (top.status !== 0 || common.status !== 0) return;
   const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
   if (!same(top.stdout.trim(), kit)) return;
+  const head = git('rev-parse', 'HEAD');
+  const rootCommit = head.status === 0 && /^[0-9a-f]{40}$/i.test(head.stdout.trim()) ? head.stdout.trim() : null;
+  const payload = {
+    sourceRoot: toPosix(path.resolve(kit)),
+    gitCommonDir: toPosix(path.resolve(common.stdout.trim())),
+    ...(rootCommit ? { rootCommit } : {}),
+  };
   const file = path.join(home, 'kit-tools', 'kit-source.json');
   const tmp = file + '.tmp-' + process.pid;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(tmp, JSON.stringify({ sourceRoot: toPosix(path.resolve(kit)), gitCommonDir: toPosix(path.resolve(common.stdout.trim())) }, null, 2) + '\n');
+  fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n');
   fs.renameSync(tmp, file);
 }
 

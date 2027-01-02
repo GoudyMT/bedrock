@@ -144,7 +144,8 @@
    "scripts": [],
    "tests": [
     "tests/kit-recall.test.mjs",
-    "tests/kit-rules.test.mjs"
+    "tests/kit-rules.test.mjs",
+    "tests/router-recall-gate.test.mjs"
    ],
    "workflows": []
   },
@@ -196,6 +197,7 @@
    "tests": [
     "tests/agy-adapter.test.mjs",
     "tests/ci-install-check-pool.test.mjs",
+    "tests/ci-static-checks.test.mjs",
     "tests/ci-workflows.test.mjs",
     "tests/closeout.test.mjs",
     "tests/comment-label.test.mjs",
@@ -332,7 +334,8 @@
    "scripts": [],
    "tests": [
     "tests/horizon-trigger.test.mjs",
-    "tests/plan-check.test.mjs"
+    "tests/plan-check.test.mjs",
+    "tests/router-recall-gate.test.mjs"
    ],
    "workflows": []
   },
@@ -643,7 +646,8 @@
    ],
    "tests": [
     "tests/agents-cold-start.test.mjs",
-    "tests/preview-test-audit.test.mjs"
+    "tests/preview-test-audit.test.mjs",
+    "tests/router-recall-gate.test.mjs"
    ],
    "workflows": []
   },
@@ -692,6 +696,7 @@
     "tests/link-scan.test.mjs",
     "tests/live-snapshot.test.mjs",
     "tests/lock-core.test.mjs",
+    "tests/memory-adapters.test.mjs",
     "tests/memory-contrib.test.mjs",
     "tests/memory-curator.test.mjs",
     "tests/memory-hook-core.test.mjs",
@@ -729,6 +734,7 @@
     "tests/tool-helpers.test.mjs",
     "tests/v262-seam-adversarial.test.mjs",
     "tests/vendor-parity.test.mjs",
+    "tests/verify-ci-parity.test.mjs",
     "tests/what-holds.test.mjs",
     "tests/why-at-write.test.mjs",
     "tests/worker.test.mjs"
@@ -832,6 +838,7 @@
     "user/kit-tools/judgment-guard.mjs"
    ],
    "tests": [
+    "tests/agy-adapter.test.mjs",
     "tests/judgment-guard.test.mjs",
     "tests/kit-recall.test.mjs",
     "tests/kit-rules.test.mjs",

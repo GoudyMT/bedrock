@@ -24,7 +24,7 @@ that rule in the file named. To search, look for your words in the Rule and Also
 | fix-round-limit | Fix Round Limit | `standards/evidence-and-failures.md` | fix round, two rounds, retry limit, ci fix limit, triage card, loop halts |
 | instruments-and-evals | Instruments and Evals | `standards/evidence-and-failures.md` | eval, benchmark, measurement, harness, results, probe, experiment, investigation scope |
 | anti-hallucination | Anti-Hallucination Discipline (Standing) | `standards/evidence-and-failures.md` | guess, verify, invented, made up, re-read claims, numbers, counts, metrics, surprising results, fact check, verify a document, report, explainer, diagram accuracy |
-| dual-horizon | Dual-Horizon Recommendations | `standards/evidence-and-failures.md` | short term, long term, rework cost, simple, simpler, over-engineering, goal, purpose, mechanism, success criteria, define done, measurable |
+| dual-horizon | Dual-Horizon Recommendations | `standards/evidence-and-failures.md` | short term, long term, rework cost, simple, simpler, over-engineering, goal, purpose, mechanism, success criteria, define done, measurable, design, fit, current-version, end-state, judge, recommend |
 | re-plan-on-failure | Re-Plan on Failure | `standards/evidence-and-failures.md` | plan failed, replan, pivot, change direction, justify |
 | pre-commit | Pre-Commit Discipline | `.claude/rules/git-and-release.md` | before commit, commit checks, staged |
 | commit-message-format | Commit Message Format | `.claude/rules/git-and-release.md` | commit message, subject line, type |

@@ -366,7 +366,7 @@ export function extractVerbatimQuote(sectionLines, maxBytes = MAX_STAGE2_QUOTE_B
     : trimmedPrimaryParts[0];
   const minPrimaryBytes = Buffer.byteLength(firstPrimarySent, 'utf8');
 
-  // Independently check critical guard clauses: never, security, stop, never granted, superseded, temp files
+  // Independently check critical guard clauses: never, security, stop, never granted, superseded, temp files, refuses, temporary
   const independentPatterns = [
     { key: 'never', re: /\bnever\b/i },
     { key: 'security', re: /\bsecurity\b/i },
@@ -375,6 +375,7 @@ export function extractVerbatimQuote(sectionLines, maxBytes = MAX_STAGE2_QUOTE_B
     { key: 'superseded', re: /\bsuperseded\b/i },
     { key: 'temp-files', re: /\btemp files\b/i },
     { key: 'refuses', re: /\brefuses\b/i },
+    { key: 'temporary', re: /\btemporary\b/i },
   ];
 
   const operativeParas = paragraphs.filter((p) => !isWhy(p));

@@ -77,15 +77,15 @@ test('Non-Negotiable Rule 7 is the #213 rewrite once in agents-head.md and proje
 });
 
 // why: guards rule:size-budgets (#199, #224-C1): project/AGENTS.md stays <= 20,000 B in both LF and CRLF, agents-head.md stays <= 4,822 B, and the baseline matches
-test('project/AGENTS.md is 19,952 B in LF, agents-head.md is 4,822 B, and the size baseline records 19,952 B', () => {
+test('project/AGENTS.md is 19,818 B in LF, agents-head.md is 4,763 B, and the size baseline records 19,818 B', () => {
 	const lfText = read('project/AGENTS.md');
 	const lfBytes = Buffer.byteLength(lfText, 'utf8');
 	const crlfBytes = Buffer.byteLength(lfText.replace(/\n/g, '\r\n'), 'utf8');
 	const headBytesNow = Buffer.byteLength(read('rules/_parts/agents-head.md'), 'utf8');
-	assert.equal(lfBytes, 19796, `AGENTS.md LF ${lfBytes}B must equal 19,796B`);
-	assert.equal(crlfBytes, 19970, `AGENTS.md CRLF ${crlfBytes}B must equal 19,970B`);
-	assert.equal(headBytesNow, 4745, `agents-head.md LF ${headBytesNow}B must equal 4,745B`);
-	assert.equal(JSON.parse(read('project/.kit/size-baseline.json')).files['project/AGENTS.md'], 19796);
+	assert.equal(lfBytes, 19818, `AGENTS.md LF ${lfBytes}B must equal 19,818B`);
+	assert.equal(crlfBytes, 19992, `AGENTS.md CRLF ${crlfBytes}B must equal 19,992B`);
+	assert.equal(headBytesNow, 4763, `agents-head.md LF ${headBytesNow}B must equal 4,763B`);
+	assert.equal(JSON.parse(read('project/.kit/size-baseline.json')).files['project/AGENTS.md'], 19818);
 });
 
 // why: guards rule:kit-standards (#199): the kit repo's standards/INDEX.md lists every rule, as AGENTS.md and the README say, with its own adapter row first

@@ -140,11 +140,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "{{PROJECT_DIR}}/.claude/kit-hook.cjs",
-              "session-start"
-            ],
+            "command": "node '{{PROJECT_DIR}}/.claude/kit-hook.cjs' session-start",
             "timeout": 30
           }
         ]
@@ -155,12 +151,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "{{PROJECT_DIR}}/.claude/kit-hook.cjs",
-              "pre-compact"
-            ],
+            "command": "node '{{PROJECT_DIR}}/.claude/kit-hook.cjs' pre-compact",
             "timeout": 30
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node '{{CLAUDE_HOME}}/kit-tools/memory-adapters/claude.mjs'",
+            "timeout": 10
           }
         ]
       }
@@ -170,11 +171,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "{{PROJECT_DIR}}/.claude/kit-hook.cjs",
-              "prompt"
-            ],
+            "command": "node '{{PROJECT_DIR}}/.claude/kit-hook.cjs' prompt",
             "timeout": 10
           }
         ]
@@ -183,10 +180,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "{{CLAUDE_HOME}}/kit-tools/memory-adapters/claude.mjs"
-            ],
+            "command": "node '{{CLAUDE_HOME}}/kit-tools/memory-adapters/claude.mjs'",
             "timeout": 10
           }
         ]
@@ -198,11 +192,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "{{PROJECT_DIR}}/.claude/kit-hook.cjs",
-              "skill-gate"
-            ],
+            "command": "node '{{PROJECT_DIR}}/.claude/kit-hook.cjs' skill-gate",
             "timeout": 10,
             "onFailure": "block"
           }
@@ -214,10 +204,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "{{CLAUDE_HOME}}/kit-tools/memory-adapters/claude.mjs"
-            ],
+            "command": "node '{{CLAUDE_HOME}}/kit-tools/memory-adapters/claude.mjs'",
             "timeout": 10,
             "async": true
           }
@@ -229,10 +216,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "{{CLAUDE_HOME}}/kit-tools/memory-adapters/claude.mjs"
-            ],
+            "command": "node '{{CLAUDE_HOME}}/kit-tools/memory-adapters/claude.mjs'",
             "timeout": 10
           }
         ]

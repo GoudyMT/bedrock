@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 520" role="img" aria-labelledby="title desc">
+  <title id="title">Bedrock 2.7.3 Overview</title>
+  <desc id="desc">Hub diagram showing how Bedrock 2.7.3 connects trusted safety checks, tamper and budget locks, shared memory handoffs, and clean session starts.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f7f9fc; }
+      .card { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1; }
+      .hub { fill: #1e293b; stroke: #0f172a; stroke-width: 1.5; }
+      .hub-ring { fill: none; stroke: #38bdf8; stroke-width: 1.5; stroke-dasharray: 6 4; }
+      .pill-blue { fill: #e0f2fe; stroke: #7dd3fc; stroke-width: 1; }
+      .pill-rose { fill: #ffe4e6; stroke: #fda4af; stroke-width: 1; }
+      .pill-green { fill: #dcfce7; stroke: #86efac; stroke-width: 1; }
+      .pill-amber { fill: #fef3c7; stroke: #fcd34d; stroke-width: 1; }
+      .link { fill: none; stroke: #64748b; stroke-width: 1.75; }
+      .dot-blue { fill: #0284c7; }
+      .dot-rose { fill: #e11d48; }
+      .dot-green { fill: #16a34a; }
+      .dot-amber { fill: #d97706; }
+      .h1 { font-family: system-ui, -apple-system, sans-serif; font-size: 23px; font-weight: 700; fill: #0f172a; }
+      .sub { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; fill: #475569; }
+      .tag { font-family: system-ui, -apple-system, sans-serif; font-size: 11px; font-weight: 700; fill: #0f172a; }
+      .ctitle { font-family: system-ui, -apple-system, sans-serif; font-size: 15px; font-weight: 700; fill: #0f172a; }
+      .body { font-family: system-ui, -apple-system, sans-serif; font-size: 12px; fill: #334155; }
+      .hub-title { font-family: system-ui, -apple-system, sans-serif; font-size: 17px; font-weight: 700; fill: #f8fafc; }
+      .hub-body { font-family: system-ui, -apple-system, sans-serif; font-size: 12px; fill: #cbd5e1; }
+      .foot-box { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1; }
+      .foot { font-family: system-ui, -apple-system, sans-serif; font-size: 12px; fill: #334155; }
+    </style>
+    <marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1000" height="520" rx="12"/>
+
+  <text class="h1" x="40" y="46">Bedrock 2.7.3 Overview</text>
+  <text class="sub" x="40" y="70">Four connected protections keep checks trustworthy, safety tests locked, memory shared, and every session clean.</text>
+
+  <path class="link" d="M 320 172 C 365 172, 375 215, 405 225" marker-end="url(#tip)"/>
+  <path class="link" d="M 680 172 C 635 172, 625 215, 595 225" marker-end="url(#tip)"/>
+  <path class="link" d="M 320 352 C 365 352, 375 305, 405 295" marker-end="url(#tip)"/>
+  <path class="link" d="M 680 352 C 635 352, 625 305, 595 295" marker-end="url(#tip)"/>
+
+  <rect class="card" x="40" y="100" width="280" height="144" rx="10"/>
+  <rect class="pill-blue" x="58" y="116" width="118" height="22" rx="5"/>
+  <text class="tag" x="68" y="131">1. Safety Checks</text>
+  <text class="ctitle" x="58" y="162">Trusted Main-Copy Checks</text>
+  <text class="body" x="58" y="185">Runs checks from the verified main copy</text>
+  <text class="body" x="58" y="203">Splits parallel work into four safe lanes</text>
+  <text class="body" x="58" y="221">Syncs live check status before landing</text>
+  <circle class="dot-blue" cx="320" cy="172" r="5"/>
+
+  <rect class="card" x="680" y="100" width="280" height="144" rx="10"/>
+  <rect class="pill-rose" x="698" y="116" width="124" height="22" rx="5"/>
+  <text class="tag" x="708" y="131">2. Tamper Locks</text>
+  <text class="ctitle" x="698" y="162">Test and Budget Guards</text>
+  <text class="body" x="698" y="185">Locks safety tests across all edit tools</text>
+  <text class="body" x="698" y="203">Blocks accidental overwrites on runs</text>
+  <text class="body" x="698" y="221">Stops runs before spending limits break</text>
+  <circle class="dot-rose" cx="680" cy="172" r="5"/>
+
+  <rect class="hub" x="410" y="192" width="180" height="136" rx="14"/>
+  <rect class="hub-ring" x="418" y="200" width="164" height="120" rx="10"/>
+  <text class="hub-title" x="436" y="238">Bedrock 2.7.3</text>
+  <text class="hub-body" x="436" y="264">One trusted workflow</text>
+  <text class="hub-body" x="436" y="284">Five shared tools</text>
+  <text class="hub-body" x="436" y="304">Zero extra packages</text>
+
+  <rect class="card" x="40" y="280" width="280" height="144" rx="10"/>
+  <rect class="pill-green" x="58" y="296" width="132" height="22" rx="5"/>
+  <text class="tag" x="68" y="311">3. Memory Layer</text>
+  <text class="ctitle" x="58" y="342">Shared Memory Handoffs</text>
+  <text class="body" x="58" y="365">Connects five tools to one shared layer</text>
+  <text class="body" x="58" y="383">Saves short handoff notes before resets</text>
+  <text class="body" x="58" y="401">Surfaces relevant notes on vague prompts</text>
+  <circle class="dot-green" cx="320" cy="352" r="5"/>
+
+  <rect class="card" x="680" y="280" width="280" height="144" rx="10"/>
+  <rect class="pill-amber" x="698" y="296" width="124" height="22" rx="5"/>
+  <text class="tag" x="708" y="311">4. Clean Starts</text>
+  <text class="ctitle" x="698" y="342">Reliable Session Starts</text>
+  <text class="body" x="698" y="365">Gives each session a clean baseline</text>
+  <text class="body" x="698" y="383">Keeps wrap-up actions non-blocking</text>
+  <text class="body" x="698" y="401">Uses a stable launch path on restarts</text>
+  <circle class="dot-amber" cx="680" cy="352" r="5"/>
+
+  <rect class="foot-box" x="40" y="450" width="920" height="44" rx="8"/>
+  <text class="foot" x="58" y="477">Outcome: every change is checked from a trusted baseline, guarded against test weakening, and backed by smooth handoffs.</text>
+</svg>

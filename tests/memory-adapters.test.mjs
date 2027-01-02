@@ -8,9 +8,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import { PROVIDER as AGY_PROVIDER, runAgyMemoryHook, stripT3CodeInstructions } from '../user/kit-tools/memory-adapters/agy.mjs';
+import { PROVIDER as CLAUDE_PROVIDER, runClaudeMemoryHook } from '../user/kit-tools/memory-adapters/claude.mjs';
 import { PROVIDER as CODEX_PROVIDER, runCodexMemoryHook } from '../user/kit-tools/memory-adapters/codex.mjs';
 import { PROVIDER as T3_PROVIDER, runT3MemoryHook } from '../user/kit-tools/memory-adapters/t3.mjs';
 import { PROVIDER as GENERIC_PROVIDER, runGenericMemoryHook } from '../user/kit-tools/memory-adapters/generic.mjs';
+import * as memoryHookCore from '../user/kit-tools/memory-hook-core.mjs';
+const { computeSessionKey } = memoryHookCore;
 
 kitTemp.sessionRoot();
 
@@ -390,6 +393,155 @@ test('all 4 adapters fail closed with exitCode = 2 on kill-file tamper in-proces
 				windowsHide: true,
 			});
 			assert.equal(cli.status, 2, `${name} CLI must exit 2 on kill tamper, got ${cli.status}: ${cli.stderr}`);
+		}
+	});
+});
+
+// why: guards rule:security-standards - conversation_id fallback and <=150 LOC / pure ASCII / LF-only across all 5 thin adapters
+test('all 5 adapters accept conversation_id fallback and stay <= 150 LOC pure ASCII LF-only', () => {
+	assert.equal(CLAUDE_PROVIDER, 'claude');
+	const allFive = [
+		{ name: 'agy', fn: runAgyMemoryHook },
+		{ name: 'claude', fn: runClaudeMemoryHook },
+		{ name: 'codex', fn: runCodexMemoryHook },
+		{ name: 'generic', fn: runGenericMemoryHook },
+		{ name: 't3', fn: runT3MemoryHook },
+	];
+	for (const { name } of allFive) {
+		const text = fs.readFileSync(path.join(ADAPTERS_DIR, `${name}.mjs`), 'utf8');
+		const loc = text.split(/\r?\n/).length;
+		assert.ok(loc <= 150, `${name}.mjs has ${loc} lines (> 150 LOC)`);
+		assert.equal(text.includes('\r'), false, `${name}.mjs must use LF only`);
+		assert.match(text, /^[\x09\x0a\x20-\x7e]*$/, `${name}.mjs must be pure ASCII`);
+	}
+
+	const { root, home } = makeSandboxRepo({ memoryPromptRoute: 'enforce' });
+	withEnv({ KIT_CLAUDE_HOME: home }, () => {
+		for (const { name, fn } of allFive) {
+			const convId = `conv-fallback-${name}-01`;
+			const expectedSk = computeSessionKey(name, convId, root);
+			const fromConv = fn(
+				{
+					event: 'PreToolUse',
+					hook_event_name: 'PreToolUse',
+					hookEventName: 'PreToolUse',
+					cwd: root,
+					conversation_id: convId,
+					files: ['src/adapter-sample.mjs'],
+				},
+				{ claudeHome: home },
+			);
+			const fromEmptySession = fn(
+				{
+					event: 'PreToolUse',
+					hook_event_name: 'PreToolUse',
+					hookEventName: 'PreToolUse',
+					cwd: root,
+					session_id: '',
+					conversation_id: convId,
+					files: ['src/adapter-sample.mjs'],
+				},
+				{ claudeHome: home },
+			);
+			assert.equal(fromConv.sessionKey, expectedSk, `${name} must use conversation_id fallback`);
+			assert.equal(fromEmptySession.sessionKey, expectedSk, `${name} must fall back when session_id is empty`);
+			assert.ok(fromConv.bytes > 0, `${name} should deliver matching card via conversation_id`);
+		}
+	});
+});
+
+// why: guards rule:security-standards - PreCompact, post_edit Action Tap, and PreInvocation workspace-signal peek wiring across all 5 thin adapters
+test('all 5 adapters wire PreCompact Rotation Seal, post_edit Action Tap, and PreInvocation workspace-signal peek cleanly', () => {
+	assert.equal(typeof memoryHookCore.verifyRotationSeal, 'function', 'memory-hook-core.mjs must export verifyRotationSeal');
+	const { root, home, commonDir, key } = makeSandboxRepo({ memoryPromptRoute: 'enforce' });
+	const allFive = [
+		{ name: 'agy', fn: runAgyMemoryHook },
+		{ name: 'claude', fn: runClaudeMemoryHook },
+		{ name: 'codex', fn: runCodexMemoryHook },
+		{ name: 'generic', fn: runGenericMemoryHook },
+		{ name: 't3', fn: runT3MemoryHook },
+	];
+
+	withEnv({ KIT_CLAUDE_HOME: home }, () => {
+		// 1. PreCompact Rotation Seal across all 5 adapters (non-blocking, bytes=0, valid seal).
+		for (const { name, fn } of allFive) {
+			const res = fn(
+				{
+					hook_event_name: 'PreCompact',
+					hookEventName: 'PreCompact',
+					event: 'PreCompact',
+					cwd: root,
+					conversation_id: `conv-compact-${name}-01`,
+					rev: 9,
+					trayBookmark: 3,
+				},
+				{ claudeHome: home },
+			);
+			assert.equal(res.stage, 'pre_compact', `${name} PreCompact stage`);
+			assert.equal(res.bytes, 0, `${name} PreCompact must emit 0 B`);
+			assert.equal(res.exitCode, 0, `${name} PreCompact must exit 0`);
+			assert.equal(res.sealPersisted, true, `${name} PreCompact must persist seal`);
+			assert.equal(memoryHookCore.verifyRotationSeal(res.seal, { key, expectedSessionKey: res.sessionKey }).ok, true);
+			if (name === 'claude') assert.equal(res.output, null, 'claude PreCompact must emit no stdout');
+			if (name === 'agy') assert.deepEqual(res.output, {}, 'agy PreCompact must emit empty object');
+			if (name === 'codex' || name === 'generic' || name === 't3') {
+				assert.equal(res.output.seal.rev, 9, `${name} output should include seal`);
+			}
+		}
+
+		// 2. post_edit / PostToolUse Action Tap across all 5 adapters (non-blocking, per-agent JSONL written).
+		for (const { name, fn } of allFive) {
+			const res = fn(
+				{
+					hook_event_name: 'PostToolUse',
+					hookEventName: 'PostToolUse',
+					event: 'post_edit',
+					cwd: root,
+					conversation_id: `conv-tap-${name}-01`,
+					tool_name: 'bash',
+					tool_input: { command: 'node --test sample.test.mjs' },
+					exitCode: 1,
+				},
+				{ claudeHome: home },
+			);
+			assert.equal(res.stage, 'post_edit', `${name} post_edit stage`);
+			assert.equal(res.bytes, 0, `${name} post_edit must emit 0 B`);
+			assert.equal(res.exitCode, 0, `${name} post_edit must exit 0`);
+			assert.equal(res.tapped, true, `${name} post_edit must write action tap`);
+			assert.equal(res.actionTap.pinned, true, `${name} failed command must pin failure anchor`);
+			assert.equal(fs.existsSync(path.join(commonDir, 'kit-memory', 'actions', `agent-${res.sessionKey}.jsonl`)), true);
+			if (name === 'claude') assert.equal(res.output, null, 'claude PostToolUse must emit no stdout');
+			if (name === 'agy') assert.deepEqual(res.output, {}, 'agy PostToolUse must emit empty object');
+		}
+
+		// 3. PreInvocation workspace-signal peek wakes repo-901 on vague prompt once target file is dirty.
+		fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+		fs.writeFileSync(path.join(root, 'src', 'adapter-sample.mjs'), 'export function runSample() { return 1; }\n');
+		for (const { name, fn } of allFive) {
+			const res = fn(
+				{
+					hook_event_name: 'PreInvocation',
+					hookEventName: 'PreInvocation',
+					event: 'PreInvocation',
+					cwd: root,
+					conversation_id: `conv-peek-${name}-01`,
+					prompt: 'Finish ticket #42 cleanly right now',
+					lastUserInput: 'Finish ticket #42 cleanly right now',
+				},
+				{ claudeHome: home },
+			);
+			assert.equal(res.stage, 'prompt', `${name} PreInvocation stage`);
+			assert.ok(res.bytes > 0, `${name} PreInvocation workspace peek must wake repo-901`);
+			assert.match(res.text, /repo-901/);
+			assert.equal(res.workspaceSignals.includes('src/adapter-sample.mjs'), true);
+			if (name === 'agy') {
+				assert.equal(res.output.injectSteps.length, 1);
+				assert.match(res.output.injectSteps[0].systemMessage.systemMessage, /repo-901/);
+			}
+			if (name === 'claude') {
+				assert.equal(res.output.hookSpecificOutput.hookEventName, 'PreInvocation');
+				assert.match(res.output.hookSpecificOutput.additionalContext, /repo-901/);
+			}
 		}
 	});
 });

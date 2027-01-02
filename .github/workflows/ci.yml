@@ -962,10 +962,13 @@ jobs:
         run: |
           # Git for Windows' tar reads "D:" in a Windows path as a host (PR 53), so it gets the path in its own form.
           B="$RUNNER_TEMP/base"; command -v cygpath > /dev/null && B="$(cygpath -u "$B")"
-          mkdir -p "$B"
+          mkdir -p "$B" "$B/.github/workflows"
           git archive "$BASE_SHA" scripts project tests user | tar -x -C "$B"
           # RETRO-G1: the base's parity settings travel with its scripts.
           if git cat-file -e "$BASE_SHA:kit.config.json" 2> /dev/null; then git archive "$BASE_SHA" kit.config.json | tar -x -C "$B"; fi
+          # K128 / ADV6 (v2.7.3 U1): unpack the base workflow manifest and ci-static-checks.mjs strictly from BASE_SHA.
+          if git cat-file -e "$BASE_SHA:.github/workflows/ci.yml" 2> /dev/null; then git show "$BASE_SHA:.github/workflows/ci.yml" > "$B/.github/workflows/ci.yml"; fi
+          if git cat-file -e "$BASE_SHA:scripts/ci-static-checks.mjs" 2> /dev/null; then git show "$BASE_SHA:scripts/ci-static-checks.mjs" > "$B/scripts/ci-static-checks.mjs"; fi
 
       # The local hooks check names at commit and push; a commit made elsewhere (the web, a cloud session) skips
       # them, so the PR's branch and every commit on it are checked here too.
@@ -1238,6 +1241,27 @@ jobs:
             node "$C" --cwd . --files scripts/build-readme-visuals.mjs
           fi
 
+      # K128 / ADV6 (v2.7.3 U1): run base-copy static checks (ESM/CJS links, *-core leaks, fixture-dep closure,
+      # and base workflow-manifest parity) strictly from $RUNNER_TEMP/base before any PR-copy step.
+      - name: Static checks
+        id: staticchecks
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          S="$RUNNER_TEMP/base/scripts/ci-static-checks.mjs"; [ -f "$S" ] || { echo "the base has no ci-static-checks.mjs: this PR's copy runs"; S=scripts/ci-static-checks.mjs; }
+          extra=()
+          if [ "$EVENT" = "pull_request" ] && [ -n "$BASE_SHA" ]; then
+            extra+=(--base "$BASE_SHA")
+            if [ -f "$RUNNER_TEMP/base/.github/workflows/ci.yml" ]; then
+              extra+=(--base-manifest "$RUNNER_TEMP/base/.github/workflows/ci.yml")
+            fi
+          fi
+          node "$S" --root . "${extra[@]}"
+
       # E-3: the PR's own copies run here, after every step that judges by the base's copy (and after the lint), since
       # they run the PR's code, which could swap the unpacked copy or the tools. A leak or a weakened check is held by
       # whichever copy sees it, so a PR that weakens a script cannot hide behind the base's copy. A push to main already
@@ -1310,6 +1334,7 @@ jobs:
           if edited user/kit-tools/model-table.mjs; then node user/kit-tools/model-table.mjs check . || failed=1; fi
           if edited user/kit-tools/hold-check.mjs; then node user/kit-tools/hold-check.mjs . || failed=1; fi
           if edited scripts/order-lint.mjs .github/workflows/ci.yml scripts/recall.mjs user/kit-tools/merge-gate.mjs; then node scripts/order-lint.mjs --root . || failed=1; fi
+          if edited scripts/ci-static-checks.mjs; then node scripts/ci-static-checks.mjs --root . --base "$BASE_SHA" || failed=1; fi
           exit "$failed"
 
       # K373: the base-copy steps of this job that failed, as one output: kit-tests names them in its report.
@@ -1336,6 +1361,7 @@ jobs:
           if [ "${{ steps.orderlint.outcome == 'failure' }}" = "true" ]; then faults="$faults orderlint"; fi
           if [ "${{ steps.slop.outcome == 'failure' }}" = "true" ]; then faults="$faults slop"; fi
           if [ "${{ steps.uicraft.outcome == 'failure' }}" = "true" ]; then faults="$faults uicraft"; fi
+          if [ "${{ steps.staticchecks.outcome == 'failure' }}" = "true" ]; then faults="$faults staticchecks"; fi
           echo "base_faults=${faults# }" >> "$GITHUB_OUTPUT"
 
   # The required check. It runs even when a job it needs fails, and fails then: a job skipped because a job it needs

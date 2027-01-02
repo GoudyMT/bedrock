@@ -8,7 +8,7 @@ export const PROVIDER = 'codex';
 
 export function runCodexMemoryHook(event = {}, opts = {}) {
 	const src = event && typeof event === 'object' ? event : {};
-	const evName = String(src.event || src.hook_event_name || 'prompt');
+	const evName = String(src.event || src.hook_event_name || src.hookEventName || 'prompt');
 	const rawTurnId = src.turnId ?? src.turn_id;
 	const rawRole = src.role ?? src.agent_role ?? src.agentRole;
 	const rawToolName = src.tool_name ?? src.toolName;
@@ -17,14 +17,16 @@ export function runCodexMemoryHook(event = {}, opts = {}) {
 			...src,
 			provider: PROVIDER,
 			event: evName,
-			session_id: src.thread_id ?? src.session_id ?? process.env.CODEX_THREAD_ID ?? '',
+			session_id: String(src.thread_id || src.session_id || src.conversation_id || src.conversationId || process.env.CODEX_THREAD_ID || ''),
 			...(rawTurnId !== undefined && rawTurnId !== null && String(rawTurnId) !== '' ? { turnId: String(rawTurnId) } : {}),
 			...(rawRole !== undefined && rawRole !== null && String(rawRole) !== '' ? { role: String(rawRole) } : {}),
 			...(rawToolName !== undefined && rawToolName !== null && String(rawToolName) !== '' ? { tool_name: String(rawToolName) } : {}),
 		},
 		{ ...opts, provider: PROVIDER },
 	);
-	const output = res.bytes > 0 ? { context: res.text, indicator: res.ch1, receipt: res.receipt } : {};
+	const output = res.bytes > 0
+		? { context: res.text, indicator: res.ch1, receipt: res.receipt }
+		: (res.seal ? { indicator: res.ch1, seal: res.seal } : {});
 	return { ...res, output };
 }
 

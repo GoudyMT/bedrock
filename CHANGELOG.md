@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.7.3 - Crit Slate Hardening (2027-01-01)
+
+Clears V273-CRIT-SLATE with base-copy checks, 4-shard locks, recall and tamper guards, Memory 2.0 seams, and CI parity.
+
+### Added
+- Adds base-copy CI static checks, 4-shard unit locks, merge-gate CI bridge, and template fixture helper.
+
+### Changed
+- Adds Memory 2.0 seams, inline settings with non-blocking PreCompact, router fixes, and clean-HEAD session keying.
+
+### Security
+- Adds recall overwrite, slot-lock, spend-cap, and signoff guards plus a vendor-neutral test-tamper lock.
+
 ## 2.7.2 - Rule Router and Hardening (2026-12-31)
 
 Ships the Rule Router under the 20 KB rulebook cap, clears all 41 duplicate warnings to zero, completes live dashboard emitters, and hardens recall, reverify, team guards, and Visual PR checks.

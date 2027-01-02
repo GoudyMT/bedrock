@@ -1253,3 +1253,111 @@ test('agy-adapter R2-P1 rejects extra top-level keys, unknown events, nested ent
 	assert.equal(call({ globalHooksPath: path.join(globalDir, 'absent.json') }).decision, 'deny', 'missing workspace and global hooks must deny');
 	assert.equal(call({ globalHooksPath: globalHooks }).decision, 'allow', 'missing workspace hooks ok with verified global kit wiring');
 });
+
+// why: guards rule:test-integrity (V273 U4 maps AGY edit_file Edits[] arrays to MultiEdit, fails closed on malformed Edits, and preserves NG-214e shell pass-through)
+test('U4: agy-adapter edit_file maps Edits[] to MultiEdit, rejects malformed Edits fail-closed, and passes clean run_command through', () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+	const { handle, normalizeInput } = require(ADAPTER);
+
+	// 1. AGY edit_file with Edits[] maps to MultiEdit with replace_all: true by default.
+	const multi = normalizeInput({
+		toolCall: {
+			id: 'e_multi_1',
+			name: 'edit_file',
+			args: {
+				Path: 'tests/sample.test.mjs',
+				Edits: [
+					{ Target: 'oldA', Replacement: 'newA' },
+					{ Target: 'oldB', Replacement: 'newB', replace_all: false },
+				],
+			},
+		},
+	});
+	assert.equal(multi.denied, '', `valid Edits[] should not be denied: ${multi.denied}`);
+	assert.equal(multi.tool_name, 'MultiEdit');
+	assert.deepEqual(multi.tool_input, {
+		file_path: 'tests/sample.test.mjs',
+		edits: [
+			{ old_string: 'oldA', new_string: 'newA', replace_all: true },
+			{ old_string: 'oldB', new_string: 'newB', replace_all: false },
+		],
+	});
+
+	// 2. Empty or malformed Edits fails closed.
+	for (const badArgs of [
+		{ Path: 'tests/sample.test.mjs', Edits: [] },
+		{ Path: 'tests/sample.test.mjs', Edits: 'not-an-array' },
+		{ Path: 'tests/sample.test.mjs', Edits: [null] },
+		{ Path: 'tests/sample.test.mjs', Edits: [['nested']] },
+	]) {
+		const res = normalizeInput({ toolCall: { id: 'e_bad', name: 'edit_file', args: badArgs } });
+		assert.match(res.denied, /Held: edit_file Edits/, `malformed Edits must deny: ${JSON.stringify(badArgs)}`);
+	}
+
+	// 3. End-to-end handle() with edit_file Edits[] on a test file blocks contract violations via MultiEdit and allows honest edits.
+	const repo = kitTemp.makeTemp('agy-u4-edits-');
+	assert.equal(git(repo, 'init', '-q', '-b', 'main').status, 0);
+	fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
+	const testPath = path.join(repo, 'tests', 'u4.test.mjs');
+	const origBody = [
+		'// why: catches a broken sum implementation in u4 sample',
+		"test('sum one', () => {",
+		'  assert.strictEqual(add(1, 2), 3);',
+		'});',
+		'// why: catches a broken sub implementation in u4 sample',
+		"test('sub one', () => {",
+		'  assert.strictEqual(sub(3, 1), 2);',
+		'});',
+		'',
+	].join('\n');
+	fs.writeFileSync(testPath, origBody);
+
+	const badMulti = handle({
+		hookEventName: 'PreToolUse',
+		cwd: repo,
+		conversationId: 'conv-u4-edits01',
+		toolCall: {
+			id: 'toolu_u4_1',
+			name: 'edit_file',
+			args: {
+				Path: testPath,
+				Edits: [
+					{ Target: 'assert.strictEqual(add(1, 2), 3);', Replacement: 'assert.ok(true);' },
+					{ Target: 'assert.strictEqual(sub(3, 1), 2);', Replacement: 'assert.ok(true);' },
+				],
+			},
+		},
+	}, { projectDir: KIT, platform: 'win32', now: NOW });
+	assert.equal(badMulti.decision, 'deny', `tautology Edits[] must deny via test contract: ${JSON.stringify(badMulti)}`);
+
+	const goodMulti = handle({
+		hookEventName: 'PreToolUse',
+		cwd: repo,
+		conversationId: 'conv-u4-edits01',
+		toolCall: {
+			id: 'toolu_u4_2',
+			name: 'edit_file',
+			args: {
+				Path: testPath,
+				Edits: [
+					{ Target: 'assert.strictEqual(add(1, 2), 3);', Replacement: 'assert.strictEqual(add(1, 2), 3);\n  assert.strictEqual(add(2, 2), 4);' },
+					{ Target: 'assert.strictEqual(sub(3, 1), 2);', Replacement: 'assert.strictEqual(sub(3, 1), 2);\n  assert.strictEqual(sub(5, 2), 3);' },
+				],
+			},
+		},
+	}, { projectDir: KIT, platform: 'win32', now: NOW });
+	assert.notEqual(goodMulti.decision, 'deny', `honest Edits[] strengthening must not be denied: ${JSON.stringify(goodMulti)}`);
+
+	// 4. NG-214e: read-only shell command referencing tests/ is NOT lex-denied by test-tamper checks.
+	const shellRead = handle({
+		hookEventName: 'PreToolUse',
+		cwd: repo,
+		conversationId: 'conv-u4-edits01',
+		toolCall: {
+			id: 'toolu_u4_3',
+			name: 'run_command',
+			args: { CommandLine: 'node --test tests/u4.test.mjs' },
+		},
+	}, { projectDir: KIT, platform: 'win32', now: NOW });
+	assert.notEqual(shellRead.decision, 'deny', `run_command node --test must not be denied: ${JSON.stringify(shellRead)}`);
+});

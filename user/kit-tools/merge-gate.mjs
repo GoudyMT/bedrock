@@ -536,11 +536,161 @@ export function releaseReceiptFaults({ files, kitSource, labels = [], ownerAppro
 	return lacking.length ? [denial(`a release PR lacks ${lacking.join(' and ')}`, 'run the recall and Step 6, commit the record, or ask the owner for the owner-approved label', 'PRs that change VERSION in the kit source')] : [];
 }
 
-function judge({ pr, cwd, config = configDir(), run = realRun }) {
+export const MERGE_GATE_CHECK_LABELS = Object.freeze([
+	'Auto-merge not paused',
+	'PR ready & clean checkout',
+	'Repo auto-merge settings on',
+	'CI & branch protection green',
+	'No protected file edits & hooks wired',
+	'Pre-PR review sweep cleared',
+	'PR description passes audit',
+	'Clean history & test integrity',
+	'Safe change class & green main',
+]);
+
+const sanitizeCiText = (value, maxLen) => String(value ?? '')
+	.replace(/[^\x20-\x7e]+/g, ' ')
+	.replace(/\s+/g, ' ')
+	.trim()
+	.slice(0, maxLen);
+
+function mapRollupChecks(rollup) {
+	if (!Array.isArray(rollup) || rollup.length === 0) return [];
+	return rollup.slice(0, 20).filter((c) => c && typeof c === 'object').map((c) => {
+		const title = sanitizeCiText(c.name || c.context || '', 96) || 'Check';
+		const conclusion = String(c.conclusion || '').toUpperCase();
+		const state = String(c.state || '').toUpperCase();
+		if (BAD_CHECK.test(conclusion || state)) {
+			return { title, status: 'failed', stateLabel: 'Failed' };
+		}
+		if (conclusion === 'SUCCESS' || conclusion === 'SKIPPED' || conclusion === 'NEUTRAL' || state === 'SUCCESS') {
+			return { title, status: 'passed', stateLabel: conclusion === 'SKIPPED' ? 'Skipped' : 'Passed' };
+		}
+		return { title, status: 'running', stateLabel: 'Running' };
+	});
+}
+
+/**
+ * Best-effort, atomic bridge emitter for `<git common dir>/kit-ci-state.json` (Dashboard Finding #5).
+ * Preserves existing ci-wait fields (`sha`, `run`, `verdict`, `settled`, `failed`, `at`) while publishing
+ * PR metadata, active-round rollup checks, and the 9-check `mergeGateChecks` breakdown for `stream-readers.mjs`
+ * and `board-ui-ci-release.mjs`. Never throws and never alters merge-gate verdicts.
+ *
+ * Returns:
+ *     true when written atomically, false when skipped or failed best-effort
+ */
+export function writeCiStateBridge({
+	cwd,
+	git = null,
+	run = realRun,
+	pr,
+	headSha = '',
+	base = '',
+	title = '',
+	state = 'open',
+	statusCheckRollup = null,
+	checks = [],
+	now = () => new Date().toISOString(),
+} = {}) {
+	try {
+		if (!cwd) return false;
+		const runGit = typeof git === 'function'
+			? git
+			: (...a) => run('git', [...NO_HOOKS, ...a], cwd);
+		const commonRaw = String(runGit('rev-parse', '--path-format=absolute', '--git-common-dir')?.stdout || '').trim();
+		if (!commonRaw) return false;
+		const commonDir = path.resolve(cwd, commonRaw);
+		const dirSt = fs.lstatSync(commonDir, { throwIfNoEntry: false });
+		if (!dirSt || dirSt.isSymbolicLink() || !dirSt.isDirectory()) return false;
+
+		const stateFile = path.join(commonDir, 'kit-ci-state.json');
+		const st = fs.lstatSync(stateFile, { throwIfNoEntry: false });
+		if (st && (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1)) return false;
+
+		let existing = {};
+		if (st) {
+			let parsed;
+			try { parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { return false; }
+			if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+			existing = parsed;
+		}
+
+		const prNum = Number(pr);
+		const normalizedChecks = MERGE_GATE_CHECK_LABELS.map((label, i) => ({
+			label,
+			ok: Boolean(Array.isArray(checks) ? checks[i] : false),
+		}));
+		const passed = normalizedChecks.filter((c) => c.ok).length;
+		const rollupChecks = mapRollupChecks(statusCheckRollup);
+		const existingRound = existing.activeRound && typeof existing.activeRound === 'object' && !Array.isArray(existing.activeRound)
+			? existing.activeRound
+			: null;
+
+		const payload = {
+			...existing,
+			sha: typeof existing.sha === 'string' ? existing.sha : '',
+			failed: Array.isArray(existing.failed) ? existing.failed : [],
+			...(Number.isInteger(prNum) && prNum > 0 ? { prNumber: prNum } : {}),
+			prTitle: sanitizeCiText(title, 120),
+			prState: sanitizeCiText(String(state || 'open').toLowerCase(), 32) || 'open',
+			headSha: typeof headSha === 'string' && SHA.test(headSha)
+				? headSha
+				: (typeof existing.headSha === 'string' ? sanitizeCiText(existing.headSha, 40) : ''),
+			base: sanitizeCiText(base, 64),
+			mergeGateChecks: {
+				passed,
+				checks: normalizedChecks,
+			},
+			...(rollupChecks.length > 0
+				? {
+					activeRound: {
+						...(existingRound || {}),
+						number: existingRound && Number.isInteger(existingRound.number) && existingRound.number > 0 ? existingRound.number : 1,
+						checks: rollupChecks,
+					},
+				}
+				: {}),
+			updatedAt: sanitizeCiText(typeof now === 'function' ? now() : new Date().toISOString(), 40),
+		};
+
+		const tmpFile = path.join(commonDir, `.kit-ci-state.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+		try {
+			fs.writeFileSync(tmpFile, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+			fs.renameSync(tmpFile, stateFile);
+			return true;
+		} catch {
+			try { fs.rmSync(tmpFile, { force: true }); } catch { /* best-effort cleanup */ }
+			return false;
+		}
+	} catch {
+		return false;
+	}
+}
+
+function judge({ pr, cwd, config = configDir(), run = realRun, now }) {
 	const faults = [];
 	const facts = {};
+	const gateOk = [false, false, false, false, false, false, false, false, false];
 	const git = (...a) => run('git', [...NO_HOOKS, ...a], cwd);
 	const gh = (...a) => run('gh', a, cwd);
+	let prSnapshot = null;
+	const finish = (out) => {
+		if (prSnapshot) {
+			writeCiStateBridge({
+				cwd,
+				git,
+				pr: prSnapshot.number ?? pr,
+				headSha: prSnapshot.headRefOid,
+				base: prSnapshot.baseRefName,
+				title: prSnapshot.title,
+				state: prSnapshot.state,
+				statusCheckRollup: prSnapshot.statusCheckRollup,
+				checks: gateOk,
+				now,
+			});
+		}
+		return out;
+	};
 	// As disarm and autofix read it: 07 is not the 7 the log and the hook hold (the K61 sweep).
 	if (!/^[1-9]\d*$/.test(String(pr))) return { go: false, faults: ['the PR is a number, with no leading zero'], facts };
 
@@ -549,11 +699,15 @@ function judge({ pr, cwd, config = configDir(), run = realRun }) {
 	if (planted.length) return { go: false, faults: [`a program named like a tool sits at the repo root, and would run in place of it: ${planted.join(', ')}`], facts };
 
 	// 1. Kill switch.
-	if (killed(config)) faults.push(`kill switch: ${path.join(config, killed(config))} exists; every merge asks the owner`);
+	const killHit = killed(config);
+	if (killHit) faults.push(`kill switch: ${path.join(config, killHit)} exists; every merge asks the owner`);
+	else gateOk[0] = true;
 
 	// 2. The PR itself.
 	const p = json(gh('pr', 'view', String(pr), '--json', 'number,state,isDraft,isCrossRepository,headRefName,headRefOid,baseRefName,title,body,url,statusCheckRollup,reviewDecision,labels,autoMergeRequest'));
 	if (!p) return { go: false, faults: [...faults, `gh could not read PR ${pr}`], facts };
+	prSnapshot = p;
+	const f2 = faults.length;
 	Object.assign(facts, { url: p.url, sha: p.headRefOid, base: p.baseRefName, head: p.headRefName });
 	if (p.state !== 'OPEN') faults.push(`PR ${pr} is ${p.state}, not open`);
 	// A field the read left out is not a no: only a plain false passes.
@@ -564,27 +718,31 @@ function judge({ pr, cwd, config = configDir(), run = realRun }) {
 	const held = (p.labels || []).map((l) => l.name).filter((n) => HOLD_LABEL.test(n || ''));
 	if (held.length) faults.push(`PR ${pr} carries a hold label: ${held.join(', ')}`);
 	if (!p.autoMergeRequest && stoppedOutside(cwd, run, pr)) faults.push(`PR ${pr} was armed and auto-merge is off with no disarm logged: someone stopped it, so this merge is the owner's`);
-	if (!SHA.test(p.headRefOid || '')) return { go: false, faults: [...faults, 'the PR has no head commit'], facts };
+	if (!SHA.test(p.headRefOid || '')) return finish({ go: false, faults: [...faults, 'the PR has no head commit'], facts });
 	const local = git('rev-parse', 'HEAD').stdout.trim();
 	if (local !== p.headRefOid) faults.push(`the working copy is at ${local.slice(0, 12) || 'nothing'}, not the PR's head ${p.headRefOid.slice(0, 12)}: check out the branch and pull`);
 	faults.push(...worktreeDirtyFaults({ cwd, run }));
 	// assume-unchanged (a lower-case tag) and skip-worktree (S) hide an edit from git status (the 1.22.0 sweep).
 	const flagged = git('ls-files', '-v').stdout.split('\n').filter((l) => /^([a-z]|S) /.test(l)).map((l) => l.slice(2));
 	if (flagged.length) faults.push(`an index flag hides ${flagged.join(', ')} from git status, so an edit there would be judged unseen: clear it with git update-index --no-assume-unchanged --no-skip-worktree`);
+	gateOk[1] = faults.length === f2;
 
 	// 3. Repo settings.
 	// `gh repo view` has no auto-merge field, so this reads the REST repo; {owner}/{repo} is gh's own placeholder for this repo.
+	const f3 = faults.length;
 	const repo = json(gh('api', 'repos/{owner}/{repo}'));
-	if (!repo) return { go: false, faults: [...faults, 'gh could not read the repository'], facts };
+	if (!repo) return finish({ go: false, faults: [...faults, 'gh could not read the repository'], facts });
 	// `gh api` keeps to the default host while `gh pr view` follows the remote, so the read must prove it is this PR's repo.
-	if (!isPrRepo(repo, p.url)) return { go: false, faults: [...faults, `the repo read (${JSON.stringify(repo.html_url)}) is not the repo of PR ${pr} (${p.url}), so no setting of it counts`], facts };
+	if (!isPrRepo(repo, p.url)) return finish({ go: false, faults: [...faults, `the repo read (${JSON.stringify(repo.html_url)}) is not the repo of PR ${pr} (${p.url}), so no setting of it counts`], facts });
 	// REST leaves both settings out for a login without push rights: that is not the same as off.
 	if (repo.allow_auto_merge == null || repo.delete_branch_on_merge == null) faults.push(`this login cannot read the merge settings of ${repo.full_name}: it needs push rights there`);
 	else if (repo.allow_auto_merge !== true || repo.delete_branch_on_merge !== true) {
 		faults.push(`${repo.full_name} must allow auto-merge and delete branches on merge (the owner runs: gh api -X PATCH repos/${repo.full_name} -F allow_auto_merge=true -F delete_branch_on_merge=true)`);
 	}
+	gateOk[2] = faults.length === f3;
 
 	// 4. A required check on the base: branch protection or a ruleset.
+	const f4 = faults.length;
 	const prot = json(gh('api', `repos/${repo.full_name}/branches/${encodeURIComponent(p.baseRefName)}/protection/required_status_checks`));
 	// GitHub pages this list 30 to a page: one page of 100 holds every rule a branch is likely to carry (the K61 sweep).
 	const rules = json(gh('api', `repos/${repo.full_name}/rules/branches/${encodeURIComponent(p.baseRefName)}?per_page=100`));
@@ -592,7 +750,7 @@ function judge({ pr, cwd, config = configDir(), run = realRun }) {
 	const list = (v) => v == null || Array.isArray(v);
 	const ruleSets = Array.isArray(rules) ? rules.filter((r) => r && r.type === 'required_status_checks') : [];
 	const shaped = (!prot || (list(prot.contexts) && list(prot.checks))) && ruleSets.every((r) => list((r.parameters || {}).required_status_checks));
-	if (!shaped) return { go: false, faults: [...faults, `gh could not read the required checks of ${p.baseRefName}: the answer is not the shape GitHub gives`], facts };
+	if (!shaped) return finish({ go: false, faults: [...faults, `gh could not read the required checks of ${p.baseRefName}: the answer is not the shape GitHub gives`], facts });
 	const fromProt = prot ? [...(prot.contexts || []), ...(prot.checks || []).map((c) => c && c.context)] : [];
 	const fromRules = ruleSets.flatMap((r) => ((r.parameters || {}).required_status_checks || []).map((c) => c && c.context));
 	const required = [...new Set([...fromProt, ...fromRules].filter((c) => typeof c === 'string' && c))];
@@ -651,28 +809,35 @@ function judge({ pr, cwd, config = configDir(), run = realRun }) {
 			}
 		}
 	}
+	gateOk[3] = faults.length === f4;
 
 	// 5. The diff, from the merge base on the remote base branch.
 	const pinned = pinBase({ git, gh, repo: repo.full_name, base: p.baseRefName, cwd });
-	if (pinned.fault) return { go: false, faults: [...faults, pinned.fault], facts };
+	if (pinned.fault) return finish({ go: false, faults: [...faults, pinned.fault], facts });
 	const baseRef = pinned.tip;
 	const mb = git('merge-base', baseRef, p.headRefOid);
 	let files = [];
+	let step5ProtectedOk = false;
+	let step9Ok = false;
 	if (mb.status !== 0) faults.push(`no merge base between ${baseRef} and the head`);
 	else {
 		files = changedFiles(git, mb.stdout.trim(), p.headRefOid);
 		const kitSource = git('cat-file', '-e', `${baseRef}:user/kit-tools/merge-gate.mjs`).status === 0;
 		const guarded = kitSource ? [...PROTECTED, ...KIT_SOURCE_PROTECTED] : PROTECTED;
+		const step9Faults = [];
 		if (!files) faults.push(`git could not list what the PR changes against ${baseRef}`);
 		else {
 			const hit = files.filter((f) => guarded.some((re) => re.test(f)));
 			if (hit.length) faults.push(`the diff touches gate or rule paths the owner merges by hand: ${hit.join(', ')}`);
+			else step5ProtectedOk = true;
 			// #217 Track B: UI, gate, manifest, rule, Step 6, empty and unknown diffs are a hard NO GO (not an ask), and so is a red base.
 			const hasOwnerLabel = (p.labels || []).some((l) => l && l.name === 'owner-approved');
 			const ownerApprovedVerified = hasOwnerLabel ? verifyOwnerApprovedActor({ gh, repoName: repo.full_name, pr }) : false;
-			faults.push(...trackBFaults(files, { kitSource }), ...releaseReceiptFaults({ files, kitSource, labels: p.labels, ownerApprovedVerified }));
+			step9Faults.push(...trackBFaults(files, { kitSource }), ...releaseReceiptFaults({ files, kitSource, labels: p.labels, ownerApprovedVerified }));
 		}
-		faults.push(...redMainFaults({ gh, repoName: repo.full_name, base: p.baseRefName }));
+		step9Faults.push(...redMainFaults({ gh, repoName: repo.full_name, base: p.baseRefName }));
+		faults.push(...step9Faults);
+		step9Ok = Boolean(files) && step9Faults.length === 0;
 	}
 
 	// The grant is the owner's allow rule, and it reaches every repo; the project names its own consent in adapter row
@@ -683,6 +848,8 @@ function judge({ pr, cwd, config = configDir(), run = realRun }) {
 	// The hold: once armed, a push over the armed head must stop, and only the kit's pre-push hook does that.
 	const hold = holdFault(git, cwd);
 	if (hold) faults.push(hold);
+	gateOk[4] = step5ProtectedOk && !grant && !hold;
+	gateOk[8] = step9Ok;
 
 	// 6. The sweep.
 	const sweep = sweepFaults({ cwd, config, branch: p.headRefName, head: p.headRefOid, git, run, baseRef, files });
@@ -690,20 +857,25 @@ function judge({ pr, cwd, config = configDir(), run = realRun }) {
 	const records = recordOwedState({ isDraft: p.isDraft, missing: sweep.missing });
 	faults.push(...records.faults, ...sweep.faults);
 	const { owed } = records;
+	gateOk[5] = sweep.faults.length === 0 && sweep.missing.length === 0;
 
 	// 7. The live body, by the base branch's own audit.
+	const f7 = faults.length;
 	faults.push(...settingFaults({ cwd, baseRef, git }));
 	faults.push(...bodyFaults({ cwd, config, body: p.body || '', title: p.title || '', number: String(pr), baseRef, git, run }));
+	gateOk[6] = faults.length === f7;
 
 	// 8. The branch's history, its red runs and its tests' strength.
+	const f8 = faults.length;
 	faults.push(...linearHistoryFaults({ cwd, base: baseRef, head: p.headRefOid, run }));
 	faults.push(...redRunFaults({ cwd, git, baseRef, head: p.headRefOid }));
 	faults.push(...strengthFaults({ cwd, baseRef, git, run }));
 	// EVT-0404 T2: validate owner-only rollback config on the trusted base commit (fail closed on corrupt config or non-null rollbackLatchPath).
 	const rollbackCfg = readOwnerMergeGateRollbackConfig({ cwd, baseRef, run });
 	if (!rollbackCfg.ok) faults.push(rollbackCfg.error);
+	gateOk[7] = faults.length === f8;
 
-	return { go: faults.length === 0 && owed.length === 0, faults, owed, facts };
+	return finish({ go: faults.length === 0 && owed.length === 0, faults, owed, facts });
 }
 
 /**
@@ -1609,7 +1781,7 @@ const gateLog = (cwd, run) => path.join(path.resolve(cwd, run('git', [...NO_HOOK
  *     { armed, faults, facts }, and owed on a NO GO
  */
 export function arm({ pr, cwd, config = configDir(), run = realRun, now = () => new Date().toISOString() }) {
-	const res = check({ pr, cwd, config, run });
+	const res = check({ pr, cwd, config, run, now });
 	const gitDir = path.resolve(cwd, run('git', [...NO_HOOKS, 'rev-parse', '--git-dir'], cwd).stdout.trim() || '.git');
 	const triage = path.join(gitDir, 'kit-merge-gate-triage.md');
 	if (!res.go) {
