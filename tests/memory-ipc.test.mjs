@@ -97,8 +97,8 @@ test('U2 isForbiddenPosixTempPath and assertSafePosixSocketPath enforce POSIX so
 	assert.equal(ipc.assertSafePosixSocketPath(over104, { platform: 'linux' }), over104);
 });
 
-// why: verifies preparePosixSocketPath creates parent dir, unlinks stale socket, and rejects unsafe targets
-test('U2 preparePosixSocketPath prepares directory, unlinks stale file, and rejects dir target', () => {
+// why: verifies preparePosixSocketPath creates parent dir, refuses regular file unlink, and rejects unsafe targets
+test('U2 preparePosixSocketPath prepares directory, refuses regular file unlink, and rejects dir target', () => {
 	const tmpDir = makeSafeTempDir();
 	try {
 		const sockDir = path.join(tmpDir, 'nested-run');
@@ -108,10 +108,13 @@ test('U2 preparePosixSocketPath prepares directory, unlinks stale file, and reje
 		assert.equal(prepared.socketPath, sockPath);
 		assert.equal(fs.existsSync(sockDir), true);
 
-		fs.writeFileSync(sockPath, 'stale', 'utf8');
+		fs.writeFileSync(sockPath, 'regular-file', 'utf8');
 		assert.equal(fs.existsSync(sockPath), true);
-		ipc.preparePosixSocketPath(sockPath, { platform: 'linux' });
-		assert.equal(fs.existsSync(sockPath), false);
+		assert.throws(
+			() => ipc.preparePosixSocketPath(sockPath, { platform: 'linux' }),
+			/IPC_SOCKET_PATH_NOT_SOCKET/,
+		);
+		assert.equal(fs.existsSync(sockPath), true);
 
 		const dirAsSock = path.join(sockDir, 'already-a-dir');
 		fs.mkdirSync(dirAsSock);
@@ -410,6 +413,190 @@ test('U2 createIpcServer triggers idle shutdown cleanly when no requests are act
 		assert.equal(server.getStats().closed, true);
 	} finally {
 		if (server) await server.close();
+		if (runtimeDir) fs.rmSync(runtimeDir, { recursive: true, force: true });
+	}
+});
+
+// why: prevents timed-out stale replies from resolving a subsequent request or clearing breaker strikes
+test('U2 persistent client drops stale reply after timeout and preserves strikes', async () => {
+	const ns = uniqueNs('stale-reply');
+	const runtimeDir = process.platform === 'win32' ? null : makeSafeTempDir();
+	let server = null;
+	let client = null;
+	const timers = [];
+	const delay = (ms) => new Promise((resolve) => {
+		const t = setTimeout(resolve, ms);
+		if (typeof t.unref === 'function') t.unref();
+		timers.push(t);
+	});
+
+	let releaseA;
+	const gateA = new Promise((resolve) => { releaseA = resolve; });
+	let releaseA2;
+	const gateA2 = new Promise((resolve) => { releaseA2 = resolve; });
+
+	try {
+		server = await ipc.createIpcServer({
+			namespace: ns,
+			runtimeDir,
+			onRecall: async (req) => {
+				if (req.q === 'A') {
+					await Promise.race([gateA, delay(400)]);
+					return { hits: ['A'] };
+				}
+				if (req.q === 'B') {
+					releaseA();
+					await delay(20);
+					return { hits: ['B'] };
+				}
+				if (req.q === 'A2') {
+					await Promise.race([gateA2, delay(400)]);
+					return { hits: ['A2'] };
+				}
+				if (req.q === 'B2') {
+					releaseA2();
+					await delay(180);
+					return { hits: ['B2'] };
+				}
+				return { hits: [] };
+			},
+		});
+
+		client = ipc.createIpcClient({
+			namespace: ns,
+			runtimeDir,
+			persistent: true,
+			timeoutMs: 80,
+			maxStrikes: 3,
+			fallbackHandlers: {
+				recall: async (payload) => ({ hits: [`fallback-${payload.q}`] }),
+			},
+		});
+
+		const resA = await client.recall('A');
+		assert.equal(resA.fallback, true);
+		assert.equal(resA.strikes, 1);
+
+		const resB = await client.recall('B');
+		assert.equal(resB.fallback, false);
+		assert.deepEqual(resB.hits, ['B']);
+
+		const resA2 = await client.recall('A2');
+		assert.equal(resA2.fallback, true);
+		assert.equal(resA2.strikes, 1);
+
+		const resB2 = await client.recall('B2');
+		assert.equal(resB2.fallback, true);
+		assert.equal(resB2.strikes, 2);
+		assert.equal(client.getState().strikes, 2);
+	} finally {
+		releaseA();
+		releaseA2();
+		for (const t of timers) clearTimeout(t);
+		if (client) client.close();
+		if (server) await server.close();
+		if (runtimeDir) fs.rmSync(runtimeDir, { recursive: true, force: true });
+	}
+});
+
+// why: enforces single-line maxLineBytes cap even when frame is below 2x buffer cap and ends with newline
+test('U2 createIpcServer rejects 300-byte newline-terminated line when maxLineBytes is 256', async () => {
+	const ns = uniqueNs('oversize-single-line');
+	const runtimeDir = process.platform === 'win32' ? null : makeSafeTempDir();
+	let server = null;
+	try {
+		server = await ipc.createIpcServer({
+			namespace: ns,
+			runtimeDir,
+			maxLineBytes: 256,
+		});
+		const linePayload = `${'x'.repeat(300)}\n`;
+		const res = await sendRawLine(server.endpoint, linePayload, { waitForClose: true });
+		assert.equal(res.closed, true);
+		const parsed = JSON.parse(res.raw.trim());
+		assert.equal(parsed.ok, false);
+		assert.equal(parsed.error, 'IPC_FRAME_TOO_LARGE');
+	} finally {
+		if (server) await server.close();
+		if (runtimeDir) fs.rmSync(runtimeDir, { recursive: true, force: true });
+	}
+});
+
+// why: ensures client enforces maxLineBytes on incoming server responses, tears down socket, and records strike
+test('U2 createIpcClient rejects oversize response exceeding maxLineBytes, tears down socket, and records strike', async () => {
+	const ns = uniqueNs('client-max-line');
+	const runtimeDir = process.platform === 'win32' ? null : makeSafeTempDir();
+	const ep = ipc.resolveIpcEndpoint({ namespace: ns, runtimeDir });
+	let rawServer = null;
+	let client = null;
+	const sockets = new Set();
+	let resolveClosed;
+	const socketClosed = new Promise((resolve) => { resolveClosed = resolve; });
+	let closedSeen = false;
+
+	try {
+		if (ep.kind === 'unix-socket') {
+			ipc.preparePosixSocketPath(ep.endpoint, { platform: ep.platform });
+		}
+		rawServer = net.createServer((sock) => {
+			sockets.add(sock);
+			sock.on('close', () => {
+				sockets.delete(sock);
+				closedSeen = true;
+				resolveClosed();
+			});
+			let buf = '';
+			sock.on('data', (chunk) => {
+				buf += chunk.toString('utf8');
+				const nl = buf.indexOf('\n');
+				if (nl !== -1) {
+					const line = buf.slice(0, nl).trim();
+					buf = buf.slice(nl + 1);
+					const parsed = JSON.parse(line);
+					const reqId = parsed && parsed.reqId !== undefined ? parsed.reqId : 1;
+					const bigReply = `${JSON.stringify({ ok: true, op: 'recall', reqId, hits: ['x'.repeat(512)] })}\n`;
+					sock.write(bigReply);
+				}
+			});
+		});
+
+		await new Promise((resolve, reject) => {
+			rawServer.once('error', reject);
+			rawServer.listen(ep.endpoint, () => {
+				rawServer.removeListener('error', reject);
+				resolve();
+			});
+		});
+
+		client = ipc.createIpcClient({
+			endpoint: ep.endpoint,
+			persistent: true,
+			maxLineBytes: 256,
+			maxStrikes: 3,
+			fallbackHandlers: {
+				recall: async () => ({ hits: ['local-fallback'] }),
+			},
+		});
+
+		const res = await client.recall('oversize-response');
+		assert.equal(res.fallback, true);
+		assert.equal(res.strikes, 1);
+		assert.deepEqual(res.hits, ['local-fallback']);
+		assert.equal(client.getState().strikes, 1);
+
+		await Promise.race([
+			socketClosed,
+			new Promise((resolve) => setTimeout(resolve, 150)),
+		]);
+		assert.equal(closedSeen, true);
+	} finally {
+		if (client) client.close();
+		for (const s of sockets) {
+			if (!s.destroyed) s.destroy();
+		}
+		if (rawServer) {
+			await new Promise((resolve) => rawServer.close(() => resolve()));
+		}
 		if (runtimeDir) fs.rmSync(runtimeDir, { recursive: true, force: true });
 	}
 });
