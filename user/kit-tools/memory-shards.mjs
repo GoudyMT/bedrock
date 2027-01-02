@@ -14,6 +14,10 @@ export const OVERFLOW_CLUSTER_MIN = 25;
 export const PART_MAX_BYTES = 209715; // <= 80% of 256 KB
 export const POSTING_CAP = 64;
 export const INDEX_MAX_BYTES = 2 * 1024 * 1024; // 2 MB
+export const INDEX_50K_CARD_CAPACITY = 50000;
+export const INDEX_50K_MAX_BYTES = 16 * 1024 * 1024; // 16 MB for 50k-card scale
+export const INDEX_50K_POSTING_CAP = 256;
+export const PROVENANCE_KEY_PREFIXES = Object.freeze(['prov:', 'span:', 'supersedes:']);
 export const INDEX_TRIGGER_CARDS = 500;
 export const INDEX_TRIGGER_LOOKUP_P95_MS = 15;
 export const INDEX_TRIGGER_PRECOMMIT_P95_MS = 300;
@@ -497,33 +501,157 @@ export function shouldUseBOffsetIndex({ cardCount = 0, lookupP95Ms = 0, preCommi
 		|| preCommitP95Ms > INDEX_TRIGGER_PRECOMMIT_P95_MS;
 }
 
+export function resolveBOffsetCapacity({ cardCount = 0, maxBytes = null, postingCap = null } = {}) {
+	const count = Number.isFinite(Number(cardCount)) ? Math.max(0, Math.floor(Number(cardCount))) : 0;
+	const is50kTier = count > INDEX_TRIGGER_CARDS;
+	const resolvedMaxBytes = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
+		? Math.floor(Number(maxBytes))
+		: (is50kTier ? INDEX_50K_MAX_BYTES : INDEX_MAX_BYTES);
+	const resolvedPostingCap = Number.isFinite(Number(postingCap)) && Number(postingCap) > 0
+		? Math.floor(Number(postingCap))
+		: (is50kTier ? INDEX_50K_POSTING_CAP : POSTING_CAP);
+	return {
+		tier: is50kTier ? '50k' : 'standard',
+		cardCount: count,
+		maxCards: INDEX_50K_CARD_CAPACITY,
+		maxBytes: resolvedMaxBytes,
+		postingCap: resolvedPostingCap,
+		withinCapacity: count <= INDEX_50K_CARD_CAPACITY,
+	};
+}
+
+function normalizeProvenanceToken(raw) {
+	const cleaned = String(raw ?? '')
+		.replace(INVISIBLE_RE, '')
+		.normalize('NFKC')
+		.replace(INVISIBLE_RE, '')
+		.replace(/[\x00-\x1f\x7f]/g, '')
+		.trim()
+		.slice(0, 64);
+	return cleaned || null;
+}
+
+function parseProvenanceTagKey(rawTag) {
+	const s = normalizeProvenanceToken(rawTag);
+	if (!s) return null;
+	const low = s.toLowerCase();
+	if (low.startsWith('prov:')) {
+		const v = normalizeProvenanceToken(s.slice(5));
+		return v ? `prov:${v}` : null;
+	}
+	if (low.startsWith('span:')) {
+		const v = normalizeProvenanceToken(s.slice(5));
+		return v ? `span:${v}` : null;
+	}
+	if (low.startsWith('sp:')) {
+		const v = normalizeProvenanceToken(s.slice(3));
+		return v ? `span:${v}` : null;
+	}
+	if (low.startsWith('supersedes:')) {
+		const v = normalizeProvenanceToken(s.slice(11));
+		return v ? `supersedes:${v}` : null;
+	}
+	if (low.startsWith('sup:')) {
+		const v = normalizeProvenanceToken(s.slice(4));
+		return v ? `supersedes:${v}` : null;
+	}
+	if (low.startsWith('wn:sup:')) {
+		const v = normalizeProvenanceToken(s.slice(7));
+		return v ? `supersedes:${v}` : null;
+	}
+	return null;
+}
+
+export function extractProvenanceIndexKeys(card) {
+	if (!card || typeof card !== 'object') return [];
+	const out = new Set();
+	const addPrefixed = (prefix, val) => {
+		const norm = normalizeProvenanceToken(val);
+		if (norm) out.add(`${prefix}${norm}`);
+	};
+	for (const rawTag of (Array.isArray(card.tags) ? card.tags : [])) {
+		const parsed = parseProvenanceTagKey(rawTag);
+		if (parsed) out.add(parsed);
+	}
+	for (const sp of (Array.isArray(card.source_span_ids) ? card.source_span_ids : [])) {
+		addPrefixed('span:', sp);
+	}
+	for (const sup of (Array.isArray(card.supersedes) ? card.supersedes : [])) {
+		addPrefixed('supersedes:', sup);
+	}
+	if (typeof card.pprov === 'string' && card.pprov.trim()) {
+		addPrefixed('prov:', card.pprov);
+	}
+	if (typeof card.prov === 'string' && card.prov.trim()) {
+		addPrefixed('prov:', card.prov);
+	} else if (Array.isArray(card.prov)) {
+		for (const p of card.prov) addPrefixed('prov:', p);
+	}
+	if (typeof card.provenance === 'string' && card.provenance.trim()) {
+		addPrefixed('prov:', card.provenance);
+	} else if (Array.isArray(card.provenance)) {
+		for (const p of card.provenance) addPrefixed('prov:', p);
+	}
+	return [...out].sort();
+}
+
 function sha256Buf(buf) {
 	return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
-function addPosting(keysMap, keyName, posting) {
+function addPosting(keysMap, keyName, posting, postingCap = POSTING_CAP) {
 	let list = keysMap.get(keyName);
 	if (!list) {
 		list = [];
 		keysMap.set(keyName, list);
 	}
-	// Fable R2 F1: L1 cards are exempt from > 64 posting cap demotion.
+	// Fable R2 F1: L1 cards are exempt from > postingCap demotion.
 	if (posting.layer === 'L1') {
 		list.push(posting);
 		return;
 	}
 	const nonL1Count = list.filter((p) => p.layer !== 'L1').length;
-	if (nonL1Count < POSTING_CAP) {
+	if (nonL1Count < postingCap) {
 		list.push(posting);
 	}
 }
 
-export function buildKeyIndex({ shards = [], l1Cards = [], baseSha, kitBaseSha8 = '00000000' } = {}) {
+export function buildKeyIndex({
+	shards = [],
+	l1Cards = [],
+	baseSha,
+	kitBaseSha8 = '00000000',
+	postingCap = POSTING_CAP,
+	maxCards = INDEX_50K_CARD_CAPACITY,
+} = {}) {
+	const effectivePostingCap = Number.isFinite(Number(postingCap)) && Number(postingCap) > 0
+		? Math.floor(Number(postingCap))
+		: POSTING_CAP;
+	const effectiveMaxCards = Number.isFinite(Number(maxCards)) && Number(maxCards) > 0
+		? Math.floor(Number(maxCards))
+		: INDEX_50K_CARD_CAPACITY;
 	const keysMap = new Map();
 	const shardMeta = {};
+	let cardCount = 0;
 
-	// Index L1 cards first so they are always preserved and exempt from > 64 cap.
+	const indexCardKeys = (card, posting) => {
+		for (const fp of (card.fps || [])) addPosting(keysMap, `fp:${fp}`, posting, effectivePostingCap);
+		for (const f of (card.files || [])) {
+			const nf = String(f).replace(/\\/g, '/');
+			addPosting(keysMap, `file:${nf}`, posting, effectivePostingCap);
+			for (const sym of (card.syms || [])) addPosting(keysMap, `file:${nf}#${sym}`, posting, effectivePostingCap);
+		}
+		for (const provKey of extractProvenanceIndexKeys(card)) {
+			addPosting(keysMap, provKey, posting, effectivePostingCap);
+		}
+	};
+
+	// Index L1 cards first so they are always preserved and exempt from > postingCap cap.
 	for (const c of l1Cards) {
+		cardCount += 1;
+		if (cardCount > effectiveMaxCards) {
+			throw new MemorySecurityError(`B-Offset index card count exceeds capacity ${effectiveMaxCards}`, 'INDEX_CARD_CAPACITY_EXCEEDED');
+		}
 		const posting = {
 			shard: '__L1__',
 			offset: -1,
@@ -532,12 +660,7 @@ export function buildKeyIndex({ shards = [], l1Cards = [], baseSha, kitBaseSha8 
 			layer: 'L1',
 			security: Boolean(c.security),
 		};
-		for (const fp of (c.fps || [])) addPosting(keysMap, `fp:${fp}`, posting);
-		for (const f of (c.files || [])) {
-			const nf = String(f).replace(/\\/g, '/');
-			addPosting(keysMap, `file:${nf}`, posting);
-			for (const sym of (c.syms || [])) addPosting(keysMap, `file:${nf}#${sym}`, posting);
-		}
+		indexCardKeys(c, posting);
 	}
 
 	const seenNames = new Set();
@@ -575,6 +698,10 @@ export function buildKeyIndex({ shards = [], l1Cards = [], baseSha, kitBaseSha8 
 				if (!vc.ok) {
 					throw new MemorySecurityError(`invalid card in shard ${s.name}: ${vc.errors.join('; ')}`, 'INVALID_SHARD_CARD');
 				}
+				cardCount += 1;
+				if (cardCount > effectiveMaxCards) {
+					throw new MemorySecurityError(`B-Offset index card count exceeds capacity ${effectiveMaxCards}`, 'INDEX_CARD_CAPACITY_EXCEEDED');
+				}
 				const posting = {
 					shard: s.name,
 					offset,
@@ -583,12 +710,7 @@ export function buildKeyIndex({ shards = [], l1Cards = [], baseSha, kitBaseSha8 
 					layer: 'L2',
 					security: Boolean(card.security),
 				};
-				for (const fp of (card.fps || [])) addPosting(keysMap, `fp:${fp}`, posting);
-				for (const f of (card.files || [])) {
-					const nf = String(f).replace(/\\/g, '/');
-					addPosting(keysMap, `file:${nf}`, posting);
-					for (const sym of (card.syms || [])) addPosting(keysMap, `file:${nf}#${sym}`, posting);
-				}
+				indexCardKeys(card, posting);
 			}
 			offset += lineBytes + 1;
 		}
@@ -600,17 +722,23 @@ export function buildKeyIndex({ shards = [], l1Cards = [], baseSha, kitBaseSha8 
 		version: 1,
 		baseSha: String(baseSha || ''),
 		kitBaseSha8: String(kitBaseSha8 || '00000000').slice(0, 8),
+		cardCount,
+		capacityLimit: effectiveMaxCards,
+		capacityTier: cardCount > INDEX_TRIGGER_CARDS ? '50k' : 'standard',
 		shards: shardMeta,
 		keys,
 	};
 }
 
-export function writeBOffsetIndex({ commonDir, index, key, kid = 'k1' } = {}) {
+export function writeBOffsetIndex({ commonDir, index, key, kid = 'k1', maxBytes = null } = {}) {
 	if (!key) throw new MemorySecurityError('signing key required for B-Offset index', 'NULL_KEY');
 	const baseSha = String(index?.baseSha || '');
 	const kitBaseSha8 = String(index?.kitBaseSha8 || '');
 	if (!SHA40.test(baseSha) || !SHA8.test(kitBaseSha8)) {
 		throw new MemorySecurityError('invalid baseSha or kitBaseSha8 for B-Offset index filename', 'INVALID_INDEX_NAME');
+	}
+	if (Number.isFinite(Number(index?.cardCount)) && Number(index.cardCount) > INDEX_50K_CARD_CAPACITY) {
+		throw new MemorySecurityError(`B-Offset index cardCount exceeds ${INDEX_50K_CARD_CAPACITY}`, 'INDEX_CARD_CAPACITY_EXCEEDED');
 	}
 	const absCommon = path.resolve(commonDir);
 	const memDir = path.join(absCommon, 'kit-memory');
@@ -622,8 +750,13 @@ export function writeBOffsetIndex({ commonDir, index, key, kid = 'k1' } = {}) {
 	const outPath = path.join(memDir, fileName);
 	const signed = signMemoryRow(index, key, kid);
 	const payload = JSON.stringify(signed);
-	if (Buffer.byteLength(payload, 'utf8') > INDEX_MAX_BYTES) {
-		throw new MemorySecurityError(`B-Offset index exceeds ${INDEX_MAX_BYTES} bytes`, 'INDEX_OVERSIZE');
+	const effectiveMaxBytes = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
+		? Math.floor(Number(maxBytes))
+		: ((Number(index?.cardCount) > INDEX_TRIGGER_CARDS || index?.capacityTier === '50k')
+			? INDEX_50K_MAX_BYTES
+			: INDEX_MAX_BYTES);
+	if (Buffer.byteLength(payload, 'utf8') > effectiveMaxBytes) {
+		throw new MemorySecurityError(`B-Offset index exceeds ${effectiveMaxBytes} bytes`, 'INDEX_OVERSIZE');
 	}
 	const tmp = `${outPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
 	fs.writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600 });
@@ -642,6 +775,7 @@ export function writeBOffsetIndex({ commonDir, index, key, kid = 'k1' } = {}) {
  *     expectedKitBaseSha8: when given, the index must carry exactly this kit base id
  *     allowEmptyShards: an index naming no shard is rejected unless this is true
  *     stopAt: folder at which the symlink-ancestor walk stops (a system root such as macOS /var or /tmp may be a link)
+ *     maxBytes: byte limit for the index file (defaults to INDEX_50K_MAX_BYTES = 16 MB)
  *
  * Returns:
  *     { ok: true, index }
@@ -654,13 +788,17 @@ export function readBOffsetIndex({
 	expectedKitBaseSha8 = null,
 	allowEmptyShards = false,
 	stopAt = null,
+	maxBytes = INDEX_50K_MAX_BYTES,
 } = {}) {
 	if (!key) throw new MemorySecurityError('signing key required to verify B-Offset index', 'NULL_KEY');
 	const abs = path.resolve(indexPath);
 	if (hasSymlinkAncestor(abs, stopAt)) {
 		throw new MemorySecurityError(`index path traverses symlink/junction: ${abs}`, 'SYMLINK_REJECTED');
 	}
-	const st = assertSafeRegularFile(abs, { maxBytes: INDEX_MAX_BYTES, stopAt });
+	const effectiveMaxBytes = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
+		? Math.floor(Number(maxBytes))
+		: INDEX_50K_MAX_BYTES;
+	const st = assertSafeRegularFile(abs, { maxBytes: effectiveMaxBytes, stopAt });
 	if (!st) throw new MemorySecurityError(`missing B-Offset index: ${abs}`, 'MISSING_INDEX');
 	let doc;
 	try {
@@ -670,6 +808,9 @@ export function readBOffsetIndex({
 	}
 	if (!verifyMemoryRow(doc, key)) {
 		throw new MemorySecurityError('B-Offset index HMAC verification failed', 'INDEX_HMAC_TAMPER');
+	}
+	if (Number.isFinite(Number(doc.cardCount)) && Number(doc.cardCount) > INDEX_50K_CARD_CAPACITY) {
+		throw new MemorySecurityError(`B-Offset index cardCount exceeds ${INDEX_50K_CARD_CAPACITY}`, 'INDEX_CARD_CAPACITY_EXCEEDED');
 	}
 	// The signature only proves the index was written by us; it must also be the index for the base commit the caller is on.
 	if (expectedBaseSha !== null && expectedBaseSha !== undefined) {
@@ -718,7 +859,15 @@ export function readBOffsetIndex({
 	return { ok: true, index: doc };
 }
 
-export function lookupBOffsetIndex(index, { files = [], syms = [], fps = [] } = {}) {
+export function lookupBOffsetIndex(index, {
+	files = [],
+	syms = [],
+	fps = [],
+	prov = [],
+	spans = [],
+	supersedes = [],
+	tags = [],
+} = {}) {
 	const seen = new Map();
 	const keys = (index && index.keys) || {};
 	const collect = (k) => {
@@ -733,6 +882,34 @@ export function lookupBOffsetIndex(index, { files = [], syms = [], fps = [] } = 
 		const nf = String(f).replace(/\\/g, '/');
 		collect(`file:${nf}`);
 		for (const s of syms) collect(`file:${nf}#${s}`);
+	}
+	for (const p of prov) {
+		const parsed = parseProvenanceTagKey(p);
+		if (parsed) collect(parsed);
+		else {
+			const norm = normalizeProvenanceToken(p);
+			if (norm) collect(`prov:${norm}`);
+		}
+	}
+	for (const sp of spans) {
+		const parsed = parseProvenanceTagKey(sp);
+		if (parsed) collect(parsed);
+		else {
+			const norm = normalizeProvenanceToken(sp);
+			if (norm) collect(`span:${norm}`);
+		}
+	}
+	for (const sup of supersedes) {
+		const parsed = parseProvenanceTagKey(sup);
+		if (parsed) collect(parsed);
+		else {
+			const norm = normalizeProvenanceToken(sup);
+			if (norm) collect(`supersedes:${norm}`);
+		}
+	}
+	for (const rawTag of tags) {
+		const parsed = parseProvenanceTagKey(rawTag);
+		if (parsed) collect(parsed);
 	}
 	return [...seen.values()];
 }
