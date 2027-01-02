@@ -814,3 +814,222 @@ test('U3 integrates cleanly with memory-etch proof distiller and memory-ipc acti
   assert.equal(flushed[1].type, 'file_change');
   assert.equal(batcher.getStats().totalFlushedLocal, 2);
 });
+
+// ---------------------------------------------------------------------------
+// 8. R1 regression RED tests (P1-1, P1-2, P1-3, P2-2, P2-4)
+// ---------------------------------------------------------------------------
+
+// why: P1-1 fail-closed fake-green check on MultiEdit skip, empty/unmatched old_string, and $& replacement
+test('U3 R1 P1-1 checkFakeGreenAdmission fails closed on MultiEdit skip, unparsable edit, and $& hide', () => {
+  const beforeTestSrc = 'test("checks value", () => { assert.equal(res, 1); });';
+
+  // (a) MultiEdit adding test.skip( to a test file even when a src file was also edited
+  const multiEditEv = wn.normalizeActionTapEvent({
+    tool_name: 'MultiEdit',
+    tool_input: {
+      file_path: 'tests/foo.test.mjs',
+      edits: [
+        { old_string: 'test("checks value",', new_string: 'test.skip("checks value",' },
+      ],
+    },
+    summary: 'adjust test case',
+  });
+  const rMulti = wn.checkFakeGreenAdmission([
+    { type: 'failed_cmd', command: 'node --test tests/foo.test.mjs', exitCode: 1, output: '1 failed' },
+    { type: 'file_change', file: 'src/foo.mjs', summary: 'minor refactor' },
+    { ...multiEditEv, beforeText: beforeTestSrc },
+    { type: 'passed_cmd', command: 'node --test tests/foo.test.mjs', exitCode: 0, output: '1 passed' },
+  ]);
+  assert.equal(rMulti.admitted, false, 'MultiEdit test.skip must be rejected');
+  assert.equal(rMulti.fake, true);
+
+  // (b1) Edit with empty old_string (unparsable -> fail closed)
+  const emptyOldEv = wn.normalizeActionTapEvent({
+    tool_name: 'edit_file',
+    tool_input: {
+      file_path: 'tests/foo.test.mjs',
+      old_string: '',
+      new_string: 'const x = 1;',
+    },
+    summary: 'edit test file',
+  });
+  const rEmptyOld = wn.checkFakeGreenAdmission([
+    { type: 'failed_cmd', command: 'node --test tests/foo.test.mjs', exitCode: 1, output: '1 failed' },
+    { type: 'file_change', file: 'src/foo.mjs', summary: 'minor refactor' },
+    { ...emptyOldEv, beforeText: beforeTestSrc },
+    { type: 'passed_cmd', command: 'node --test tests/foo.test.mjs', exitCode: 0, output: '1 passed' },
+  ]);
+  assert.equal(rEmptyOld.admitted, false, 'Edit with empty old_string must fail closed');
+  assert.equal(rEmptyOld.fake, true);
+
+  // (b2) Edit with unmatched old_string (unparsable -> fail closed)
+  const unmatchedOldEv = wn.normalizeActionTapEvent({
+    tool_name: 'edit_file',
+    tool_input: {
+      file_path: 'tests/foo.test.mjs',
+      old_string: 'NON_EXISTENT_SNIPPET_XYZ',
+      new_string: 'const y = 2;',
+    },
+    summary: 'edit test file',
+  });
+  const rUnmatchedOld = wn.checkFakeGreenAdmission([
+    { type: 'failed_cmd', command: 'node --test tests/foo.test.mjs', exitCode: 1, output: '1 failed' },
+    { type: 'file_change', file: 'src/foo.mjs', summary: 'minor refactor' },
+    { ...unmatchedOldEv, beforeText: beforeTestSrc },
+    { type: 'passed_cmd', command: 'node --test tests/foo.test.mjs', exitCode: 0, output: '1 passed' },
+  ]);
+  assert.equal(rUnmatchedOld.admitted, false, 'Edit with unmatched old_string must fail closed');
+  assert.equal(rUnmatchedOld.fake, true);
+
+  // (c) Edit using $& in new_string to hide removed assertions via String.prototype.replace expansion
+  const dollarAmpEv = wn.normalizeActionTapEvent({
+    tool_name: 'edit_file',
+    tool_input: {
+      file_path: 'tests/foo.test.mjs',
+      old_string: 'assert.equal(res, 1);',
+      new_string: 'const note = "$&";',
+    },
+    summary: 'replace assertion with note',
+  });
+  const rDollarAmp = wn.checkFakeGreenAdmission([
+    { type: 'failed_cmd', command: 'node --test tests/foo.test.mjs', exitCode: 1, output: '1 failed' },
+    { type: 'file_change', file: 'src/foo.mjs', summary: 'minor refactor' },
+    { ...dollarAmpEv, beforeText: beforeTestSrc },
+    { type: 'passed_cmd', command: 'node --test tests/foo.test.mjs', exitCode: 0, output: '1 passed' },
+  ]);
+  assert.equal(rDollarAmp.admitted, false, 'Edit using $& to hide removed assertion must be rejected');
+  assert.equal(rDollarAmp.fake, true);
+});
+
+// why: P1-2 linked worktree .git file resolves to <commonDir>/kit-memory and non-git dir uses .kit-memory
+test('U3 R1 P1-2 resolveWorkerNotePaths and resolveAgentActionLogPath handle linked worktree and non-git dir', () => {
+  const root = makeTempDir('mem-wn-wt-');
+  try {
+    // Linked worktree layout: main-repo/.git/worktrees/wt1 with commondir -> ../..
+    const mainGitDir = path.join(root, 'main-repo', '.git');
+    const wtGitDir = path.join(mainGitDir, 'worktrees', 'wt1');
+    fs.mkdirSync(wtGitDir, { recursive: true });
+    fs.writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n', 'utf8');
+
+    const wtDir = path.join(root, 'wt1');
+    fs.mkdirSync(wtDir, { recursive: true });
+    fs.writeFileSync(path.join(wtDir, '.git'), `gitdir: ${wtGitDir}\n`, 'utf8');
+
+    const wtPaths = wn.resolveWorkerNotePaths(wtDir);
+    assert.equal(wtPaths.kitMemDir, path.join(mainGitDir, 'kit-memory'));
+
+    const wtActionPath = wn.resolveAgentActionLogPath({ mkDir: wtDir, agentId: 'w1' });
+    assert.equal(wtActionPath, path.join(mainGitDir, 'kit-memory', 'actions', 'agent-w1.jsonl'));
+
+    // Appending to action log in linked worktree must not throw ENOTDIR
+    const wtLogRes = wn.appendAgentActionLog({
+      mkDir: wtDir,
+      agentId: 'w1',
+      event: { tool_name: 'run_command', tool_input: { CommandLine: 'git status' }, exitCode: 0 },
+    });
+    assert.equal(wtLogRes.ok, true);
+    assert.equal(wtLogRes.logPath, wtActionPath);
+
+    // Non-git directory resolves to .kit-memory without creating .git/
+    const nonGitDir = path.join(root, 'plain-dir');
+    fs.mkdirSync(nonGitDir, { recursive: true });
+
+    const nonGitPaths = wn.resolveWorkerNotePaths(nonGitDir);
+    assert.equal(nonGitPaths.kitMemDir, path.join(nonGitDir, '.kit-memory'));
+
+    const nonGitActionPath = wn.resolveAgentActionLogPath({ mkDir: nonGitDir, agentId: 'w1' });
+    assert.equal(nonGitActionPath, path.join(nonGitDir, '.kit-memory', 'actions', 'agent-w1.jsonl'));
+
+    const nonGitLogRes = wn.appendAgentActionLog({
+      mkDir: nonGitDir,
+      agentId: 'w1',
+      event: { tool_name: 'run_command', tool_input: { CommandLine: 'git status' }, exitCode: 0 },
+    });
+    assert.equal(nonGitLogRes.ok, true);
+    assert.equal(fs.existsSync(path.join(nonGitDir, '.git')), false, 'must not create .git in non-git dir');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// why: P1-3 split trash must scan full note object (text and events[].command), not just cue
+test('U3 R1 P1-3 trashOrShredNote shreds notes with clean cue when text or events[0].command contains a secret', () => {
+  const dir = makeTempDir('mem-wn-trash-full-');
+  try {
+    const trashPath = path.join(dir, 'trash-14d.jsonl');
+    const nowMs = Date.parse('2026-06-01T00:00:00.000Z');
+    const fakeAws = 'AKIA' + '1234567890ABCDEF';
+    const fakeBearer = 'Bearer ' + 'tok_9876543210abcdef123456';
+
+    const resText = wn.trashOrShredNote({
+      note: {
+        id: 'hidden-text-secret',
+        cue: 'Clean worker retry note',
+        text: `export AWS_ACCESS_KEY_ID=${fakeAws}`,
+      },
+      trashPath,
+      nowMs,
+    });
+    assert.equal(resText.ok, true);
+    assert.equal(resText.action, 'shredded');
+    assert.equal(resText.bytesKept, 0);
+    assert.equal(resText.restorable, false);
+    assert.equal(fs.existsSync(trashPath), false);
+
+    const resEvent = wn.trashOrShredNote({
+      note: {
+        id: 'hidden-event-secret',
+        cue: 'Clean auth retry note',
+        events: [
+          {
+            type: 'failed_cmd',
+            command: `curl -H "Authorization: ${fakeBearer}" https://api.example.com`,
+            exitCode: 1,
+          },
+        ],
+      },
+      trashPath,
+      nowMs,
+    });
+    assert.equal(resEvent.ok, true);
+    assert.equal(resEvent.action, 'shredded');
+    assert.equal(resEvent.bytesKept, 0);
+    assert.equal(resEvent.restorable, false);
+    assert.equal(fs.existsSync(trashPath), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// why: P2-2 worker shell guard must block wildcard glob bypasses against hmac.key and curated-cards.jsonl
+test('U3 R1 P2-2 isWorkerForbiddenShellCommand blocks glob bypasses for hmac.key and curated-cards', () => {
+  const rHmacGlob = wn.isWorkerForbiddenShellCommand('cat .git/kit-memory/hmac.k*');
+  assert.equal(rHmacGlob.blocked, true, 'must block glob access to hmac.key');
+
+  const rCuratedGlob = wn.isWorkerForbiddenShellCommand('echo x >> .git/kit-memory/curated-c*.jsonl');
+  assert.equal(rCuratedGlob.blocked, true, 'must block glob append to curated-cards.jsonl');
+});
+
+// why: P2-4 Fold 3 multiline error extraction must pick the AssertionError line instead of npm runner banner
+test('U3 R1 P2-4 distillMultiFailTrail extracts AssertionError line from multiline failOutput', () => {
+  const failOutput = '> pkg@1.0.0 test\n> node --test\nAssertionError: expected 2 to equal 3';
+  const distilled = wn.distillMultiFailTrail([
+    { type: 'failed_cmd', command: 'node --test tests/math.test.mjs', output: failOutput },
+    { type: 'file_change', file: 'src/math.mjs', summary: 'fix sum off-by-one' },
+    { type: 'passed_cmd', command: 'node --test tests/math.test.mjs', output: '1 passed' },
+  ]);
+  assert.equal(distilled.length, 1);
+  assert.ok(
+    distilled[0].note.includes('AssertionError: expected 2 to equal 3'),
+    `expected AssertionError line in note, got: ${distilled[0].note}`,
+  );
+  assert.equal(
+    distilled[0].note.includes('> pkg@1.0.0 test'),
+    false,
+    `must not extract npm banner line, got: ${distilled[0].note}`,
+  );
+  assert.ok(
+    distilled[0].cue.startsWith('FIX:AssertionError->'),
+    `expected compact cue to start with FIX:AssertionError->, got: ${distilled[0].cue}`,
+  );
+});
