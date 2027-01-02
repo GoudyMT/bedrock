@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 640" role="img" aria-labelledby="title desc">
+  <title id="title">Bedrock 2.7.5 Fast Wave Flow</title>
+  <desc id="desc">Top-to-bottom three-band flow diagram showing how Bedrock 2.7.5 captures owner feedback and worker notes, routes updates through a fast local pipe and two-lane rotating tray, and finishes with six-step background upkeep and a warm standby inbox bridge.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; }
+      .band-top-left { fill: #f0f9ff; stroke: #7dd3fc; stroke-width: 1.4; }
+      .band-top-right { fill: #eef2ff; stroke: #a5b4fc; stroke-width: 1.4; }
+      .band-mid { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.4; }
+      .mid-left { fill: #f0fdf4; stroke: #86efac; stroke-width: 1.2; }
+      .mid-right { fill: #ecfeff; stroke: #67e8f9; stroke-width: 1.2; }
+      .band-bot-left { fill: #fff1f2; stroke: #fda4af; stroke-width: 1.4; }
+      .band-bot-right { fill: #fffbeb; stroke: #fcd34d; stroke-width: 1.4; }
+      .badge-blue { fill: #0284c7; }
+      .badge-indigo { fill: #4f46e5; }
+      .badge-green { fill: #16a34a; }
+      .badge-teal { fill: #0891b2; }
+      .badge-rose { fill: #e11d48; }
+      .badge-amber { fill: #d97706; }
+      .badge-num { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; font-weight: 700; fill: #ffffff; text-anchor: middle; }
+      .wire { stroke: #475569; stroke-width: 2; fill: none; }
+      .wire-dash { stroke: #64748b; stroke-width: 1.6; stroke-dasharray: 5 4; fill: none; }
+      .h1 { font-family: system-ui, -apple-system, sans-serif; font-size: 24px; font-weight: 700; fill: #0f172a; }
+      .sub { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; fill: #475569; }
+      .band-lbl { font-family: system-ui, -apple-system, sans-serif; font-size: 11px; font-weight: 700; fill: #64748b; letter-spacing: 0.6px; }
+      .ctitle { font-family: system-ui, -apple-system, sans-serif; font-size: 16px; font-weight: 700; fill: #0f172a; }
+      .body { font-family: system-ui, -apple-system, sans-serif; font-size: 12.5px; fill: #334155; }
+      .foot-box { fill: #0f172a; }
+      .foot { font-family: system-ui, -apple-system, sans-serif; font-size: 12.5px; font-weight: 600; fill: #f8fafc; }
+    </style>
+    <marker id="down-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="side-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1080" height="640" rx="14"/>
+
+  <text class="h1" x="36" y="42">Bedrock 2.7.5 Fast Wave Flow</text>
+  <text class="sub" x="36" y="66">Three-stage path from owner feedback and worker notes to fast local routing, rotating trays, and quiet background upkeep.</text>
+
+  <text class="band-lbl" x="36" y="92">STAGE 1 - TWO INPUT DOORS</text>
+
+  <rect class="band-top-left" x="36" y="102" width="484" height="128" rx="12"/>
+  <circle class="badge-blue" cx="68" cy="134" r="15"/>
+  <text class="badge-num" x="68" y="139">1</text>
+  <text class="ctitle" x="96" y="139">Owner Feedback Door</text>
+  <text class="body" x="56" y="168">Splits multi-part instructions into clear rules automatically</text>
+  <text class="body" x="56" y="189">Checks safety blocks and conflicts before saving up to 3 per turn</text>
+  <text class="body" x="56" y="210">Turns proven fix steps into clean reusable recipes</text>
+
+  <rect class="band-top-right" x="560" y="102" width="484" height="128" rx="12"/>
+  <circle class="badge-indigo" cx="592" cy="134" r="15"/>
+  <text class="badge-num" x="592" y="139">2</text>
+  <text class="ctitle" x="620" y="139">Worker Field Notes Door</text>
+  <text class="body" x="580" y="168">Captures useful discoveries during active tasks without clobber</text>
+  <text class="body" x="580" y="189">Verifies signatures and blocks unsafe writes to core shelves</text>
+  <text class="body" x="580" y="210">Shreds secret rows cleanly while keeping normal trash restorable</text>
+
+  <line class="wire" x1="278" y1="230" x2="278" y2="262" marker-end="url(#down-arrow)"/>
+  <line class="wire" x1="802" y1="230" x2="802" y2="262" marker-end="url(#down-arrow)"/>
+
+  <text class="band-lbl" x="36" y="256">STAGE 2 - LOCAL CONVEYOR</text>
+
+  <rect class="band-mid" x="36" y="266" width="1008" height="134" rx="14"/>
+
+  <rect class="mid-left" x="56" y="284" width="444" height="98" rx="10"/>
+  <circle class="badge-green" cx="86" cy="314" r="14"/>
+  <text class="badge-num" x="86" y="319">3</text>
+  <text class="ctitle" x="112" y="319">Fast Local Pipe</text>
+  <text class="body" x="74" y="346">Delivers signed local updates in milliseconds</text>
+  <text class="body" x="74" y="366">Falls back to safe disk storage when idle or busy</text>
+
+  <line class="wire-dash" x1="500" y1="333" x2="546" y2="333" marker-end="url(#side-arrow)"/>
+
+  <rect class="mid-right" x="552" y="284" width="472" height="98" rx="10"/>
+  <circle class="badge-teal" cx="582" cy="314" r="14"/>
+  <text class="badge-num" x="582" y="319">4</text>
+  <text class="ctitle" x="608" y="319">Two-Lane Rotating Tray</text>
+  <text class="body" x="570" y="346">Separates urgent alerts from fresh tips and rotates fairly</text>
+  <text class="body" x="570" y="366">Hands off confirmed items without dropping concurrent writes</text>
+
+  <line class="wire" x1="278" y1="400" x2="278" y2="432" marker-end="url(#down-arrow)"/>
+  <line class="wire" x1="802" y1="400" x2="802" y2="432" marker-end="url(#down-arrow)"/>
+
+  <text class="band-lbl" x="36" y="426">STAGE 3 - AUTOMATIC UPKEEP AND STANDBY</text>
+
+  <rect class="band-bot-left" x="36" y="436" width="484" height="130" rx="12"/>
+  <circle class="badge-rose" cx="68" cy="468" r="15"/>
+  <text class="badge-num" x="68" y="473">5</text>
+  <text class="ctitle" x="96" y="473">Six-Step Background Upkeep</text>
+  <text class="body" x="56" y="502">Compacts growing shelves and merges duplicate notes safely</text>
+  <text class="body" x="56" y="523">Isolates tampered rows and enforces signed graduation receipts</text>
+  <text class="body" x="56" y="544">Snapshots every run so rollback is instant if checks fail</text>
+
+  <line class="wire-dash" x1="520" y1="501" x2="554" y2="501" marker-end="url(#side-arrow)"/>
+
+  <rect class="band-bot-right" x="560" y="436" width="484" height="130" rx="12"/>
+  <circle class="badge-amber" cx="592" cy="468" r="15"/>
+  <text class="badge-num" x="592" y="473">6</text>
+  <text class="ctitle" x="620" y="473">Warm Standby and Quiet Inbox</text>
+  <text class="body" x="580" y="502">Stays warm per repository for low-delay recall between turns</text>
+  <text class="body" x="580" y="523">Bridges shelf pressure alerts into the quiet inbox without spam</text>
+  <text class="body" x="580" y="544">Respects halt switches fail-closed and exits cleanly when idle</text>
+
+  <rect class="foot-box" x="36" y="584" width="1008" height="38" rx="8"/>
+  <text class="foot" x="56" y="608">Result: instant rule intake, verified worker notes, two-lane trays, six-step upkeep, and warm standby with zero new packages.</text>
+</svg>
