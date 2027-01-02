@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.7.4 - Memory 2.0 CRIT-Foundation (2027-01-01)
+
+Ships Memory 2.0 CRIT-Foundation: Trunk-Branch, Golden Line, L5, decay, 50k shards, .mkpack, migration, scrub, badges.
+
+### Added
+- Adds memory-v2, memory-golden-line, memory-l5, memory-hybrid, memory-pack, and memory-migrate modules.
+
+### Changed
+- Upgrades lifecycle decay, 50k shards, opt-in core ranking, and five adapters with Turn-0 badges.
+
+### Security
+- Adds fail-closed Pre-Cloud Scrub Gate, Turn-0 badges, atomic rotation seal flush, and signed feed reader.
+
 ## 2.7.3 - Crit Slate Hardening (2027-01-01)
 
 Clears V273-CRIT-SLATE with base-copy checks, 4-shard locks, recall and tamper guards, Memory 2.0 seams, and CI parity.
