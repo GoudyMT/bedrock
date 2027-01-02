@@ -1091,3 +1091,47 @@ test('U4 R1-4 R1-6 handoffTrayViaIpc catches lock/path errors cleanly and drainA
     removeDirSafe(dir);
   }
 });
+
+// why: catches claimed inflight notes being stranded/lost if an unexpected error throws after claim in handoffTrayViaIpc
+test('U4 R2-1 handoffTrayViaIpc restores claimed inflight notes if an error occurs after claim', async () => {
+  const dir = makeTempDir();
+  try {
+    const trayPath = path.join(dir, TRAY_FILENAME);
+    const quarantineDir = path.join(dir, 'quarantine-dir');
+    fs.mkdirSync(quarantineDir, { recursive: true });
+    const nowMs = 1_700_000_000_000;
+
+    enqueueTrayNote({ trayPath, note: { id: 'n1', bucket: 'NOTE', text: 'first note' }, nowMs, fsync: false });
+    enqueueTrayNote({ trayPath, note: { id: 'n2', bucket: 'NOTE', text: 'second note' }, nowMs: nowMs + 1, fsync: false });
+
+    const mockClient = {
+      async send() {
+        return { ok: false, error: 'permanent_reject', permanent: true };
+      },
+      async pushInbox() {
+        return { ok: false, error: 'permanent_reject', permanent: true };
+      },
+      async request() {
+        return { ok: false, error: 'permanent_reject', permanent: true };
+      },
+    };
+
+    const res = await handoffTrayViaIpc({
+      trayPath,
+      client: mockClient,
+      consume: true,
+      quarantinePath: quarantineDir,
+      nowMs: nowMs + 10,
+    });
+
+    assert.equal(res.ok, false);
+
+    const restored = drainAllTrayFiles({ trayPath, consume: false, nowMs: nowMs + 20 });
+    assert.deepEqual(restored.items.map((it) => it.id), ['n1', 'n2']);
+
+    const leftoverInflight = fs.readdirSync(dir).filter((name) => name.startsWith('.inflight-'));
+    assert.deepEqual(leftoverInflight, []);
+  } finally {
+    removeDirSafe(dir);
+  }
+});
