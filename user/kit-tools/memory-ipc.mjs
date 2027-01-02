@@ -13,6 +13,7 @@
 //   - Idle-Safe Guard: auto-shutdown timer with unref(), never fires while activeRequests > 0
 //   - 3-Strike Fail-Open Breaker: trips open cleanly after 3 transport failures -> local fallback
 //   - 16+ Agent Action Buffering: shouldBufferActionsViaIpc(activeAgentCount) >= 16
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -126,6 +127,39 @@ function rejectIfSymlink(targetPath) {
   }
 }
 
+function verifyPosixOwnerAndMode(targetPath, codePrefix) {
+  if (process.platform === 'win32') return;
+  const st = fs.lstatSync(targetPath);
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (myUid !== null && st.uid !== myUid) {
+    throw new Error(`${codePrefix}: owner uid ${st.uid} does not match process uid ${myUid} (${targetPath})`);
+  }
+  if ((st.mode & 0o077) !== 0) {
+    throw new Error(`${codePrefix}: unsafe mode ${(st.mode & 0o777).toString(8)} (${targetPath})`);
+  }
+}
+
+function probePosixSocketInUse(socketPath) {
+  if (process.platform === 'win32') return false;
+  const probe = [
+    'const net = require("node:net");',
+    'const s = net.createConnection(process.argv[1]);',
+    'const t = setTimeout(() => { s.destroy(); process.exit(2); }, 500);',
+    't.unref();',
+    's.once("connect", () => { s.destroy(); process.exit(0); });',
+    's.once("error", () => { s.destroy(); process.exit(1); });',
+  ].join(' ');
+  try {
+    execFileSync(process.execPath, ['-e', probe, socketPath], {
+      timeout: 1000,
+      stdio: 'ignore',
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function preparePosixSocketPath(socketPath, { platform = process.platform } = {}) {
   assertSafePosixSocketPath(socketPath, { platform });
   const dir = path.dirname(socketPath);
@@ -136,14 +170,27 @@ export function preparePosixSocketPath(socketPath, { platform = process.platform
   } else if (!dirStat.isDirectory()) {
     throw new Error(`IPC_SOCKET_DIR_NOT_DIR: ${dir}`);
   }
-  if (platform !== 'win32') {
-    try { fs.chmodSync(dir, 0o700); } catch {}
+  if (process.platform !== 'win32') {
+    fs.chmodSync(dir, 0o700);
+  }
+  const realDir = fs.realpathSync(dir);
+  if (isForbiddenPosixTempPath(realDir)) {
+    throw new Error(`IPC_FORBIDDEN_TMP_SOCKET: refusing world-writable temp dir (${realDir})`);
+  }
+  if (process.platform !== 'win32') {
+    verifyPosixOwnerAndMode(realDir, 'IPC_SOCKET_DIR_UNSAFE_PERMS');
   }
 
   const sockStat = rejectIfSymlink(socketPath);
   if (sockStat) {
     if (sockStat.isDirectory()) {
       throw new Error(`IPC_SOCKET_PATH_IS_DIR: ${socketPath}`);
+    }
+    if (!sockStat.isSocket()) {
+      throw new Error(`IPC_SOCKET_PATH_NOT_SOCKET: ${socketPath}`);
+    }
+    if (probePosixSocketInUse(socketPath)) {
+      throw new Error(`IPC_SOCKET_IN_USE: ${socketPath}`);
     }
     fs.unlinkSync(socketPath);
   }
@@ -365,6 +412,7 @@ export async function createIpcServer({
   }
 
   const server = net.createServer((sock) => {
+    sock.setEncoding('utf8');
     sockets.add(sock);
     let buf = '';
     sock.on('close', () => sockets.delete(sock));
@@ -372,7 +420,7 @@ export async function createIpcServer({
       sockets.delete(sock);
     });
     sock.on('data', (chunk) => {
-      buf += chunk.toString('utf8');
+      buf += chunk;
       if (Buffer.byteLength(buf, 'utf8') > maxLineBytes * 2) {
         rejectOversizeFrame(sock);
         return;
@@ -436,8 +484,23 @@ export async function createIpcServer({
     });
   });
 
-  if (resolved.kind === 'unix-socket' && resolved.platform !== 'win32') {
-    try { fs.chmodSync(resolved.endpoint, 0o600); } catch {}
+  if (resolved.kind === 'unix-socket' && process.platform !== 'win32') {
+    try {
+      fs.chmodSync(resolved.endpoint, 0o600);
+      verifyPosixOwnerAndMode(resolved.endpoint, 'IPC_SOCKET_UNSAFE_PERMS');
+    } catch (err) {
+      await new Promise((resolve) => {
+        try {
+          server.close(() => resolve());
+        } catch {
+          resolve();
+        }
+      });
+      try {
+        if (fs.existsSync(resolved.endpoint)) fs.unlinkSync(resolved.endpoint);
+      } catch {}
+      throw err;
+    }
   }
 
   scheduleIdleTimer();
@@ -504,12 +567,16 @@ export function createIpcClient({
   runtimeDir = null,
   maxStrikes = DEFAULT_MAX_STRIKES,
   timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+  maxLineBytes = DEFAULT_MAX_LINE_BYTES,
   persistent = true,
   fallbackHandlers = {},
 } = {}) {
   const resolved = endpoint
     ? { endpoint: String(endpoint), kind: platform === 'win32' ? 'named-pipe' : 'unix-socket' }
     : resolveIpcEndpoint({ namespace, platform, env, homeDir, runtimeDir });
+  const resolvedMaxLineBytes = Number.isFinite(Number(maxLineBytes)) && Number(maxLineBytes) > 0
+    ? Number(maxLineBytes)
+    : DEFAULT_MAX_LINE_BYTES;
 
   let strikes = 0;
   let breakerOpen = false;
@@ -549,6 +616,7 @@ export function createIpcClient({
     }
     persistentConnectPromise = new Promise((resolve, reject) => {
       const sock = net.createConnection(resolved.endpoint);
+      sock.setEncoding('utf8');
       let connected = false;
       const connectTimer = setTimeout(() => {
         if (!connected) {
@@ -571,11 +639,20 @@ export function createIpcClient({
       });
 
       sock.on('data', (chunk) => {
-        persistentBuf += chunk.toString('utf8');
+        persistentBuf += chunk;
+        if (Buffer.byteLength(persistentBuf, 'utf8') > resolvedMaxLineBytes * 2) {
+          teardownPersistent(new Error('IPC_FRAME_TOO_LARGE'));
+          return;
+        }
         let nl;
         while ((nl = persistentBuf.indexOf('\n')) !== -1) {
-          const line = persistentBuf.slice(0, nl).trim();
+          const rawLine = persistentBuf.slice(0, nl);
           persistentBuf = persistentBuf.slice(nl + 1);
+          if (Buffer.byteLength(rawLine, 'utf8') > resolvedMaxLineBytes) {
+            teardownPersistent(new Error('IPC_FRAME_TOO_LARGE'));
+            return;
+          }
+          const line = rawLine.trim();
           if (!line) continue;
           let parsed;
           try {
@@ -583,13 +660,13 @@ export function createIpcClient({
           } catch {
             continue;
           }
-          const id = parsed && parsed.reqId !== undefined ? parsed.reqId : null;
-          const entry = id !== null ? pendingByReqId.get(id) : null;
+          const hasReqId = parsed && parsed.reqId !== undefined && parsed.reqId !== null;
+          const entry = hasReqId ? pendingByReqId.get(parsed.reqId) : null;
           if (entry) {
-            pendingByReqId.delete(id);
+            pendingByReqId.delete(parsed.reqId);
             clearTimeout(entry.timer);
             entry.resolve(parsed);
-          } else if (pendingByReqId.size === 1) {
+          } else if (!hasReqId && pendingByReqId.size === 1) {
             const firstKey = pendingByReqId.keys().next().value;
             const only = pendingByReqId.get(firstKey);
             pendingByReqId.delete(firstKey);
@@ -599,6 +676,9 @@ export function createIpcClient({
           if (pendingByReqId.size === 0 && persistentSock && typeof persistentSock.unref === 'function') {
             persistentSock.unref();
           }
+        }
+        if (Buffer.byteLength(persistentBuf, 'utf8') > resolvedMaxLineBytes) {
+          teardownPersistent(new Error('IPC_FRAME_TOO_LARGE'));
         }
       });
 
@@ -630,9 +710,7 @@ export function createIpcClient({
       if (typeof sock.ref === 'function') sock.ref();
       const timer = setTimeout(() => {
         pendingByReqId.delete(id);
-        if (pendingByReqId.size === 0 && persistentSock && typeof persistentSock.unref === 'function') {
-          persistentSock.unref();
-        }
+        teardownPersistent(new Error('IPC_TIMEOUT'));
         reject(new Error('IPC_TIMEOUT'));
       }, Math.max(50, Number(timeoutMs) || DEFAULT_REQUEST_TIMEOUT_MS));
       if (typeof timer.unref === 'function') timer.unref();
@@ -686,6 +764,7 @@ export function createIpcClient({
   function sendOnce(wireObj) {
     return new Promise((resolve, reject) => {
       const client = net.createConnection(resolved.endpoint);
+      client.setEncoding('utf8');
       let data = '';
       let settled = false;
       const done = (err, val) => {
@@ -704,15 +783,22 @@ export function createIpcClient({
         client.write(`${JSON.stringify(wireObj)}\n`);
       });
       client.on('data', (chunk) => {
-        data += chunk.toString('utf8');
+        data += chunk;
         const nl = data.indexOf('\n');
         if (nl !== -1) {
+          const rawLine = data.slice(0, nl);
+          if (Buffer.byteLength(rawLine, 'utf8') > resolvedMaxLineBytes) {
+            done(new Error('IPC_FRAME_TOO_LARGE'));
+            return;
+          }
           try {
-            const parsed = JSON.parse(data.slice(0, nl));
+            const parsed = JSON.parse(rawLine);
             done(null, parsed);
           } catch (err) {
             done(err);
           }
+        } else if (Buffer.byteLength(data, 'utf8') > resolvedMaxLineBytes) {
+          done(new Error('IPC_FRAME_TOO_LARGE'));
         }
       });
       client.on('end', () => {
