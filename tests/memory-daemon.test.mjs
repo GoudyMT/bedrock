@@ -1353,3 +1353,187 @@ test('U6 R1-2 resolveGraduationInboxPath handles linked worktrees and non-git di
     cleanupDir(dir);
   }
 });
+
+// why: catches newly curated tray notes being dropped or quarantined as BROKEN_HMAC_SEAL during dream pass when hmac.key exists
+test('Step6 R1-1 tray note survives dream pass into L3 when hmac.key exists', async () => {
+  const dir = makeTempDir();
+  let daemon = null;
+  try {
+    const repoDir = path.join(dir, 'repo');
+    const stateFile = path.join(dir, 'run', STATE_FILENAME);
+    const trayPath = path.join(repoDir, '.git', 'kit-memory', TRAY_FILENAME);
+    const inboxPath = resolveGraduationInboxPath({ mkRoot: repoDir });
+    const safeHome = resolveSafeIpcHomeDir();
+    const cleanEnv = makeCleanIpcEnv();
+
+    const { hmacKey, l3Path } = seedSignedL3Repo(repoDir, [
+      {
+        id: 'disk-1',
+        kind: 'decision',
+        cue: 'Preserve existing signed L3 disk card across dream cycles',
+        tags: ['durable'],
+      },
+    ]);
+
+    const ns = uniqueNs('step6-r1-1');
+    daemon = await createMemoryDaemon({
+      mkRoot: repoDir,
+      namespace: ns,
+      stateFile,
+      trayPath,
+      inboxPath,
+      writeState: true,
+      dreamCheckIntervalMs: 0,
+      idleMs: 60_000,
+      homeDir: safeHome,
+      env: cleanEnv,
+    });
+
+    const trayCue = 'Sign newly curated tray cards with L3 HMAC key before dream audit';
+    const pushed = await pushDaemonItem(
+      {
+        id: 'tray-r1-1-card',
+        kind: 'decision',
+        cue: trayCue,
+        note: 'Regression fixture for tray note survival under signed L3',
+        tags: ['tray', 'hmac'],
+        lane: 'express',
+      },
+      {
+        mkRoot: repoDir,
+        stateFile,
+        namespace: ns,
+        endpoint: daemon.endpoint,
+        trayPath,
+        homeDir: safeHome,
+        env: cleanEnv,
+      },
+    );
+    assert.equal(pushed.ok, true);
+    assert.equal(pushed.queued, true);
+
+    const dreamRes = await daemon.runDreamAndDrainCycle({ manualForce: true });
+    assert.equal(dreamRes.ok, true);
+    assert.equal(dreamRes.ran, true);
+    assert.ok(dreamRes.drainedCount >= 1, 'dream pass must drain the queued tray note');
+    assert.ok(dreamRes.curatedCount >= 1, 'dream pass must curate the drained tray note');
+    assert.equal(
+      dreamRes.lastDreamSummary.quarantined,
+      0,
+      'curated tray card must not be quarantined as BROKEN_HMAC_SEAL',
+    );
+
+    const diskRows = fs
+      .readFileSync(l3Path, 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+
+    const diskSeed = diskRows.find((r) => r.id === 'disk-1');
+    assert.ok(diskSeed, 'existing signed L3 disk card disk-1 must remain on disk');
+    assert.equal(verifyL3CardRow(diskSeed, hmacKey), true, 'disk-1 must keep a valid HMAC signature');
+
+    const survivedTrayCard = diskRows.find(
+      (r) => r.id !== 'disk-1' && typeof r.cue === 'string' && r.cue.includes('Sign newly curated tray cards'),
+    );
+    assert.ok(survivedTrayCard, 'newly curated tray card must be written to curated-cards.jsonl on disk');
+    assert.equal(
+      verifyL3CardRow(survivedTrayCard, hmacKey),
+      true,
+      'newly curated tray card on disk must have a valid HMAC signature',
+    );
+  } finally {
+    await closeDaemonSafe(daemon);
+    resetWarmDaemonClients();
+    cleanupDir(dir);
+  }
+});
+
+// why: catches global default daemon namespace/stateFile collisions across repos and cross-repo mkRoot reuse in getDaemonStatus
+test('Step6 R1-2 default daemon namespace and state file are scoped per repo and refuse cross-repo mkRoot', async () => {
+  const dir = makeTempDir();
+  let daemon = null;
+  try {
+    const repoA = path.join(dir, 'repo-a');
+    const repoB = path.join(dir, 'repo-b');
+    fs.mkdirSync(path.join(repoA, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(repoB, '.git'), { recursive: true });
+
+    const safeHome = resolveSafeIpcHomeDir();
+    const cleanEnv = makeCleanIpcEnv();
+    delete cleanEnv.MK_MEM_DAEMON_STATE;
+
+    const defaultStatusA = await getDaemonStatus({
+      mkRoot: repoA,
+      timeoutMs: 200,
+      homeDir: safeHome,
+      env: cleanEnv,
+    });
+    const defaultStatusB = await getDaemonStatus({
+      mkRoot: repoB,
+      timeoutMs: 200,
+      homeDir: safeHome,
+      env: cleanEnv,
+    });
+    assert.notEqual(
+      defaultStatusA.mkRoot,
+      defaultStatusB.mkRoot,
+      'distinct repo roots must resolve distinctly',
+    );
+    assert.notEqual(
+      defaultStatusA.stateFile,
+      defaultStatusB.stateFile,
+      'getDaemonStatus default stateFile must differ for distinct repos',
+    );
+    assert.notEqual(
+      defaultStatusA.endpoint,
+      defaultStatusB.endpoint,
+      'getDaemonStatus default endpoint must differ for distinct repos',
+    );
+
+    // Cross-repo mkRoot refusal: daemon serving repoA must be refused when queried for repoB
+    const sharedStateFile = path.join(dir, 'run', STATE_FILENAME);
+    const ns = uniqueNs('step6-r1-2');
+    daemon = await createMemoryDaemon({
+      mkRoot: repoA,
+      namespace: ns,
+      stateFile: sharedStateFile,
+      trayPath: path.join(repoA, '.git', 'kit-memory', TRAY_FILENAME),
+      inboxPath: resolveGraduationInboxPath({ mkRoot: repoA }),
+      writeState: true,
+      dreamCheckIntervalMs: 0,
+      idleMs: 60_000,
+      homeDir: safeHome,
+      env: cleanEnv,
+    });
+
+    const sameRepoStatus = await getDaemonStatus({
+      mkRoot: repoA,
+      stateFile: sharedStateFile,
+      namespace: ns,
+      endpoint: daemon.endpoint,
+      homeDir: safeHome,
+      env: cleanEnv,
+    });
+    assert.equal(sameRepoStatus.running, true, 'daemon serving repoA must report running for repoA');
+
+    const crossRepoStatus = await getDaemonStatus({
+      mkRoot: repoB,
+      stateFile: sharedStateFile,
+      namespace: ns,
+      endpoint: daemon.endpoint,
+      homeDir: safeHome,
+      env: cleanEnv,
+    });
+    assert.equal(
+      crossRepoStatus.running,
+      false,
+      'getDaemonStatus must report running: false when daemon ping mkRoot belongs to a different repo',
+    );
+  } finally {
+    await closeDaemonSafe(daemon);
+    resetWarmDaemonClients();
+    cleanupDir(dir);
+  }
+});

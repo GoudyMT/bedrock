@@ -1142,3 +1142,22 @@ test('U3 shouldUseWorkerIpcBuffer and createWorkerActionBatcher gate threshold a
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// why: catches 4096-char slice truncation bypass in isWorkerForbiddenShellCommand by failing closed on overlong commands
+test('Step6 R1-3 isWorkerForbiddenShellCommand fails closed on commands over 4096 chars', () => {
+  const paddedForbidden = ': ' + 'a'.repeat(4100) + ' && cp x .git/kit-memory/hmac.key';
+  const rForbidden = wn.isWorkerForbiddenShellCommand(paddedForbidden);
+  assert.equal(
+    rForbidden.blocked,
+    true,
+    'padded forbidden command over 4096 chars must fail closed as blocked',
+  );
+
+  const benignLong = 'echo ' + 'a'.repeat(4100);
+  const rBenignLong = wn.isWorkerForbiddenShellCommand(benignLong);
+  assert.equal(
+    rBenignLong.blocked,
+    true,
+    'any shell command over 4096 chars must fail closed as blocked',
+  );
+});
