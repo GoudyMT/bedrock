@@ -249,7 +249,11 @@ const WORKER_SHELL_CONVEYOR_FLAG_RE = /(?:--ingest-notes|--auto-rem)\b/i;
 const WORKER_SHELL_DIRECT_API_WRITE_RE = /\b(?:verifyAndMergeWorkerNotes|ingestStagedWorkerNotes|runAutoRemConsolidation|writeCuratedCard|appendSignedEdge|writeSignedEdgesSidecar)\b/;
 
 export function isWorkerForbiddenShellCommand(cmd) {
-  const s = String(cmd || '').slice(0, 4096).trim();
+  const raw = String(cmd || '');
+  if (raw.length > 4096) {
+    return { blocked: true, reason: 'command_length_exceeds_limit' };
+  }
+  const s = raw.trim();
   if (!s) return { blocked: false, reason: null };
   if (WORKER_SHELL_CANONICAL_RE.test(s) || WORKER_SHELL_KIT_MEM_SEG_RE.test(s)) {
     return { blocked: true, reason: 'canonical_memory_file_target' };

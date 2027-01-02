@@ -64,6 +64,7 @@ import {
   assessL1OverflowV2,
   sanitizeCardForL5,
   verifyRuleCoverageAcrossLayers,
+  signL3CardRow,
   verifyL3CardRow,
   acquireGraduationLock,
   releaseGraduationLock,
@@ -194,22 +195,38 @@ export function isSafeNamedPipe(p) {
 // 1. Portable State / Tray / Launch Paths & Atomic State File Helpers
 // ---------------------------------------------------------------------------
 
+export function deriveRepoHash(mkRoot = process.cwd()) {
+  const realRoot = realOrResolved(mkRoot);
+  return crypto.createHash('sha256').update(normPath(realRoot)).digest('hex').slice(0, 12);
+}
+
+export function deriveDefaultNamespace(mkRoot = null) {
+  if (typeof mkRoot === 'string' && mkRoot.trim()) {
+    return `${DEFAULT_NAMESPACE}-${deriveRepoHash(mkRoot)}`;
+  }
+  return DEFAULT_NAMESPACE;
+}
+
 export function resolveDaemonStateFile({
   stateFile = null,
   stateDir = null,
+  mkRoot = null,
   env = process.env,
   homeDir = os.homedir(),
 } = {}) {
   if (typeof stateFile === 'string' && stateFile.trim()) {
     return path.resolve(stateFile.trim());
   }
+  const fileName = (typeof mkRoot === 'string' && mkRoot.trim())
+    ? `mk-memory-daemon-${deriveRepoHash(mkRoot)}.json`
+    : STATE_FILENAME;
   if (typeof stateDir === 'string' && stateDir.trim()) {
-    return path.join(path.resolve(stateDir.trim()), STATE_FILENAME);
+    return path.join(path.resolve(stateDir.trim()), fileName);
   }
   if (env && typeof env.MK_MEM_DAEMON_STATE === 'string' && env.MK_MEM_DAEMON_STATE.trim()) {
     return path.resolve(env.MK_MEM_DAEMON_STATE.trim());
   }
-  return path.join(path.resolve(String(homeDir || os.homedir())), '.method-kit', 'run', STATE_FILENAME);
+  return path.join(path.resolve(String(homeDir || os.homedir())), '.method-kit', 'run', fileName);
 }
 
 export function resolveDefaultTrayPath(mkRoot = process.cwd(), trayPath = null) {
@@ -1083,7 +1100,7 @@ function stageL3PressureInboxAlert({
 
 export async function createMemoryDaemon({
   mkRoot = process.cwd(),
-  namespace = DEFAULT_NAMESPACE,
+  namespace = null,
   endpoint = null,
   stateFile = null,
   stateDir = null,
@@ -1104,12 +1121,15 @@ export async function createMemoryDaemon({
   onIdleShutdown = null,
 } = {}) {
   const realRoot = realOrResolved(mkRoot);
+  const effectiveNamespace = (typeof namespace === 'string' && namespace.trim())
+    ? namespace.trim()
+    : deriveDefaultNamespace(realRoot);
   const bedrockPaths = resolveBedrockMemoryPaths(realRoot);
-  const resolvedStateFile = resolveDaemonStateFile({ stateFile, stateDir, env, homeDir });
+  const resolvedStateFile = resolveDaemonStateFile({ stateFile, stateDir, mkRoot: realRoot, env, homeDir });
   const resolvedTrayPath = resolveDefaultTrayPath(realRoot, trayPath);
   const resolvedL5Dir = l5Dir ? path.resolve(String(l5Dir)) : null;
   const resolvedInboxPath = resolveGraduationInboxPath({ inboxPath: inboxPath || '', mkRoot: realRoot });
-  const namespaceHash = computeNamespaceHash(namespace);
+  const namespaceHash = computeNamespaceHash(effectiveNamespace);
 
   function resolveEffectiveKillOpts(overrideKillOpts = null) {
     if (killOpts && typeof killOpts === 'object') return killOpts;
@@ -1282,12 +1302,12 @@ export async function createMemoryDaemon({
     }
 
     try {
-      // (a) Immediate flush before drain, then drain queued notes from direct-inbox-tray.jsonl + rotated tray.<N>.jsonl
+      // (a) Immediate flush before drain, then peek queued notes without deleting until Dream Pass succeeds
       trayWriter.prepareForDrain();
       const drained = drainAllTrayFiles({
         trayPath: resolvedTrayPath,
         archivePrefix: 'tray',
-        consume: true,
+        consume: false,
         lockHeld: trayWriter.isLockHeld(),
       });
 
@@ -1322,9 +1342,19 @@ export async function createMemoryDaemon({
       const liveL3Cards = liveCards.filter((c) => c && c._layer === 'L3');
       const seenIds = new Set(liveL3Cards.map((c) => c && c.id));
       const workingL3Cards = [...liveL3Cards];
+      const newCuratedL3Cards = [];
       for (const cc of curatedCards) {
         if (cc && cc.id && !seenIds.has(cc.id)) {
-          workingL3Cards.push(cc);
+          let readyCard = cc;
+          if (l3HmacKey) {
+            const cleanCard = { ...cc };
+            delete cleanCard._layer;
+            delete cleanCard.curatedPath;
+            delete cleanCard.curatedState;
+            readyCard = { ...signL3CardRow(cleanCard, l3HmacKey), _layer: 'L3' };
+          }
+          workingL3Cards.push(readyCard);
+          newCuratedL3Cards.push(readyCard);
           seenIds.add(cc.id);
         }
       }
@@ -1376,10 +1406,21 @@ export async function createMemoryDaemon({
         hmacKey: l3HmacKey,
         killOpts: effectiveKillOpts,
         threeWayMerge: true,
-        getLiveShelf: () => ({
-          rev,
-          cards: readJsonlCardsSafe(l3Path, 'L3'),
-        }),
+        getLiveShelf: () => {
+          const diskCards = readJsonlCardsSafe(l3Path, 'L3');
+          const diskIds = new Set(diskCards.map((c) => c && c.id).filter(Boolean));
+          const mergedLive = [...diskCards];
+          for (const nc of newCuratedL3Cards) {
+            if (nc && nc.id && !diskIds.has(nc.id)) {
+              mergedLive.push(nc);
+              diskIds.add(nc.id);
+            }
+          }
+          return {
+            rev,
+            cards: mergedLive,
+          };
+        },
         lockPath: graduationLockPath,
         lockHeld: true,
         manualForce: Boolean(manualForce),
@@ -1414,6 +1455,19 @@ export async function createMemoryDaemon({
       }
 
       const dreamRes = v2Res.dreamRes || { ok: false, health: 'RED', events: {} };
+      let consumedDrainedFiles = drained.drainedFiles;
+      if (v2Res.ok && dreamRes && dreamRes.ok && drained.items.length > 0) {
+        trayWriter.prepareForDrain();
+        const consumed = drainAllTrayFiles({
+          trayPath: resolvedTrayPath,
+          archivePrefix: 'tray',
+          consume: true,
+          lockHeld: trayWriter.isLockHeld(),
+        });
+        if (consumed && Array.isArray(consumed.drainedFiles)) {
+          consumedDrainedFiles = consumed.drainedFiles;
+        }
+      }
       refreshStoreCounts();
       enrichLatestDreamEventWithStoreCounts(realRoot, {
         trunkCount,
@@ -1478,7 +1532,7 @@ export async function createMemoryDaemon({
       lastDreamSummary = {
         drained: drained.items.length,
         curated: curatedCards.length,
-        drainedFiles: drained.drainedFiles,
+        drainedFiles: consumedDrainedFiles,
         archived: dreamRes.sweep ? dreamRes.sweep.archived.length : 0,
         quarantined: dreamRes.audit ? dreamRes.audit.quarantined.length : 0,
         promoted: dreamRes.triage ? dreamRes.triage.promoted.length : 0,
@@ -1520,7 +1574,7 @@ export async function createMemoryDaemon({
         trigger: triggerCheck,
         drainedCount: drained.items.length,
         curatedCount: curatedCards.length,
-        drainedFiles: drained.drainedFiles,
+        drainedFiles: consumedDrainedFiles,
         trayCount,
         trunkCount,
         branchCount,
@@ -1604,7 +1658,7 @@ export async function createMemoryDaemon({
   let ipcServer = null;
 
   ipcServer = await createIpcServer({
-    namespace,
+    namespace: effectiveNamespace,
     endpoint,
     platform,
     env,
@@ -1743,7 +1797,7 @@ export async function createMemoryDaemon({
   const statePayload = {
     pid: process.pid,
     mode: DAEMON_MODE,
-    namespace,
+    namespace: effectiveNamespace,
     namespaceHash,
     endpoint: ipcServer.endpoint,
     kind: ipcServer.kind,
@@ -1831,21 +1885,25 @@ export function resetWarmDaemonClients() {
 function resolveClientEndpoint({
   stateFile = null,
   stateDir = null,
-  namespace = DEFAULT_NAMESPACE,
+  mkRoot = null,
+  namespace = null,
   endpoint = null,
   env = process.env,
   homeDir = os.homedir(),
   platform = process.platform,
 } = {}) {
+  const effectiveNamespace = (typeof namespace === 'string' && namespace.trim())
+    ? namespace.trim()
+    : deriveDefaultNamespace(mkRoot);
   if (typeof endpoint === 'string' && endpoint.trim()) {
     return endpoint.trim();
   }
-  const resolvedStateFile = resolveDaemonStateFile({ stateFile, stateDir, env, homeDir });
+  const resolvedStateFile = resolveDaemonStateFile({ stateFile, stateDir, mkRoot, env, homeDir });
   const state = readStateFile(resolvedStateFile);
   if (state && typeof state.endpoint === 'string' && state.endpoint.trim()) {
     return state.endpoint.trim();
   }
-  return resolveIpcEndpoint({ namespace, platform, env, homeDir }).endpoint;
+  return resolveIpcEndpoint({ namespace: effectiveNamespace, platform, env, homeDir }).endpoint;
 }
 
 export async function sendToWarmDaemonOrFallback({
@@ -1853,7 +1911,7 @@ export async function sendToWarmDaemonOrFallback({
   payload = {},
   stateFile = null,
   stateDir = null,
-  namespace = DEFAULT_NAMESPACE,
+  namespace = null,
   endpoint = null,
   mkRoot = process.cwd(),
   trayPath = null,
@@ -1867,13 +1925,17 @@ export async function sendToWarmDaemonOrFallback({
   homeDir = os.homedir(),
   platform = process.platform,
 } = {}) {
+  const realRoot = realOrResolved(mkRoot);
+  const effectiveNamespace = (typeof namespace === 'string' && namespace.trim())
+    ? namespace.trim()
+    : deriveDefaultNamespace(realRoot);
   const ep = client && client.endpoint
     ? client.endpoint
-    : resolveClientEndpoint({ stateFile, stateDir, namespace, endpoint, env, homeDir, platform });
-  const resolvedTray = resolveDefaultTrayPath(mkRoot, trayPath);
+    : resolveClientEndpoint({ stateFile, stateDir, mkRoot: realRoot, namespace: effectiveNamespace, endpoint, env, homeDir, platform });
+  const resolvedTray = resolveDefaultTrayPath(realRoot, trayPath);
   const effectiveKillOpts = killOpts && typeof killOpts === 'object'
     ? killOpts
-    : { repoRoot: realOrResolved(mkRoot) };
+    : { repoRoot: realRoot };
 
   const defaultFallbacks = {
     ping: () => ({
@@ -1934,7 +1996,7 @@ export async function sendToWarmDaemonOrFallback({
     if (!activeClient) {
       activeClient = createIpcClient({
         endpoint: ep,
-        namespace,
+        namespace: effectiveNamespace,
         platform,
         env,
         homeDir,
@@ -1954,19 +2016,23 @@ export async function sendToWarmDaemonOrFallback({
 // ---------------------------------------------------------------------------
 
 export async function pingDaemon({
+  mkRoot = null,
   stateFile = null,
   stateDir = null,
-  namespace = DEFAULT_NAMESPACE,
+  namespace = null,
   endpoint = null,
   timeoutMs = 1000,
   env = process.env,
   homeDir = os.homedir(),
   platform = process.platform,
 } = {}) {
-  const ep = resolveClientEndpoint({ stateFile, stateDir, namespace, endpoint, env, homeDir, platform });
+  const effectiveNamespace = (typeof namespace === 'string' && namespace.trim())
+    ? namespace.trim()
+    : deriveDefaultNamespace(mkRoot);
+  const ep = resolveClientEndpoint({ stateFile, stateDir, mkRoot, namespace: effectiveNamespace, endpoint, env, homeDir, platform });
   const client = createIpcClient({
     endpoint: ep,
-    namespace,
+    namespace: effectiveNamespace,
     platform,
     env,
     homeDir,
@@ -2008,22 +2074,27 @@ export async function getDaemonStatus({
   mkRoot = process.cwd(),
   stateFile = null,
   stateDir = null,
-  namespace = DEFAULT_NAMESPACE,
+  namespace = null,
   endpoint = null,
   timeoutMs = 1000,
   env = process.env,
   homeDir = os.homedir(),
   platform = process.platform,
 } = {}) {
-  const resolvedStateFile = resolveDaemonStateFile({ stateFile, stateDir, env, homeDir });
+  const realRoot = realOrResolved(mkRoot);
+  const effectiveNamespace = (typeof namespace === 'string' && namespace.trim())
+    ? namespace.trim()
+    : deriveDefaultNamespace(realRoot);
+  const resolvedStateFile = resolveDaemonStateFile({ stateFile, stateDir, mkRoot: realRoot, env, homeDir });
   const state = readStateFile(resolvedStateFile);
   const ep = endpoint
     || (state && state.endpoint)
-    || resolveIpcEndpoint({ namespace, platform, env, homeDir }).endpoint;
+    || resolveIpcEndpoint({ namespace: effectiveNamespace, platform, env, homeDir }).endpoint;
 
   const ping = await pingDaemon({
+    mkRoot: realRoot,
     stateFile: resolvedStateFile,
-    namespace,
+    namespace: effectiveNamespace,
     endpoint: ep,
     timeoutMs,
     env,
@@ -2038,9 +2109,24 @@ export async function getDaemonStatus({
       endpoint: ep,
       mode: DAEMON_MODE,
       stateFile: resolvedStateFile,
-      mkRoot: realOrResolved(mkRoot),
+      mkRoot: realRoot,
       state,
       ping: null,
+    };
+  }
+
+  if (ping.mkRoot && normPath(realOrResolved(ping.mkRoot)) !== normPath(realRoot)) {
+    return {
+      running: false,
+      reason: 'mkRoot_mismatch',
+      pid: null,
+      endpoint: ep,
+      mode: DAEMON_MODE,
+      stateFile: resolvedStateFile,
+      mkRoot: realRoot,
+      pingMkRoot: realOrResolved(ping.mkRoot),
+      state,
+      ping,
     };
   }
 
@@ -2060,7 +2146,7 @@ export async function getDaemonStatus({
     lastDreamHealth: ping.lastDreamHealth || null,
     lastDreamSummary: ping.lastDreamSummary || null,
     stateFile: resolvedStateFile,
-    mkRoot: ping.mkRoot || (state && state.mkRoot) || realOrResolved(mkRoot),
+    mkRoot: ping.mkRoot || (state && state.mkRoot) || realRoot,
     startedAt: (state && state.startedAt) || null,
     state,
     ping,
@@ -2071,7 +2157,7 @@ export async function ensureDaemon({
   mkRoot = process.cwd(),
   stateFile = null,
   stateDir = null,
-  namespace = DEFAULT_NAMESPACE,
+  namespace = null,
   endpoint = null,
   trayPath = null,
   l5Dir = null,
@@ -2083,16 +2169,19 @@ export async function ensureDaemon({
   platform = process.platform,
 } = {}) {
   const realRoot = realOrResolved(mkRoot);
-  const resolvedStateFile = resolveDaemonStateFile({ stateFile, stateDir, env, homeDir });
+  const effectiveNamespace = (typeof namespace === 'string' && namespace.trim())
+    ? namespace.trim()
+    : deriveDefaultNamespace(realRoot);
+  const resolvedStateFile = resolveDaemonStateFile({ stateFile, stateDir, mkRoot: realRoot, env, homeDir });
   const resolvedStateDir = path.dirname(resolvedStateFile);
   const resolvedTrayPath = resolveDefaultTrayPath(realRoot, trayPath);
   const resolvedL5Dir = l5Dir ? path.resolve(String(l5Dir)) : '';
-  const ep = endpoint || resolveIpcEndpoint({ namespace, platform, env, homeDir }).endpoint;
+  const ep = endpoint || resolveIpcEndpoint({ namespace: effectiveNamespace, platform, env, homeDir }).endpoint;
 
   const existing = await getDaemonStatus({
     mkRoot: realRoot,
     stateFile: resolvedStateFile,
-    namespace,
+    namespace: effectiveNamespace,
     endpoint: ep,
     timeoutMs: 800,
     env,
@@ -2101,6 +2190,18 @@ export async function ensureDaemon({
   });
   if (existing.running) {
     return { ok: true, method: 'running', ...existing };
+  }
+  if (existing.reason === 'mkRoot_mismatch') {
+    return {
+      ok: false,
+      method: 'refused',
+      reason: 'mkRoot_mismatch',
+      endpoint: ep,
+      stateFile: resolvedStateFile,
+      mkRoot: realRoot,
+      pingMkRoot: existing.pingMkRoot || null,
+      error: `daemon at ${ep} serves a different mkRoot`,
+    };
   }
 
   try { fs.rmSync(resolvedStateFile, { force: true }); } catch {}
@@ -2112,7 +2213,7 @@ export async function ensureDaemon({
       daemonScript: realOrResolved(__filename),
       mkRoot: realRoot,
       stateFile: resolvedStateFile,
-      namespace,
+      namespace: effectiveNamespace,
       idleMs,
       trayPath: resolvedTrayPath,
       l5Dir: resolvedL5Dir,
@@ -2137,7 +2238,7 @@ export async function ensureDaemon({
             const st = await getDaemonStatus({
               mkRoot: realRoot,
               stateFile: resolvedStateFile,
-              namespace,
+              namespace: effectiveNamespace,
               endpoint: ep,
               timeoutMs: 500,
               env,
@@ -2169,7 +2270,7 @@ export async function ensureDaemon({
     'serve',
     '--root', realRoot,
     '--state-file', resolvedStateFile,
-    '--namespace', namespace,
+    '--namespace', effectiveNamespace,
     '--idle-ms', String(idleMs),
     '--tray-path', resolvedTrayPath,
     '--endpoint', ep,
@@ -2190,7 +2291,7 @@ export async function ensureDaemon({
     const st = await getDaemonStatus({
       mkRoot: realRoot,
       stateFile: resolvedStateFile,
-      namespace,
+      namespace: effectiveNamespace,
       endpoint: ep,
       timeoutMs: 500,
       env,
@@ -2215,24 +2316,39 @@ export async function stopDaemon({
   mkRoot = process.cwd(),
   stateFile = null,
   stateDir = null,
-  namespace = DEFAULT_NAMESPACE,
+  namespace = null,
   endpoint = null,
   waitMs = 3500,
   env = process.env,
   homeDir = os.homedir(),
   platform = process.platform,
 } = {}) {
-  const resolvedStateFile = resolveDaemonStateFile({ stateFile, stateDir, env, homeDir });
+  const realRoot = realOrResolved(mkRoot);
+  const effectiveNamespace = (typeof namespace === 'string' && namespace.trim())
+    ? namespace.trim()
+    : deriveDefaultNamespace(realRoot);
+  const resolvedStateFile = resolveDaemonStateFile({ stateFile, stateDir, mkRoot: realRoot, env, homeDir });
   const st = await getDaemonStatus({
-    mkRoot,
+    mkRoot: realRoot,
     stateFile: resolvedStateFile,
-    namespace,
+    namespace: effectiveNamespace,
     endpoint,
     timeoutMs: 800,
     env,
     homeDir,
     platform,
   });
+
+  if (st.reason === 'mkRoot_mismatch') {
+    return {
+      ok: false,
+      stopped: false,
+      reason: 'mkRoot_mismatch',
+      pid: null,
+      endpoint: st.endpoint,
+      stateFile: resolvedStateFile,
+    };
+  }
 
   const targetPid = st.running ? st.pid : (st.state && Number.isInteger(st.state.pid) ? st.state.pid : null);
   let stopped = false;
@@ -2286,9 +2402,10 @@ export async function recallDaemon(query, opts = {}) {
 }
 
 export async function dreamDaemon({
+  mkRoot = process.cwd(),
   stateFile = null,
   stateDir = null,
-  namespace = DEFAULT_NAMESPACE,
+  namespace = null,
   endpoint = null,
   manualForce = true,
   reason = 'manual',
@@ -2297,10 +2414,14 @@ export async function dreamDaemon({
   homeDir = os.homedir(),
   platform = process.platform,
 } = {}) {
-  const ep = resolveClientEndpoint({ stateFile, stateDir, namespace, endpoint, env, homeDir, platform });
+  const realRoot = realOrResolved(mkRoot);
+  const effectiveNamespace = (typeof namespace === 'string' && namespace.trim())
+    ? namespace.trim()
+    : deriveDefaultNamespace(realRoot);
+  const ep = resolveClientEndpoint({ stateFile, stateDir, mkRoot: realRoot, namespace: effectiveNamespace, endpoint, env, homeDir, platform });
   const client = createIpcClient({
     endpoint: ep,
-    namespace,
+    namespace: effectiveNamespace,
     platform,
     env,
     homeDir,
@@ -2324,7 +2445,7 @@ export async function verifyGraduation({
   mkRoot = process.cwd(),
   stateFile = null,
   stateDir = null,
-  namespace = DEFAULT_NAMESPACE,
+  namespace = null,
   endpoint = null,
   l5Dir = null,
   timeoutMs = 1500,
@@ -2619,7 +2740,7 @@ function parseDaemonCliArgs(argv) {
     mkRoot: process.cwd(),
     stateFile: null,
     stateDir: null,
-    namespace: DEFAULT_NAMESPACE,
+    namespace: null,
     endpoint: null,
     trayPath: null,
     l5Dir: null,
@@ -2715,6 +2836,7 @@ export async function runCli(argv = process.argv.slice(2)) {
 
   if (opts.command === 'ping') {
     const res = await pingDaemon({
+      mkRoot: opts.mkRoot,
       stateFile: opts.stateFile,
       stateDir: opts.stateDir,
       namespace: opts.namespace,
@@ -2770,6 +2892,7 @@ export async function runCli(argv = process.argv.slice(2)) {
 
   if (opts.command === 'dream') {
     const res = await dreamDaemon({
+      mkRoot: opts.mkRoot,
       stateFile: opts.stateFile,
       stateDir: opts.stateDir,
       namespace: opts.namespace,
@@ -2798,7 +2921,7 @@ export async function runCli(argv = process.argv.slice(2)) {
   }
 
   // serve mode
-  const resolvedStateFile = resolveDaemonStateFile({ stateFile: opts.stateFile, stateDir: opts.stateDir });
+  const resolvedStateFile = resolveDaemonStateFile({ stateFile: opts.stateFile, stateDir: opts.stateDir, mkRoot: opts.mkRoot });
   let daemon = null;
   let shuttingDown = false;
 
