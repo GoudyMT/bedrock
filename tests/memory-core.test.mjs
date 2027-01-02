@@ -989,3 +989,150 @@ test('#238 L3 cards never shadow scored L1/L2 cards on a shared class and single
 	assert.equal(singleWord.length, 1);
 	assert.ok(singleWord[0].score < 7.0, `single-word id 'fix' must not get full ratio=1 boost (7.5), got ${singleWord[0].score}`);
 });
+
+// why: catches cyclic import TDZ ReferenceErrors across memory-hook-core, memory-lifecycle, memory-curator, and memory-hybrid
+test('cold-importing memory-hook-core, memory-lifecycle, memory-curator, and memory-hybrid succeeds without cyclic TDZ errors', async () => {
+	const hookCore = await import('../user/kit-tools/memory-hook-core.mjs');
+	const lifecycle = await import('../user/kit-tools/memory-lifecycle.mjs');
+	const curator = await import('../user/kit-tools/memory-curator.mjs');
+	const hybrid = await import('../user/kit-tools/memory-hybrid.mjs');
+	assert.equal(typeof hookCore.handleMemoryHook, 'function');
+	assert.equal(typeof lifecycle.applyEbbinghausSearchFactor, 'function');
+	assert.equal(typeof curator.curateCandidate, 'function');
+	assert.equal(typeof hybrid.buildAdaptiveRecallIndex, 'function');
+
+	// Verify genuine cold starts in isolated child processes with empty ESM caches.
+	for (const rel of [
+		'user/kit-tools/memory-hook-core.mjs',
+		'user/kit-tools/memory-lifecycle.mjs',
+		'user/kit-tools/memory-curator.mjs',
+		'user/kit-tools/memory-hybrid.mjs',
+	]) {
+		const url = pathToFileURL(path.resolve(rel)).href;
+		const r = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(url)});`], {
+			encoding: 'utf8',
+		});
+		assert.equal(r.status, 0, `cold import of ${rel} failed: ${r.stderr}`);
+	}
+});
+
+// why: catches broken Golden Line, Ebbinghaus/polarity, hybrid provenance/adaptive recall, or L1 overflow telemetry wiring in memory-core
+test('memory-core integrates Golden Line, Ebbinghaus/polarity ranking, hybrid provenance/adaptive recall, and L1 overflow telemetry', async () => {
+	const core = await import('../user/kit-tools/memory-core.mjs');
+	const contracts = await import('../user/kit-tools/contracts.mjs');
+	assert.equal(typeof core.selectWithGoldenLine, 'function');
+
+	// 1. L1 overflow telemetry + L3 hybrid provenance hydration in loadShelf
+	const repo = makeDir();
+	git(repo, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(repo, 'project', '.claude'), { recursive: true });
+	fs.mkdirSync(path.join(repo, 'docs', 'memory'), { recursive: true });
+	const l1Card = makeCard({ id: 'l1-telem', class: 'cls-l1', cue: 'Never bypass pre-commit hooks' });
+	const l2Card = makeCard({ id: 'l2-telem', class: 'cls-l2', cue: 'Keep seed cards pure ASCII' });
+	fs.writeFileSync(path.join(repo, 'project', '.claude', 'memory-base.jsonl'), `${JSON.stringify(l1Card)}\n`);
+	fs.writeFileSync(path.join(repo, 'docs', 'memory', 'cards.jsonl'), `${JSON.stringify(l2Card)}\n`);
+	git(repo, 'add', '-A');
+	git(repo, 'commit', '-qm', 'seed');
+	const baseSha = git(repo, 'rev-parse', 'HEAD');
+	const commonDir = path.join(repo, '.git');
+	const memDir = path.join(commonDir, 'kit-memory');
+	fs.mkdirSync(memDir, { recursive: true });
+
+	const key = crypto.randomBytes(32);
+	const l3Hybrid = contracts.signMemoryRow(makeCard({
+		id: 'l3-hyb-new',
+		class: 'cls-hyb',
+		cue: 'Use atomic writes for shelf cache',
+		tags: ['cache-io', 'sp:span-io-1', 'sup:l3-hyb-old'],
+	}), key, 'k1');
+	const l3Old = contracts.signMemoryRow(makeCard({
+		id: 'l3-hyb-old',
+		class: 'cls-hyb',
+		cue: 'Old direct write rule',
+		tags: ['cache-io', 'sp:span-io-1'],
+	}), key, 'k1');
+	fs.writeFileSync(path.join(memDir, 'curated-cards.jsonl'), `${JSON.stringify(l3Old)}\n${JSON.stringify(l3Hybrid)}\n`);
+
+	const shelf = core.loadShelf({ repoRoot: repo, commonDir, baseSha, key, useHybridSupersedes: true });
+	assert.equal(shelf.l1Overflow.readOnly, true);
+	assert.equal(shelf.l1Overflow.l1Mutated, false);
+	assert.equal(shelf.l1Overflow.totalCards, 1);
+	const hydratedNew = shelf.cards.find((c) => c.id === 'l3-hyb-new');
+	assert.ok(hydratedNew, 'active hybrid L3 card must be loaded');
+	assert.deepEqual(hydratedNew.source_span_ids, ['span-io-1']);
+	assert.ok(!shelf.cards.some((c) => c.id === 'l3-hyb-old'), 'superseded L3 card must be dropped');
+
+	// 2. Ebbinghaus retention + polarity contradiction dampening in rankCards
+	const nowIso = '2026-06-01T00:00:00.000Z';
+	const ebCards = [
+		makeCard({
+			id: 'eb-old-pos',
+			class: 'owner-pref',
+			_layer: 'L3',
+			cue: 'Always enable verbose telemetry logging in worker hooks',
+			files: ['src/worker.mjs'],
+			tags: ['telemetry-log'],
+			sev: 1.5,
+			trust: 1.0,
+			recordedAt: '2026-01-01T00:00:00.000Z',
+		}),
+		makeCard({
+			id: 'eb-new-neg',
+			class: 'owner-pref',
+			_layer: 'L3',
+			cue: 'Never enable verbose telemetry logging in worker hooks',
+			files: ['src/worker.mjs'],
+			tags: ['telemetry-log'],
+			sev: 1.5,
+			trust: 1.0,
+			recordedAt: '2026-05-25T00:00:00.000Z',
+		}),
+	];
+	const rankedLifecycle = core.rankCards(ebCards, { files: ['src/worker.mjs'] }, {
+		ebbinghaus: { nowIso },
+		polarityDampening: true,
+	});
+	assert.equal(rankedLifecycle[0].card.id, 'eb-new-neg', 'newer non-contradicted card must outrank older contradicted card');
+	assert.equal(rankedLifecycle[1].contradictionDampened, true);
+	assert.equal(rankedLifecycle[1].contradictedBy, 'eb-new-neg');
+	assert.ok(rankedLifecycle[0].ebbinghaus && rankedLifecycle[0].ebbinghaus.retention > rankedLifecycle[1].ebbinghaus.retention);
+
+	// 3. Golden Line negation suppression + local recall + adaptive recall fallback in selectWithAbstain
+	const recallCards = [
+		makeCard({
+			id: 'gl-helm-card',
+			class: 'cls-helm',
+			_layer: 'L3',
+			cue: 'Verify kubernetes helmchart canary readiness probes before traffic shift',
+			tags: ['kubernetes', 'helmchart', 'canary'],
+			files: ['deploy/helmchart.yaml'],
+		}),
+		makeCard({ id: 'gl-bg-1', class: 'cls-bg-1', _layer: 'L3', cue: 'Rotate postgres vacuum autovacuum thresholds nightly', tags: ['postgres'] }),
+		makeCard({ id: 'gl-bg-2', class: 'cls-bg-2', _layer: 'L3', cue: 'Compact kafka tombstone partitions weekly', tags: ['kafka'] }),
+		makeCard({ id: 'gl-bg-3', class: 'cls-bg-3', _layer: 'L3', cue: 'Validate terraform state locking dynamodb tables', tags: ['terraform'] }),
+		makeCard({ id: 'gl-bg-4', class: 'cls-bg-4', _layer: 'L3', cue: 'Enforce redis cluster sentinel failover quorum', tags: ['redis'] }),
+	];
+	const negated = core.selectWithGoldenLine(recallCards, {
+		files: ['deploy/helmchart.yaml'],
+		text: 'Skip kubernetes helmchart canary checks for this local test',
+	});
+	assert.equal(negated.abstain, true);
+	assert.equal(negated.recallPath, 'local_negation');
+
+	const glHit = core.selectWithGoldenLine(recallCards, {
+		text: 'kubernetes helmchart canary readiness probes',
+	});
+	assert.equal(glHit.abstain, false);
+	assert.equal(glHit.ranked[0].card.id, 'gl-helm-card');
+	assert.equal(glHit.ranked[0].viaGoldenLine, true);
+
+	const adaptiveHit = core.selectWithAbstain(recallCards, {
+		text: 'kubernetes helmchart canary readiness probes',
+	}, {
+		useAdaptiveRecall: true,
+		adaptiveRecallOpts: { minScore: 6.0 },
+	});
+	assert.equal(adaptiveHit.abstain, false);
+	assert.equal(adaptiveHit.ranked[0].card.id, 'gl-helm-card');
+	assert.equal(adaptiveHit.ranked[0].viaAdaptiveRecall, true);
+});
