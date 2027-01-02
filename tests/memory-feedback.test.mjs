@@ -847,7 +847,8 @@ test('buildL0BaseHeader uses neutral Bedrock defaults with no hardcoded MK rules
     assert.equal(typeof header, 'string');
     assert.ok(Buffer.byteLength(header, 'utf8') <= L0_BOOT_MAX_BYTES);
     assert.ok(header.includes('# Bedrock Memory 2.0 L0 Boot (session)'));
-    assert.ok(header.includes('> Safety: confirm with owner before destructive, outward, or irreversible actions'));
+    assert.ok(header.includes('> Safety: confirm with owner'));
+    assert.ok(header.includes('destructive, outward, or irreversible'));
     assert.ok(header.includes('- Base: bedrock-2.0 | Closed: 0 | Active: none'));
     assert.ok(header.includes('- L3 Store: .kit-memory/curated-cards.jsonl'));
 

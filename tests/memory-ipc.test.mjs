@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import * as ipc from '../user/kit-tools/memory-ipc.mjs';
@@ -15,7 +16,12 @@ function uniqueNs(tag) {
 }
 
 function makeSafeTempDir(prefix = 'ipc-') {
-	return kitTemp.makeTemp(prefix);
+	if (process.platform === 'win32') return kitTemp.makeTemp(prefix);
+	const base = path.join(os.homedir(), '.mk-t');
+	fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+	const dir = path.join(base, `${prefix}${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
+	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	return dir;
 }
 
 function sendRawLine(endpoint, payload, { waitForClose = false } = {}) {
@@ -525,7 +531,6 @@ test('U2 createIpcServer rejects 300-byte newline-terminated line when maxLineBy
 test('U2 createIpcClient rejects oversize response exceeding maxLineBytes, tears down socket, and records strike', async () => {
 	const ns = uniqueNs('client-max-line');
 	const runtimeDir = process.platform === 'win32' ? null : makeSafeTempDir();
-	const ep = ipc.resolveIpcEndpoint({ namespace: ns, runtimeDir });
 	let rawServer = null;
 	let client = null;
 	const sockets = new Set();
@@ -534,6 +539,7 @@ test('U2 createIpcClient rejects oversize response exceeding maxLineBytes, tears
 	let closedSeen = false;
 
 	try {
+		const ep = ipc.resolveIpcEndpoint({ namespace: ns, runtimeDir });
 		if (ep.kind === 'unix-socket') {
 			ipc.preparePosixSocketPath(ep.endpoint, { platform: ep.platform });
 		}
