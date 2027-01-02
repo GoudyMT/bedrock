@@ -17,11 +17,40 @@ function uniqueNs(tag) {
 
 function makeSafeTempDir(prefix = 'ipc-') {
 	if (process.platform === 'win32') return kitTemp.makeTemp(prefix);
-	const base = path.join(os.homedir(), '.mk-t');
-	fs.mkdirSync(base, { recursive: true, mode: 0o700 });
-	const dir = path.join(base, `${prefix}${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
-	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-	return dir;
+	const candidates = [];
+	const addCandidate = (dir, { requireExists = false } = {}) => {
+		const clean = typeof dir === 'string' ? dir.trim() : '';
+		if (!clean || ipc.isForbiddenPosixTempPath(clean)) return;
+		if (requireExists && !fs.existsSync(clean)) return;
+		if (!candidates.includes(clean)) candidates.push(clean);
+	};
+	addCandidate(process.env.XDG_RUNTIME_DIR, { requireExists: true });
+	try {
+		addCandidate(os.userInfo().homedir);
+	} catch {}
+	try {
+		addCandidate(os.homedir());
+	} catch {}
+	addCandidate(process.cwd());
+
+	const leaf = `${prefix}${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
+	let lastErr = null;
+	for (const candidate of candidates) {
+		try {
+			const base = path.join(candidate, '.mk-t');
+			fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+			const dir = path.join(base, leaf);
+			fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+			if (ipc.isForbiddenPosixTempPath(fs.realpathSync(dir))) {
+				fs.rmSync(dir, { recursive: true, force: true });
+				continue;
+			}
+			return dir;
+		} catch (err) {
+			lastErr = err;
+		}
+	}
+	throw lastErr || new Error('IPC_SAFE_TEMP_DIR_UNAVAILABLE');
 }
 
 function sendRawLine(endpoint, payload, { waitForClose = false } = {}) {
