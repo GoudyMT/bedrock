@@ -48,6 +48,7 @@ import {
   readL5Shelf,
   borderScrubL5Card,
 } from './memory-l5.mjs';
+import { isMemoryKilled } from './memory-kill.mjs';
 
 export {
   L1_CAP_BYTES,
@@ -209,7 +210,7 @@ export function auditShelfIntegrityAndPoison(cards, { verifyRow = null, hmacKey 
     const body = `${c.cue || ''} ${c.note || ''}`;
 
     let hmacBad = c.hmacValid === false;
-    if (!hmacBad && typeof verifyRow === 'function' && hmacKey && c.hmac) {
+    if (!hmacBad && typeof verifyRow === 'function' && hmacKey) {
       try {
         hmacBad = !verifyRow(c, hmacKey);
       } catch {
@@ -1166,6 +1167,8 @@ export function executeDreamPass({
   retireCaptureCards: enableRetireCaptures = false,
   l3Path = null,
   hmacKey = null,
+  verifyRow = null,
+  killOpts = null,
   mods = null,
   reconcileIntake = null,
   transformShadow = null,
@@ -1180,6 +1183,25 @@ export function executeDreamPass({
   nowMs = Date.now(),
 } = {}) {
   const t0 = performance.now();
+  const resolvedKillOpts = killOpts && typeof killOpts === 'object'
+    ? killOpts
+    : (mkDir ? { repoRoot: mkDir } : {});
+  if (isMemoryKilled(resolvedKillOpts)) {
+    const ms = +(performance.now() - t0).toFixed(3);
+    return {
+      ok: false,
+      ran: false,
+      killed: true,
+      blocked: true,
+      skipped: true,
+      reason: 'memory-killed',
+      health: 'RED',
+      swapped: false,
+      rolledBack: false,
+      finalState: shelfState,
+      ms,
+    };
+  }
   const nowIso = new Date(nowMs).toISOString();
   const trigger = evaluateDreamTriggers(triggerState);
   const effectiveTriggerReason = triggerReason || trigger.reason;
@@ -1265,7 +1287,18 @@ export function executeDreamPass({
   });
 
   // Step A: Integrity & Poison Audit (on isolated shadow copy)
-  const audit = auditShelfIntegrityAndPoison(shadowInputCards);
+  const hasSignedShadowCard = shadowInputCards.some((c) => c && typeof c.hmac === 'string');
+  const hasDiskL3Shelf = Boolean(l3Path && fs.existsSync(l3Path));
+  const shouldAutoVerifyHmac = Boolean(
+    hmacKey && (hasSignedShadowCard || hasDiskL3Shelf || !enableRetireCaptures),
+  );
+  const effectiveVerifyRow = typeof verifyRow === 'function'
+    ? verifyRow
+    : (shouldAutoVerifyHmac ? verifyL3CardRow : null);
+  const audit = auditShelfIntegrityAndPoison(shadowInputCards, {
+    verifyRow: effectiveVerifyRow,
+    hmacKey,
+  });
 
   // Step B: L4 Sweep + Cascade Retire
   const resolvedL3Path = enableRetireCaptures
@@ -4095,6 +4128,7 @@ export function runDreamPassV2({
   getLiveDeltaCards = null,
   retireCaptureCards = false,
   hmacKey = null,
+  killOpts = null,
   mods = null,
   reconcileIntake = null,
   trayPath = null,
@@ -4105,6 +4139,23 @@ export function runDreamPassV2({
   manualForce = true,
 } = {}) {
   const t0 = performance.now();
+  const resolvedKillRoot = storeRoot || mkRoot || (statePath ? path.dirname(path.resolve(String(statePath))) : null);
+  const resolvedKillOpts = killOpts && typeof killOpts === 'object'
+    ? killOpts
+    : (resolvedKillRoot ? { repoRoot: resolvedKillRoot } : {});
+  if (isMemoryKilled(resolvedKillOpts)) {
+    const ms = +(performance.now() - t0).toFixed(3);
+    return {
+      ok: false,
+      killed: true,
+      blocked: true,
+      skipped: true,
+      reason: 'memory-killed',
+      ms,
+      queueMutated: false,
+      stateMutated: false,
+    };
+  }
   const nowIso = new Date(nowMs).toISOString();
   const stateDir = statePath ? path.dirname(path.resolve(String(statePath))) : (mkRoot ? path.resolve(String(mkRoot)) : process.cwd());
   const effectiveStoreRoot = storeRoot ? path.resolve(String(storeRoot)) : stateDir;
@@ -4196,6 +4247,32 @@ export function runDreamPassV2({
       ? Number(shelfPct)
       : Math.min(100, Math.round((computedL3Bytes / effectiveL3CapBytes) * 1000) / 10);
 
+    let effectiveAuditKey = hmacKey || null;
+    if (!effectiveAuditKey && l3Path) {
+      const candidateKeyPath = path.join(path.dirname(path.resolve(String(l3Path))), 'hmac.key');
+      if (fs.existsSync(candidateKeyPath)) {
+        effectiveAuditKey = ensureHmacKeyAtomic(candidateKeyPath, { createIfMissing: false });
+      }
+    }
+    const entryL3CardIds = new Set();
+    const verifiedCleanEntryIds = new Set();
+    const failedEntryIds = new Set();
+    for (const c of l3Cards) {
+      if (!c || typeof c !== 'object' || !c.id) continue;
+      entryL3CardIds.add(c.id);
+      if (effectiveAuditKey) {
+        const checkRow = { ...c };
+        delete checkRow._layer;
+        delete checkRow.curatedPath;
+        delete checkRow.curatedState;
+        if (verifyL3CardRow(checkRow, effectiveAuditKey)) {
+          verifiedCleanEntryIds.add(c.id);
+        } else {
+          failedEntryIds.add(c.id);
+        }
+      }
+    }
+
     const dreamRes = executeDreamPass({
       mkDir: effectiveStoreRoot,
       triggerState: {
@@ -4234,7 +4311,9 @@ export function runDreamPassV2({
       getLiveDeltaCards,
       retireCaptureCards,
       l3Path,
-      hmacKey,
+      hmacKey: effectiveAuditKey,
+      verifyRow: effectiveAuditKey ? verifyL3CardRow : null,
+      killOpts: resolvedKillOpts,
       mods,
       reconcileIntake,
       trayPath,
@@ -4285,16 +4364,27 @@ export function runDreamPassV2({
       if (needsL3WriteBack) {
         assertNoSymlinkTraversal(l3Path, 'l3Path');
         const effectiveKeyPath = path.join(path.dirname(path.resolve(String(l3Path))), 'hmac.key');
-        const effectiveKey = hmacKey || ensureHmacKeyAtomic(effectiveKeyPath, { createIfMissing: true });
+        const effectiveKey = effectiveAuditKey || ensureHmacKeyAtomic(effectiveKeyPath, { createIfMissing: true });
+        const quarantinedIdSet = new Set(
+          (dreamRes.audit && Array.isArray(dreamRes.audit.quarantined) ? dreamRes.audit.quarantined : [])
+            .map((q) => q && q.id)
+            .filter(Boolean),
+        );
         const signedL3Rows = [];
         for (const c of finalL3Cards) {
           const cleanRow = { ...c };
           delete cleanRow._layer;
           delete cleanRow.curatedPath;
           delete cleanRow.curatedState;
+          if (cleanRow.id && (quarantinedIdSet.has(cleanRow.id) || failedEntryIds.has(cleanRow.id))) {
+            continue;
+          }
           if (verifyL3CardRow(cleanRow, effectiveKey)) {
             signedL3Rows.push(cleanRow);
           } else {
+            if (effectiveAuditKey && cleanRow.id && entryL3CardIds.has(cleanRow.id) && !verifiedCleanEntryIds.has(cleanRow.id)) {
+              continue;
+            }
             const signed = signL3CardRow(cleanRow, effectiveKey);
             if (!verifyL3CardRow(signed, effectiveKey)) {
               throw new Error(`L3_COMPACTION_SIGN_VERIFY_FAILED: ${cleanRow.id || 'unknown'}`);
