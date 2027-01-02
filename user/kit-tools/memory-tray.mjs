@@ -11,7 +11,10 @@ import {
   writeTextAtomic,
   hasSymlinkAncestor,
 } from './memory-etch.mjs';
-import { createIpcClient } from './memory-ipc.mjs';
+import {
+  createIpcClient,
+  DEFAULT_MAX_LINE_BYTES,
+} from './memory-ipc.mjs';
 import {
   TRASH_RETENTION_DAYS,
   TRASH_FILENAME,
@@ -31,6 +34,7 @@ export {
 export const TRAY_FILENAME = 'direct-inbox-tray.jsonl';
 export const TRAY_AGING_MS = 5 * 60 * 1000;
 export const TRAY_ROTATE_MAX_BYTES = 256 * 1024;
+export const TRAY_MAX_LINE_BYTES = DEFAULT_MAX_LINE_BYTES;
 
 // ---------------------------------------------------------------------------
 // 1. Numeric Archive Listing & Exclusive Tray Lock
@@ -123,7 +127,22 @@ export function acquireTrayLock(lockPath, { maxWaitMs = 2000, staleMs = 15000 } 
     lockPath,
     ownerToken,
     isHeld() {
-      return !released;
+      if (released) return false;
+      try {
+        return fs.existsSync(lockPath) && fs.readFileSync(lockPath, 'utf8').trim() === ownerToken;
+      } catch {
+        return false;
+      }
+    },
+    touch() {
+      if (!this.isHeld()) return false;
+      try {
+        const now = new Date();
+        fs.utimesSync(lockPath, now, now);
+        return true;
+      } catch {
+        return false;
+      }
     },
     release() {
       if (released) return false;
@@ -275,6 +294,7 @@ export function createRotatingTrayWriter(dir, {
 
       if (holdLock) {
         ensureHeldLock();
+        lockHandle.touch();
         if (activeFd === null) {
           activeBytes = repairTrailingNewlineIfNeeded();
         }
@@ -354,6 +374,7 @@ export function enqueueTrayNote({
   lane = '',
   nowMs = Date.now(),
   maxBytes = TRAY_ROTATE_MAX_BYTES,
+  maxLineBytes = TRAY_MAX_LINE_BYTES,
   fsync = true,
   archivePrefix = 'tray',
   trayWriter = null,
@@ -374,6 +395,16 @@ export function enqueueTrayNote({
     ...note,
     lane: resolvedLane,
   };
+  const line = `${JSON.stringify(row)}\n`;
+  const bytes = Buffer.byteLength(line, 'utf8');
+  if (Number.isFinite(Number(maxLineBytes)) && Number(maxLineBytes) > 0 && bytes > Number(maxLineBytes)) {
+    return {
+      ok: false,
+      reason: 'note_too_large',
+      maxLineBytes: Number(maxLineBytes),
+      bytes,
+    };
+  }
   if (trayWriter && typeof trayWriter.append === 'function') {
     trayWriter.append(row);
     return { ok: true, id, lane: resolvedLane, trayPath, row };
@@ -390,14 +421,101 @@ export function enqueueTrayNote({
   return { ok: true, id, lane: resolvedLane, trayPath, row };
 }
 
+function appendQuarantineRecord(quarantinePath, record) {
+  if (!quarantinePath) return false;
+  if (hasSymlinkAncestor(quarantinePath)) {
+    throw new Error(`SYMLINK_GUARD: quarantinePath traverses symlink: ${quarantinePath}`);
+  }
+  fs.mkdirSync(path.dirname(quarantinePath), { recursive: true });
+  fs.appendFileSync(quarantinePath, `${JSON.stringify(record)}\n`, 'utf8');
+  return true;
+}
+
+function appendQuarantineRawLine(quarantinePath, rawLine) {
+  if (!quarantinePath) return false;
+  if (hasSymlinkAncestor(quarantinePath)) {
+    throw new Error(`SYMLINK_GUARD: quarantinePath traverses symlink: ${quarantinePath}`);
+  }
+  fs.mkdirSync(path.dirname(quarantinePath), { recursive: true });
+  fs.appendFileSync(quarantinePath, `${rawLine}\n`, 'utf8');
+  return true;
+}
+
+function parseTrayFiles(sourceDir, files, {
+  agingMs = TRAY_AGING_MS,
+  nowMs = Date.now(),
+  quarantinePath = null,
+} = {}) {
+  const agedNormal = [];
+  const express = [];
+  const normal = [];
+  const drainedFiles = [];
+  let seq = 0;
+  let tornLines = 0;
+  let quarantinedCount = 0;
+
+  for (const fname of files) {
+    const fullPath = path.join(sourceDir, fname);
+    if (!fs.existsSync(fullPath)) continue;
+    const raw = fs.readFileSync(fullPath, 'utf8');
+    drainedFiles.push(fname);
+    for (const line of raw.split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t) continue;
+      try {
+        const parsed = JSON.parse(t);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          tornLines += 1;
+          if (quarantinePath) {
+            appendQuarantineRawLine(quarantinePath, t);
+            quarantinedCount += 1;
+          }
+          continue;
+        }
+        const enqMs = Number.isFinite(Number(parsed.enqueuedAtMs))
+          ? Number(parsed.enqueuedAtMs)
+          : (parsed.enqueuedAt ? Date.parse(parsed.enqueuedAt) : nowMs);
+        const ageMs = Math.max(0, nowMs - (Number.isFinite(enqMs) ? enqMs : nowMs));
+        const item = { ...parsed, _seq: seq++, _ageMs: ageMs, _sourceFile: fname };
+        if (parsed.lane === 'express') {
+          express.push(item);
+        } else if (ageMs >= agingMs) {
+          agedNormal.push({ ...item, _promotedByAging: true });
+        } else {
+          normal.push(item);
+        }
+      } catch {
+        tornLines += 1;
+        if (quarantinePath) {
+          appendQuarantineRawLine(quarantinePath, t);
+          quarantinedCount += 1;
+        }
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    items: [...agedNormal, ...express, ...normal],
+    drainedFiles,
+    expressCount: express.length,
+    agedPromotedCount: agedNormal.length,
+    normalCount: normal.length,
+    tornLines,
+    quarantinedCount,
+  };
+}
+
 export function drainAllTrayFiles({
   trayPath,
   archivePrefix = 'tray',
   bookmarkPath = null,
+  quarantinePath = null,
   agingMs = TRAY_AGING_MS,
   nowMs = Date.now(),
   consume = true,
   lockHeld = false,
+  lockMaxWaitMs = 2000,
 } = {}) {
   if (!trayPath) throw new Error('TRAY_PATH_REQUIRED');
   if (hasSymlinkAncestor(trayPath)) {
@@ -407,6 +525,12 @@ export function drainAllTrayFiles({
   const fileName = path.basename(trayPath);
   const lockPath = path.join(dir, '.tray.lock');
   const bmPath = bookmarkPath || `${trayPath}.bookmark.json`;
+  if (hasSymlinkAncestor(bmPath)) {
+    throw new Error(`SYMLINK_GUARD: bookmarkPath traverses symlink: ${bmPath}`);
+  }
+  if (quarantinePath && hasSymlinkAncestor(quarantinePath)) {
+    throw new Error(`SYMLINK_GUARD: quarantinePath traverses symlink: ${quarantinePath}`);
+  }
 
   if (!fs.existsSync(dir)) {
     return {
@@ -417,51 +541,15 @@ export function drainAllTrayFiles({
       agedPromotedCount: 0,
       normalCount: 0,
       tornLines: 0,
+      quarantinedCount: 0,
     };
   }
 
   const runDrain = () => {
     const { files, archiveFiles } = listTrayFilesSorted(dir, { fileName, archivePrefix });
-    const agedNormal = [];
-    const express = [];
-    const normal = [];
-    const drainedFiles = [];
-    let seq = 0;
-    let tornLines = 0;
+    const parsed = parseTrayFiles(dir, files, { agingMs, nowMs, quarantinePath });
 
-    for (const fname of files) {
-      const fullPath = path.join(dir, fname);
-      if (!fs.existsSync(fullPath)) continue;
-      const raw = fs.readFileSync(fullPath, 'utf8');
-      drainedFiles.push(fname);
-      for (const line of raw.split(/\r?\n/)) {
-        const t = line.trim();
-        if (!t) continue;
-        try {
-          const parsed = JSON.parse(t);
-          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            tornLines += 1;
-            continue;
-          }
-          const enqMs = Number.isFinite(Number(parsed.enqueuedAtMs))
-            ? Number(parsed.enqueuedAtMs)
-            : (parsed.enqueuedAt ? Date.parse(parsed.enqueuedAt) : nowMs);
-          const ageMs = Math.max(0, nowMs - (Number.isFinite(enqMs) ? enqMs : nowMs));
-          const item = { ...parsed, _seq: seq++, _ageMs: ageMs, _sourceFile: fname };
-          if (parsed.lane === 'express') {
-            express.push(item);
-          } else if (ageMs >= agingMs) {
-            agedNormal.push({ ...item, _promotedByAging: true });
-          } else {
-            normal.push(item);
-          }
-        } catch {
-          tornLines += 1;
-        }
-      }
-    }
-
-    if (consume && drainedFiles.length > 0) {
+    if (consume && parsed.drainedFiles.length > 0) {
       for (const arch of archiveFiles) {
         try { fs.unlinkSync(path.join(dir, arch)); } catch {}
       }
@@ -476,18 +564,10 @@ export function drainAllTrayFiles({
       }
     }
 
-    return {
-      ok: true,
-      items: [...agedNormal, ...express, ...normal],
-      drainedFiles,
-      expressCount: express.length,
-      agedPromotedCount: agedNormal.length,
-      normalCount: normal.length,
-      tornLines,
-    };
+    return parsed;
   };
 
-  return lockHeld ? runDrain() : withTrayLock(lockPath, runDrain);
+  return lockHeld ? runDrain() : withTrayLock(lockPath, runDrain, { maxWaitMs: lockMaxWaitMs });
 }
 
 function readTrayBookmark(bookmarkPath) {
@@ -626,6 +706,18 @@ function isIpcDeliveryConfirmed(res) {
   return Boolean(res && res.ok !== false && res.fallback !== true);
 }
 
+function stripDrainMeta(item) {
+  if (!item || typeof item !== 'object') return item;
+  const {
+    _seq: _ignoredSeq,
+    _ageMs: _ignoredAgeMs,
+    _sourceFile: _ignoredSourceFile,
+    _promotedByAging: _ignoredPromotedByAging,
+    ...clean
+  } = item;
+  return clean;
+}
+
 export async function handoffTrayViaIpc({
   trayPath,
   endpoint = null,
@@ -634,75 +726,288 @@ export async function handoffTrayViaIpc({
   consume = true,
   nowMs = Date.now(),
   archivePrefix = 'tray',
+  bookmarkPath = null,
+  quarantinePath = null,
+  agingMs = TRAY_AGING_MS,
+  lockMaxWaitMs = 2000,
 } = {}) {
-  const drained = drainAllTrayFiles({
-    trayPath,
-    archivePrefix,
-    nowMs,
-    consume: false,
-  });
-
-  if (!drained.items || drained.items.length === 0) {
-    return { ok: true, sentCount: 0, drained };
-  }
-
-  const ownsClient = !client;
-  const ipcClient = client || createIpcClient({ endpoint });
-  const op = String(action || 'inbox_push').trim() || 'inbox_push';
+  let inflightDir = null;
+  let ownsClient = false;
+  let ipcClient = null;
 
   try {
-    if (op === 'action_buffer') {
-      const res = typeof ipcClient.bufferActions === 'function'
-        ? await ipcClient.bufferActions(drained.items)
-        : await ipcClient.request('action_buffer', { events: drained.items });
-      if (!isIpcDeliveryConfirmed(res)) {
+    if (!trayPath) throw new Error('TRAY_PATH_REQUIRED');
+    if (hasSymlinkAncestor(trayPath)) {
+      throw new Error(`SYMLINK_GUARD: trayPath traverses symlink: ${trayPath}`);
+    }
+    const dir = path.dirname(trayPath);
+    const fileName = path.basename(trayPath);
+    const lockPath = path.join(dir, '.tray.lock');
+    const bmPath = bookmarkPath || `${trayPath}.bookmark.json`;
+    if (hasSymlinkAncestor(bmPath)) {
+      throw new Error(`SYMLINK_GUARD: bookmarkPath traverses symlink: ${bmPath}`);
+    }
+    if (quarantinePath && hasSymlinkAncestor(quarantinePath)) {
+      throw new Error(`SYMLINK_GUARD: quarantinePath traverses symlink: ${quarantinePath}`);
+    }
+
+    if (!fs.existsSync(dir)) {
+      return {
+        ok: true,
+        sentCount: 0,
+        quarantinedCount: 0,
+        drained: {
+          ok: true,
+          items: [],
+          drainedFiles: [],
+          expressCount: 0,
+          agedPromotedCount: 0,
+          normalCount: 0,
+          tornLines: 0,
+          quarantinedCount: 0,
+        },
+      };
+    }
+
+    let drained;
+    let claimedArchives = [];
+    let claimedActive = false;
+
+    if (consume !== false) {
+      const claim = withTrayLock(lockPath, () => {
+        const { files, archiveFiles, hasActive } = listTrayFilesSorted(dir, { fileName, archivePrefix });
+        if (files.length === 0) {
+          return { claimedFiles: [], claimedArchives: [], claimedActive: false, snapshotDir: null };
+        }
+        const snapshotDir = path.join(dir, `.inflight-${crypto.randomUUID()}`);
+        fs.mkdirSync(snapshotDir, { recursive: true });
+        const moved = [];
+        const movedArchives = [];
+        let movedActive = false;
+        for (const arch of archiveFiles) {
+          const src = path.join(dir, arch);
+          if (fs.existsSync(src)) {
+            fs.renameSync(src, path.join(snapshotDir, arch));
+            moved.push(arch);
+            movedArchives.push(arch);
+          }
+        }
+        if (hasActive && fs.existsSync(trayPath)) {
+          fs.renameSync(trayPath, path.join(snapshotDir, fileName));
+          moved.push(fileName);
+          movedActive = true;
+        }
+        if (moved.length > 0 && fs.existsSync(bmPath)) {
+          writeTextAtomic(
+            bmPath,
+            `${JSON.stringify({ offset: 0, rotatedCount: 0, updatedAt: new Date(nowMs).toISOString() }, null, 2)}\n`,
+          );
+        }
         return {
-          ok: false,
+          claimedFiles: moved,
+          claimedArchives: movedArchives,
+          claimedActive: movedActive,
+          snapshotDir,
+        };
+      }, { maxWaitMs: lockMaxWaitMs });
+
+      inflightDir = claim.snapshotDir;
+      claimedArchives = claim.claimedArchives;
+      claimedActive = claim.claimedActive;
+
+      if (claim.claimedFiles.length === 0) {
+        return {
+          ok: true,
           sentCount: 0,
-          drained,
-          error: (res && (res.error || res.reason)) || 'IPC_DELIVERY_FAILED',
-          fallback: Boolean(res && res.fallback),
+          quarantinedCount: 0,
+          drained: {
+            ok: true,
+            items: [],
+            drainedFiles: [],
+            expressCount: 0,
+            agedPromotedCount: 0,
+            normalCount: 0,
+            tornLines: 0,
+            quarantinedCount: 0,
+          },
         };
       }
+
+      drained = parseTrayFiles(inflightDir, claim.claimedFiles, {
+        agingMs,
+        nowMs,
+        quarantinePath,
+      });
     } else {
-      for (const item of drained.items) {
-        let res;
-        if (op === 'inbox_push' && typeof ipcClient.pushInbox === 'function') {
-          res = await ipcClient.pushInbox(item);
+      drained = drainAllTrayFiles({
+        trayPath,
+        archivePrefix,
+        bookmarkPath: bmPath,
+        quarantinePath,
+        agingMs,
+        nowMs,
+        consume: false,
+        lockMaxWaitMs,
+      });
+    }
+
+    let sentCount = 0;
+    let quarantinedCount = drained.quarantinedCount || 0;
+    let ipcQuarantined = 0;
+
+    if (!drained.items || drained.items.length === 0) {
+      if (inflightDir) {
+        try { fs.rmSync(inflightDir, { recursive: true, force: true }); } catch {}
+        inflightDir = null;
+      }
+      return { ok: true, sentCount: 0, quarantinedCount, drained };
+    }
+
+    ownsClient = !client;
+    ipcClient = client || createIpcClient({ endpoint });
+    const op = String(action || 'inbox_push').trim() || 'inbox_push';
+
+    let undelivered = [];
+    let failureError = null;
+    let failureFallback = false;
+
+    if (op === 'action_buffer') {
+      const cleanItems = drained.items.map(stripDrainMeta);
+      let res;
+      try {
+        res = typeof ipcClient.bufferActions === 'function'
+          ? await ipcClient.bufferActions(cleanItems)
+          : await ipcClient.request('action_buffer', { events: cleanItems });
+      } catch (sendErr) {
+        undelivered = cleanItems;
+        failureError = String((sendErr && sendErr.message) || sendErr);
+      }
+      if (!failureError) {
+        if (isIpcDeliveryConfirmed(res)) {
+          sentCount = cleanItems.length;
+        } else if (res && res.permanent === true) {
+          for (const item of cleanItems) {
+            if (quarantinePath) {
+              appendQuarantineRecord(quarantinePath, {
+                item,
+                error: (res && (res.error || res.reason)) || 'permanent_rejection',
+                quarantinedAt: new Date(nowMs).toISOString(),
+                reason: 'ipc_permanent_reject',
+              });
+            }
+            quarantinedCount += 1;
+            ipcQuarantined += 1;
+          }
         } else {
-          res = await ipcClient.request(op, { item });
+          undelivered = cleanItems;
+          failureError = (res && (res.error || res.reason)) || 'IPC_DELIVERY_FAILED';
+          failureFallback = Boolean(res && res.fallback);
         }
-        if (!isIpcDeliveryConfirmed(res)) {
-          return {
-            ok: false,
-            sentCount: 0,
-            drained,
-            error: (res && (res.error || res.reason)) || 'IPC_DELIVERY_FAILED',
-            fallback: Boolean(res && res.fallback),
-          };
+      }
+    } else {
+      for (let i = 0; i < drained.items.length; i += 1) {
+        const cleanItem = stripDrainMeta(drained.items[i]);
+        let res;
+        try {
+          if (op === 'inbox_push' && typeof ipcClient.pushInbox === 'function') {
+            res = await ipcClient.pushInbox(cleanItem);
+          } else {
+            res = await ipcClient.request(op, { item: cleanItem });
+          }
+        } catch (sendErr) {
+          undelivered = drained.items.slice(i).map(stripDrainMeta);
+          failureError = String((sendErr && sendErr.message) || sendErr);
+          break;
+        }
+        if (isIpcDeliveryConfirmed(res)) {
+          sentCount += 1;
+        } else if (res && res.permanent === true) {
+          if (quarantinePath) {
+            appendQuarantineRecord(quarantinePath, {
+              item: cleanItem,
+              error: (res && (res.error || res.reason)) || 'permanent_rejection',
+              quarantinedAt: new Date(nowMs).toISOString(),
+              reason: 'ipc_permanent_reject',
+            });
+          }
+          quarantinedCount += 1;
+          ipcQuarantined += 1;
+        } else {
+          undelivered = drained.items.slice(i).map(stripDrainMeta);
+          failureError = (res && (res.error || res.reason)) || 'IPC_DELIVERY_FAILED';
+          failureFallback = Boolean(res && res.fallback);
+          break;
         }
       }
     }
 
-    if (consume !== false) {
-      drainAllTrayFiles({
-        trayPath,
-        archivePrefix,
-        nowMs,
-        consume: true,
-      });
+    if (consume !== false && inflightDir) {
+      if (undelivered.length === 0) {
+        try { fs.rmSync(inflightDir, { recursive: true, force: true }); } catch {}
+        inflightDir = null;
+      } else {
+        withTrayLock(lockPath, () => {
+          if (sentCount === 0 && ipcQuarantined === 0) {
+            const overflowChunks = [];
+            for (const arch of claimedArchives) {
+              const snapFile = path.join(inflightDir, arch);
+              const origFile = path.join(dir, arch);
+              if (!fs.existsSync(snapFile)) continue;
+              if (!fs.existsSync(origFile)) {
+                fs.renameSync(snapFile, origFile);
+              } else {
+                const raw = fs.readFileSync(snapFile, 'utf8');
+                if (raw) overflowChunks.push(raw.endsWith('\n') ? raw : `${raw}\n`);
+              }
+            }
+            if (claimedActive) {
+              const snapActive = path.join(inflightDir, fileName);
+              if (fs.existsSync(snapActive)) {
+                if (!fs.existsSync(trayPath) && overflowChunks.length === 0) {
+                  fs.renameSync(snapActive, trayPath);
+                } else {
+                  const raw = fs.readFileSync(snapActive, 'utf8');
+                  if (raw) overflowChunks.push(raw.endsWith('\n') ? raw : `${raw}\n`);
+                }
+              }
+            }
+            if (overflowChunks.length > 0) {
+              const existing = fs.existsSync(trayPath) ? fs.readFileSync(trayPath, 'utf8') : '';
+              writeTextAtomic(trayPath, `${overflowChunks.join('')}${existing}`);
+            }
+          } else {
+            const requeueText = undelivered.map((it) => `${JSON.stringify(it)}\n`).join('');
+            const existing = fs.existsSync(trayPath) ? fs.readFileSync(trayPath, 'utf8') : '';
+            writeTextAtomic(trayPath, `${requeueText}${existing}`);
+          }
+        }, { maxWaitMs: lockMaxWaitMs });
+        try { fs.rmSync(inflightDir, { recursive: true, force: true }); } catch {}
+        inflightDir = null;
+      }
+    }
+
+    if (failureError !== null) {
+      return {
+        ok: false,
+        sentCount,
+        quarantinedCount,
+        drained,
+        error: failureError,
+        fallback: failureFallback,
+      };
     }
 
     return {
       ok: true,
-      sentCount: drained.items.length,
+      sentCount,
+      quarantinedCount,
       drained,
     };
   } catch (err) {
     return {
       ok: false,
       sentCount: 0,
-      drained,
+      quarantinedCount: 0,
       error: String((err && err.message) || err),
     };
   } finally {
