@@ -7,7 +7,16 @@ import path from 'node:path';
 import { checkCommonDir, hasSymlinkAncestor, readRedRunKey, recordNameOf, signMemoryRow, validateMemoryOutcomeRow, validateTombstoneRow, verifyMemoryRow } from './contracts.mjs';
 import { lexSymbols } from './m4a-pyramid.mjs';
 import { clampEpoch } from './memory-episodes.mjs';
+import { createGoldenLineEngine, isDirectiveNegation } from './memory-golden-line.mjs';
+import {
+	buildAdaptiveRecallIndex,
+	detectSupersededCardIds,
+	hydrateHybridCard,
+	runAdaptiveLocalRecall,
+} from './memory-hybrid.mjs';
 import { isMemoryKilled } from './memory-kill.mjs';
+import { applyEbbinghausSearchFactor, applyPolarityContradictionDampening } from './memory-lifecycle.mjs';
+import { assessL1Overflow, resolveConflictLadder } from './memory-v2.mjs';
 import { SECRET_VALUE } from './secret-patterns.mjs';
 import safeSpawn from './safe-spawn.cjs';
 
@@ -796,6 +805,16 @@ function loadL3Curated(l3Path, key, stopAt) {
 	return { cards: verified, quarantined: false, quarantinePath: null };
 }
 
+function hasHybridProvenanceTags(card) {
+	if (!isObject(card)) return false;
+	if (card.source_span_ids !== undefined || card.valid_to !== undefined) return true;
+	if (!Array.isArray(card.tags)) return false;
+	return card.tags.some((t) => {
+		const low = String(t || '').toLowerCase();
+		return low.startsWith('sp:') || low.startsWith('sup:') || low.startsWith('vt:') || low.startsWith('wn:sup:');
+	});
+}
+
 export function loadShelf({
 	repoRoot,
 	commonDir,
@@ -807,6 +826,8 @@ export function loadShelf({
 	canaryTokens = [],
 	canaryPhrases = [],
 	canaryKey = null,
+	hydrateHybrid = false,
+	useHybridSupersedes = false,
 } = {}) {
 	const root = path.resolve(repoRoot || process.cwd());
 	let common;
@@ -913,7 +934,7 @@ export function loadShelf({
 	const retired = [];
 	for (const r of l3Res.cards) {
 		if (tombstoned.has(r.id)) retired.push(r.id);
-		else allCards.push(r);
+		else allCards.push((hydrateHybrid || hasHybridProvenanceTags(r)) ? hydrateHybridCard(r) : r);
 	}
 
 	// Load-time injection & #181 canary guard: a hostile or canary-leaking/tampered card never reaches delivery,
@@ -961,7 +982,21 @@ export function loadShelf({
 			superseded.add(target);
 		}
 	}
+	if (useHybridSupersedes) {
+		const hybridSuperseded = detectSupersededCardIds(safeCards);
+		for (const target of hybridSuperseded) {
+			if (l1Ids.has(target) || l2Ids.has(target)) {
+				blockedSupersedes.add(target);
+				continue;
+			}
+			superseded.add(target);
+		}
+	}
 	const active = safeCards.filter((c) => !superseded.has(c.id));
+	const l1Cards = active.filter((c) => c._layer === 'L1');
+	const l3Cards = active.filter((c) => c._layer === 'L3');
+	const l1Bytes = l1Raw !== null ? Buffer.byteLength(l1Raw, 'utf8') : 0;
+	const l1Overflow = assessL1Overflow({ l1Cards, l3Cards, l1Bytes });
 
 	return {
 		cards: active,
@@ -971,6 +1006,7 @@ export function loadShelf({
 		rejected,
 		quarantined: l3Res.quarantined,
 		quarantinePath: l3Res.quarantinePath,
+		l1Overflow,
 	};
 }
 
@@ -1092,7 +1128,7 @@ export function rankCards(cards, query = {}, opts = {}) {
 		}
 	}
 	const seenClass = new Set();
-	const picked = [];
+	let picked = [];
 	for (const item of scored) {
 		const cls = effectiveClassKey(item.card);
 		if (item.card._layer === 'L3' && l12Classes.has(cls)) continue;
@@ -1100,6 +1136,18 @@ export function rankCards(cards, query = {}, opts = {}) {
 		if (seenClass.has(cls)) continue;
 		seenClass.add(cls);
 		picked.push(item);
+	}
+	if (opts.ebbinghaus) {
+		const ebOpts = isObject(opts.ebbinghaus) ? opts.ebbinghaus : {};
+		picked = applyEbbinghausSearchFactor(picked, { abstainThreshold: ABSTAIN_THRESHOLD, ...ebOpts });
+	}
+	if (opts.polarityDampening) {
+		const pdOpts = isObject(opts.polarityDampening) ? opts.polarityDampening : {};
+		const pdRef = Array.isArray(pdOpts.referenceCards) ? pdOpts.referenceCards : cards;
+		picked = applyPolarityContradictionDampening(picked, pdRef, pdOpts).ranked;
+	}
+	if (opts.conflictLadder) {
+		picked = resolveConflictLadder(picked).winners;
 	}
 	return picked;
 }
@@ -1118,8 +1166,67 @@ export function rankCards(cards, query = {}, opts = {}) {
  *     { ranked, abstain, threshold }
  */
 export function selectWithAbstain(cards, query = {}, opts = {}) {
+	const qText = typeof query?.text === 'string' ? query.text.trim() : '';
+	if (opts.useGoldenLine && qText && isDirectiveNegation(qText)) {
+		return { ranked: [], abstain: true, threshold: ABSTAIN_THRESHOLD, recallPath: 'local_negation' };
+	}
 	const ranked = rankCards(cards, query, opts);
-	return { ranked, abstain: ranked.length === 0, threshold: ABSTAIN_THRESHOLD };
+	if (ranked.length > 0) {
+		return { ranked, abstain: false, threshold: ABSTAIN_THRESHOLD };
+	}
+	if (qText && Array.isArray(cards) && cards.length > 0) {
+		if (opts.useGoldenLine) {
+			const eng = createGoldenLineEngine(cards, isObject(opts.goldenLineOpts) ? opts.goldenLineOpts : {});
+			const glRes = eng.query(qText, {
+				allowColdEscalation: false,
+				...(isObject(opts.goldenLineQueryOpts) ? opts.goldenLineQueryOpts : {}),
+			});
+			if (Array.isArray(glRes.ids) && glRes.ids.length > 0) {
+				const byId = new Map(cards.map((c) => [c.id, c]));
+				const baseGlScore = glRes.cueEval?.score ? ABSTAIN_THRESHOLD + glRes.cueEval.score : ABSTAIN_THRESHOLD + 1;
+				const glRanked = glRes.ids
+					.map((id, idx) => {
+						const card = byId.get(id);
+						if (!card) return null;
+						return {
+							card,
+							score: Math.round(Math.max(ABSTAIN_THRESHOLD, baseGlScore - idx * 0.1) * 1000) / 1000,
+							viaGoldenLine: true,
+							recallPath: glRes.path,
+						};
+					})
+					.filter(Boolean);
+				if (glRanked.length > 0) {
+					return { ranked: glRanked, abstain: false, threshold: ABSTAIN_THRESHOLD, recallPath: glRes.path };
+				}
+			}
+		}
+		if (opts.useAdaptiveRecall) {
+			const idx = opts.adaptiveIndex || buildAdaptiveRecallIndex(
+				cards,
+				isObject(opts.adaptiveIndexOpts) ? opts.adaptiveIndexOpts : { checkFileExists: false },
+			);
+			const adRes = runAdaptiveLocalRecall(
+				idx,
+				qText,
+				isObject(opts.adaptiveRecallOpts) ? opts.adaptiveRecallOpts : {},
+			);
+			if (!adRes.abstain && Array.isArray(adRes.hits) && adRes.hits.length > 0) {
+				const adRanked = adRes.hits.map((h) => ({
+					card: h.card,
+					score: h.score,
+					viaAdaptiveRecall: true,
+					viaSticky: Boolean(h.viaSticky),
+				}));
+				return { ranked: adRanked, abstain: false, threshold: ABSTAIN_THRESHOLD, recallPath: 'adaptive_local_recall' };
+			}
+		}
+	}
+	return { ranked, abstain: true, threshold: ABSTAIN_THRESHOLD };
+}
+
+export function selectWithGoldenLine(cards, query = {}, opts = {}) {
+	return selectWithAbstain(cards, query, { ...opts, useGoldenLine: true });
 }
 
 export function selectCards(cards, query = {}, opts = {}) {
@@ -1328,6 +1435,7 @@ export function loadShardedShelf({
 	canaryTokens = [],
 	canaryPhrases = [],
 	canaryKey = null,
+	hydrateHybrid = false,
 } = {}) {
 	const root = path.resolve(repoRoot || process.cwd());
 	let common;
@@ -1378,7 +1486,7 @@ export function loadShardedShelf({
 	const retired = [];
 	for (const r of l3Res.cards) {
 		if (tombstoned.has(r.id)) retired.push(r.id);
-		else allCards.push(r);
+		else allCards.push((hydrateHybrid || hasHybridProvenanceTags(r)) ? hydrateHybridCard(r) : r);
 	}
 
 	const rejected = [];
@@ -1423,6 +1531,9 @@ export function loadShardedShelf({
 		}
 	}
 	const active = safeCards.filter((c) => !superseded.has(c.id));
+	const l1Cards = active.filter((c) => c._layer === 'L1');
+	const l3Cards = active.filter((c) => c._layer === 'L3');
+	const l1Overflow = assessL1Overflow({ l1Cards, l3Cards });
 
 	return {
 		cards: active,
@@ -1433,6 +1544,7 @@ export function loadShardedShelf({
 		quarantined: l3Res.quarantined,
 		quarantinePath: l3Res.quarantinePath,
 		shardCount,
+		l1Overflow,
 	};
 }
 
