@@ -96,7 +96,7 @@ test('U2 isForbiddenPosixTempPath and assertSafePosixSocketPath enforce POSIX so
 	assert.equal(ipc.assertSafePosixSocketPath(over104, { platform: 'linux' }), over104);
 });
 
-// why: guards preparePosixSocketPath creating parent dir, refusing regular file unlink, and rejecting unsafe targets
+// why: catches preparePosixSocketPath creating parent dir, refusing regular file unlink, and rejecting unsafe targets
 test('U2 preparePosixSocketPath prepares directory, refuses regular file unlink, and rejects dir target', () => {
 	const tmpDir = makeSafeTempDir();
 	try {
@@ -130,7 +130,7 @@ test('U2 preparePosixSocketPath prepares directory, refuses regular file unlink,
 	}
 });
 
-// why: guards deterministic namespace hashing and cross-platform Windows pipe vs POSIX UDS endpoint resolution
+// why: catches deterministic namespace hashing and cross-platform Windows pipe vs POSIX UDS endpoint resolution
 test('U2 computeNamespaceHash and resolveIpcEndpoint map Windows named pipes and POSIX UDS', () => {
 	const h1 = ipc.computeNamespaceHash('alpha');
 	const h2 = ipc.computeNamespaceHash('alpha');
@@ -173,7 +173,7 @@ test('U2 computeNamespaceHash and resolveIpcEndpoint map Windows named pipes and
 	);
 });
 
-// why: guards 16+ agent action buffering threshold and batcher flush/fallback semantics
+// why: catches 16+ agent action buffering threshold and batcher flush/fallback semantics
 test('U2 shouldBufferActionsViaIpc and createActionBatcher enforce threshold, batching, and fallback', async () => {
 	assert.equal(ipc.shouldBufferActionsViaIpc(0), false);
 	assert.equal(ipc.shouldBufferActionsViaIpc(15), false);
@@ -227,7 +227,7 @@ test('U2 shouldBufferActionsViaIpc and createActionBatcher enforce threshold, ba
 	assert.equal(highBatcher.getStats().usingIpc, true);
 });
 
-// why: guards real local IPC round-trip for ping, recall, action_buffer, inbox_push, and clean shutdown
+// why: catches real local IPC round-trip for ping, recall, action_buffer, inbox_push, and clean shutdown
 test('U2 createIpcServer and createIpcClient complete live local round-trip and clean shutdown', async () => {
 	const ns = uniqueNs('roundtrip');
 	const runtimeDir = process.platform === 'win32' ? null : makeSafeTempDir();
@@ -388,7 +388,7 @@ test('U2 createIpcServer rejects oversize lines exceeding maxLineBytes and disco
 	}
 });
 
-// why: guards idle-timeout shutdown closing the IPC server cleanly with no dangling handles
+// why: catches idle-timeout shutdown closing the IPC server cleanly with no dangling handles
 test('U2 createIpcServer triggers idle shutdown cleanly when no requests are active', async () => {
 	const ns = uniqueNs('idle');
 	const runtimeDir = process.platform === 'win32' ? null : makeSafeTempDir();
@@ -498,7 +498,7 @@ test('U2 persistent client drops stale reply after timeout and preserves strikes
 	}
 });
 
-// why: guards single-line maxLineBytes cap even when frame is below 2x buffer cap and ends with newline
+// why: catches single-line maxLineBytes cap even when frame is below 2x buffer cap and ends with newline
 test('U2 createIpcServer rejects 300-byte newline-terminated line when maxLineBytes is 256', async () => {
 	const ns = uniqueNs('oversize-single-line');
 	const runtimeDir = process.platform === 'win32' ? null : makeSafeTempDir();

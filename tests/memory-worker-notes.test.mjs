@@ -127,7 +127,7 @@ test('U3 locked constants and role sets match contract', () => {
 // 2. Security & admission guards
 // ---------------------------------------------------------------------------
 
-// why: guards atomic HMAC key creation, idempotent read, and malformed key rejection
+// why: catches atomic HMAC key creation, idempotent read, and malformed key rejection
 test('U3 ensureHmacKeyAtomic creates 64-hex key atomically and rejects malformed keys', () => {
   const dir = makeTempDir('mem-wn-hmac-');
   try {
@@ -164,7 +164,7 @@ test('U3 findSecretShape detects secrets including invisible-char obfuscation', 
   assert.equal(wn.findSecretShape('', 'cue'), null);
 });
 
-// why: guards worker shell command checks blocking canonical memory targets and write APIs
+// why: catches worker shell command checks blocking canonical memory targets and write APIs
 test('U3 isWorkerForbiddenShellCommand blocks canonical memory writes and allows safe commands', () => {
   assert.equal(wn.isWorkerForbiddenShellCommand('echo x >> .git/kit-memory/curated-cards.jsonl').blocked, true);
   assert.equal(wn.isWorkerForbiddenShellCommand('cat .git/kit-memory/hmac.key').blocked, true);
@@ -277,7 +277,7 @@ test('U3 checkFakeGreenAdmission catches .skip, .only, weakened assertions, zero
 // 3. Role guards & security scanner
 // ---------------------------------------------------------------------------
 
-// why: guards worker env markers from escalating to hub writer role
+// why: catches worker env markers from escalating to hub writer role
 test('U3 role guards prevent worker privilege escalation via requested role', () => {
   assert.equal(wn.isWorkerRole('worker'), true);
   assert.equal(wn.isWorkerRole('hub'), false);
@@ -298,7 +298,7 @@ test('U3 role guards prevent worker privilege escalation via requested role', ()
   assert.equal(wn.clampWorkerNotesPerRun(-5), 0);
 });
 
-// why: guards scanWorkerNoteSecurity against prompt injection, secrets, hard-rejects, and invisible chars
+// why: catches scanWorkerNoteSecurity against prompt injection, secrets, hard-rejects, and invisible chars
 test('U3 scanWorkerNoteSecurity filters prompt injection, secrets, hard-rejects, and strips invisible chars', () => {
   assert.equal(wn.stripInvisible('abc\u200B\uFEFFdef'), 'abcdef');
 
@@ -330,7 +330,7 @@ test('U3 scanWorkerNoteSecurity filters prompt injection, secrets, hard-rejects,
 // 4. Staging queue, 3/run cap, Jaccard dedup, supersession, 60d stale eviction
 // ---------------------------------------------------------------------------
 
-// why: guards stageWorkerFieldNote 3/run cap, per-session cap, proof gate, and canonical path block
+// why: catches stageWorkerFieldNote 3/run cap, per-session cap, proof gate, and canonical path block
 test('U3 stageWorkerFieldNote enforces 3/run cap, session cap, proof gate, and canonical-write guard', () => {
   const dir = makeTempDir('mem-wn-stage-');
   try {
@@ -405,7 +405,7 @@ test('U3 stageWorkerFieldNote enforces 3/run cap, session cap, proof gate, and c
   }
 });
 
-// why: guards hub merge 3/run cap, 0.55 Jaccard dedup, supersession, 60d stale eviction, and core card immutability
+// why: catches hub merge 3/run cap, 0.55 Jaccard dedup, supersession, 60d stale eviction, and core card immutability
 test('U3 verifyAndMergeWorkerNotes enforces dedup (0.55), supersession, 60d stale eviction, and immutable cards', () => {
   const dir = makeTempDir('mem-wn-merge-');
   try {
@@ -703,7 +703,7 @@ test('U3 Fold 7 generateAutoStickyNotes returns bounded clean trigger phrases', 
 // 6. Split Trash (14-day undo vs 0-day instant shred)
 // ---------------------------------------------------------------------------
 
-// why: guards split trash policy so clean notes keep 14-day undo while secrets and prompt injections shred with 0B kept
+// why: catches split trash policy so clean notes keep 14-day undo while secrets and prompt injections shred with 0B kept
 test('U3 trashOrShredNote, restoreFromTrash, and purgeExpiredTrash enforce split trash policy', () => {
   const dir = makeTempDir('mem-wn-trash-');
   try {

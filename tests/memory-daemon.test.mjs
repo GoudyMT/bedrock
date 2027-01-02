@@ -173,7 +173,7 @@ test('U6 memory-daemon exports exact locked constants', () => {
 // 3. Path, State, Log, Launch-Config & WMI Helpers
 // ---------------------------------------------------------------------------
 
-// why: guards UNC rejection, safe launch path constraints, named pipe syntax, and pidAlive checks
+// why: catches UNC rejection, safe launch path constraints, named pipe syntax, and pidAlive checks
 test('U6 isUncPath, isSafeLaunchPath, isSafeNamedPipe, and pidAlive enforce path and process safety', () => {
   assert.equal(isUncPath('\\\\server\\share\\file.json'), true);
   assert.equal(isUncPath('//server/share/file.json'), true);
@@ -267,7 +267,7 @@ test('U6 writeStateFileAtomic, readStateFile, removeStateFileIfOwner, and append
   }
 });
 
-// why: guards validateLaunchConfig, writeLaunchConfig, and wmiLaunchPlan against UNC, oversized, and unsafe configs
+// why: catches validateLaunchConfig, writeLaunchConfig, and wmiLaunchPlan against UNC, oversized, and unsafe configs
 test('U6 validateLaunchConfig, writeLaunchConfig, and wmiLaunchPlan reject UNC, oversized, and bad fields', () => {
   const dir = makeTempDir();
   try {
@@ -1024,7 +1024,7 @@ test('U6 createMemoryDaemon live lifecycle: ping, status, inbox_push, recall, dr
 // 8. Fail-Closed Halt-Switch Guard
 // ---------------------------------------------------------------------------
 
-// why: guards daemon dream and createMemoryDaemon fail-closed behavior on active halt-switch.json with zero disk mutation
+// why: catches daemon dream and createMemoryDaemon fail-closed behavior on active halt-switch.json with zero disk mutation
 test('U6 fail-closed halt-switch guard rejects dream with zero disk mutation', async () => {
   const dir = makeTempDir();
   let daemon = null;
@@ -1227,7 +1227,7 @@ test('U6 daemon emits unified single mem:l1_flag event when L1 is at or above 80
 // 10. R1 Security & Worktree Inbox Regression Tests
 // ---------------------------------------------------------------------------
 
-// why: guards IPC dream_now requests from bypassing the daemon's configured halt-switch via req.killOpts override
+// why: catches IPC dream_now requests from bypassing the daemon's configured halt-switch via req.killOpts override
 test('U6 R1-1 IPC dreamNow cannot bypass daemon kill switch via req.killOpts override', async () => {
   const dir = makeTempDir();
   let daemon = null;

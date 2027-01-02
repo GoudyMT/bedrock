@@ -335,7 +335,7 @@ test('memory-feedback foldHomoglyphs normalizes Cyrillic and Greek lookalikes', 
   assert.equal(OUTWARD_ACT_LOOSEN_RE.test(folded), true);
 });
 
-// why: catches false positives or missed directives in strict fast-path regex
+// why: guards rule:security-standards - anchored directive regex matches explicit rules and skips factual statements
 test('memory-feedback STRICT_FAST_PATH_RE matches anchored directives and skips factual statements', () => {
   assert.equal(STRICT_FAST_PATH_RE.test('Rule: always lead with the verdict'), true);
   assert.equal(STRICT_FAST_PATH_RE.test('Never skip tests before commit'), true);

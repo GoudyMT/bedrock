@@ -226,7 +226,7 @@ test('U5 saveDreamSnapshot caps at MAX_DREAM_SNAPSHOTS=5 and restoreDreamSnapsho
 // 5. HMAC Signing & Shelf Integrity / Poison Audit
 // ---------------------------------------------------------------------------
 
-// why: guards L3 HMAC sign/verify against tampering and auditShelfIntegrityAndPoison quarantine of broken seals, secrets, and prompt injections
+// why: catches L3 HMAC sign/verify against tampering and auditShelfIntegrityAndPoison quarantine of broken seals, secrets, and prompt injections
 test('U5 signL3CardRow, verifyL3CardRow, and auditShelfIntegrityAndPoison isolate tampered/poisoned rows', () => {
   const key = crypto.randomBytes(32).toString('hex');
   const otherKey = crypto.randomBytes(32).toString('hex');
@@ -472,7 +472,7 @@ test('U5 runDreamPassV2 compacts L3 disk bytes below 80% with zero active card l
 // 7. Vote/Conflict/L5 Triage, Phrasing Hygiene, Hysteresis, Hash & 3-Way Merge
 // ---------------------------------------------------------------------------
 
-// why: guards vote promotions, security bad-vote protection, L5 nomination caps/leak filtering, and zero silent deletes
+// why: catches vote promotions, security bad-vote protection, L5 nomination caps/leak filtering, and zero silent deletes
 test('U5 runDreamVoteConflictL5Triage promotes confirmed cards, queues security/conflicts, and caps L5 nominees', () => {
   const cards = [
     { id: 'like-up', bucket: 'LIKE', confirmations: 3, cue: 'Prefer compact bullet lists' },
@@ -612,7 +612,7 @@ test('U5 canRewrapTopic, runDreamSmartUnwrap (14d), and runDreamRepackWithHyster
   assert.ok(repack.topicBranches >= 1);
 });
 
-// why: guards fullCardHash key-order determinism and runThreeWayDreamMerge live-wins and security-pin immunity
+// why: catches fullCardHash key-order determinism and runThreeWayDreamMerge live-wins and security-pin immunity
 test('U5 fullCardHash and runThreeWayDreamMerge enforce live-wins and security-pin immunity', () => {
   const h1 = fullCardHash({ b: 2, a: 'hello' });
   const h2 = fullCardHash({ a: 'hello', b: 2 });
@@ -1023,7 +1023,7 @@ test('U5 sanitizeCardForL5, verifyRuleCoverageAcrossLayers, renderL0BootWithStyl
   }
 });
 
-// why: guards assessL1OverflowV2 read-only classification across L0+Guard dedupe, L5 nomination, hot keep, cold move-to-L3, and fail-safe missing baseline
+// why: catches assessL1OverflowV2 read-only classification across L0+Guard dedupe, L5 nomination, hot keep, cold move-to-L3, and fail-safe missing baseline
 test('U5 assessL1OverflowV2 classifies cards read-only without mutating L1 and respects baseline fail-safe', () => {
   const dir = makeTempDir();
   try {
@@ -1179,7 +1179,7 @@ test('U5 R1-1 runDreamPassV2 quarantines tampered and unsigned L3 rows instead o
   }
 });
 
-// why: guards executeDreamPass and runDreamPassV2 fail-closed behavior when kill switch is active with zero disk writes
+// why: catches executeDreamPass and runDreamPassV2 fail-closed behavior when kill switch is active with zero disk writes
 test('U5 R1-2 executeDreamPass and runDreamPassV2 fail closed when kill switch is active without writing disk', () => {
   const dir = makeTempDir();
   try {
