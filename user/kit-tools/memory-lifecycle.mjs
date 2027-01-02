@@ -1106,7 +1106,6 @@ export const DEFAULT_REINFORCEMENT_ALPHA = 0.75;
 export const DEFAULT_DECAY_THRESHOLD = 0.37; // exp(-1) ~= 0.3679 -> unaccessed card decays at t >= baseStabilityDays
 export const DEFAULT_SEARCH_RETENTION_WEIGHT = 0.25;
 export const DEFAULT_CONTRADICTION_DAMPEN_FACTOR = 0.35;
-export const MAX_METRIC_HIT_IDS = 4;
 
 const POLARITY_STOP_WORDS = new Set([
 	'always', 'never', 'avoid', 'forbid', 'forbidden', 'forbids', 'disable', 'disabled',
