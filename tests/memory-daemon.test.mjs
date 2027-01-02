@@ -1221,3 +1221,134 @@ test('U6 daemon emits unified single mem:l1_flag event when L1 is at or above 80
     cleanupDir(dir);
   }
 });
+
+// ---------------------------------------------------------------------------
+// 10. R1 Security & Worktree Inbox Regression Tests
+// ---------------------------------------------------------------------------
+
+// why: proves IPC dream_now requests cannot bypass the daemon's configured halt-switch via req.killOpts override
+test('U6 R1-1 IPC dreamNow cannot bypass daemon kill switch via req.killOpts override', async () => {
+  const dir = makeTempDir();
+  let daemon = null;
+  let client = null;
+  try {
+    const repoDir = path.join(dir, 'repo');
+    const stateFile = path.join(dir, 'run', STATE_FILENAME);
+    const trayPath = path.join(dir, 'run', TRAY_FILENAME);
+    const inboxPath = resolveGraduationInboxPath({ mkRoot: repoDir });
+    const haltSwitchPath = path.join(dir, 'halt-switch.json');
+
+    fs.writeFileSync(
+      haltSwitchPath,
+      `${JSON.stringify({ mode: 'hard', epoch: 1, reason: 'ipc-halt', at: '2027-01-01T00:00:00.000Z' })}\n`,
+      'utf8',
+    );
+
+    const { kitMemDir, l3Path } = seedSignedL3Repo(repoDir, [
+      { id: 'r1-ipc-keep', kind: 'decision', cue: 'Keep active row untouched when halted', tags: ['safety'] },
+      { id: 'r1-ipc-superseded', kind: 'note', cue: 'Must not be compacted when halted', status: 'superseded', tags: ['legacy'] },
+    ]);
+    const l3BytesBefore = fs.readFileSync(l3Path);
+
+    const safeHome = resolveSafeIpcHomeDir();
+    const cleanEnv = makeCleanIpcEnv();
+    const ns = uniqueNs('r1-ipc-halt-bypass');
+
+    daemon = await createMemoryDaemon({
+      mkRoot: repoDir,
+      namespace: ns,
+      stateFile,
+      trayPath,
+      inboxPath,
+      writeState: true,
+      dreamCheckIntervalMs: 0,
+      idleMs: 60_000,
+      killOpts: { killPath: haltSwitchPath },
+      homeDir: safeHome,
+      env: cleanEnv,
+    });
+
+    client = createIpcClient({
+      endpoint: daemon.endpoint,
+      namespace: ns,
+      homeDir: safeHome,
+      env: cleanEnv,
+    });
+
+    const res = await client.dreamNow({
+      manualForce: true,
+      killOpts: { killPath: path.join(dir, 'absent.json') },
+    });
+
+    assert.equal(res.killed, true, 'IPC dreamNow must not bypass daemon halt-switch via req.killOpts');
+    assert.equal(res.ran, false, 'dream cycle must not run when daemon halt-switch is active');
+    assert.equal(res.ok, false, 'dreamNow response must report ok === false when halted');
+    assert.deepEqual(fs.readFileSync(l3Path), l3BytesBefore, 'L3 bytes must remain untouched');
+    assert.equal(fs.existsSync(path.join(kitMemDir, 'dream-state.json')), false, 'dream-state.json must remain absent');
+    const snapsDir = path.join(kitMemDir, DREAM_SNAPSHOTS_DIRNAME);
+    const snapCount = fs.existsSync(snapsDir) ? fs.readdirSync(snapsDir).length : 0;
+    assert.equal(snapCount, 0, 'snapshots directory must have zero snapshots');
+  } finally {
+    if (client) {
+      try { client.close(); } catch {}
+    }
+    resetWarmDaemonClients();
+    await closeDaemonSafe(daemon);
+    cleanupDir(dir);
+  }
+});
+
+// why: verifies resolveGraduationInboxPath and pushGraduationInboxItem handle linked worktrees and non-git directories cleanly
+test('U6 R1-2 resolveGraduationInboxPath handles linked worktrees and non-git directories cleanly', () => {
+  const dir = fs.realpathSync.native(makeTempDir());
+  try {
+    // Case A: linked worktree (.git is a file pointing to commonGit/worktrees/wt1 with commondir ../..)
+    const commonGit = path.join(dir, 'common.git');
+    const wtGitDir = path.join(commonGit, 'worktrees', 'wt1');
+    fs.mkdirSync(wtGitDir, { recursive: true });
+    fs.writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n', 'utf8');
+
+    const wtDir = path.join(dir, 'wt-checkout');
+    fs.mkdirSync(wtDir, { recursive: true });
+    const wtDotGit = path.join(wtDir, '.git');
+    fs.writeFileSync(wtDotGit, `gitdir: ${wtGitDir}\n`, 'utf8');
+
+    const expectedWtInbox = path.join(commonGit, 'kit-memory', 'graduation-inbox.jsonl');
+    const resolvedWtInbox = resolveGraduationInboxPath({ mkRoot: wtDir });
+    assert.equal(resolvedWtInbox, expectedWtInbox);
+
+    const wtPush = pushGraduationInboxItem({
+      id: 'r1-wt-item-1',
+      title: 'Linked worktree graduation item',
+      status: 'ready',
+      taskId: GRADUATION_INBOX_TASK_ID,
+      summary: 'Written under common git dir',
+    }, { mkRoot: wtDir });
+    assert.equal(wtPush.ok, true);
+    assert.equal(wtPush.inboxPath, expectedWtInbox);
+    assert.equal(fs.existsSync(expectedWtInbox), true);
+    assert.equal(fs.lstatSync(wtDotGit).isFile(), true, 'linked worktree .git must remain a file');
+
+    // Case B: non-git directory (no .git present)
+    const plainDir = path.join(dir, 'plain-dir');
+    fs.mkdirSync(plainDir, { recursive: true });
+
+    const expectedPlainInbox = path.join(plainDir, '.kit-memory', 'graduation-inbox.jsonl');
+    const resolvedPlainInbox = resolveGraduationInboxPath({ mkRoot: plainDir });
+    assert.equal(resolvedPlainInbox, expectedPlainInbox);
+
+    const plainPush = pushGraduationInboxItem({
+      id: 'r1-plain-item-1',
+      title: 'Non-git graduation item',
+      status: 'ready',
+      taskId: GRADUATION_INBOX_TASK_ID,
+      summary: 'Written under .kit-memory',
+    }, { mkRoot: plainDir });
+    assert.equal(plainPush.ok, true);
+    assert.equal(plainPush.inboxPath, expectedPlainInbox);
+    assert.equal(fs.existsSync(expectedPlainInbox), true);
+    assert.equal(fs.existsSync(path.join(plainDir, '.git')), false, 'non-git directory must not create .git');
+  } finally {
+    cleanupDir(dir);
+  }
+});
