@@ -372,6 +372,7 @@ test('U6 validateLaunchConfig, writeLaunchConfig, and wmiLaunchPlan reject UNC, 
 test('U6 resolveGraduationInboxPath, listGraduationInboxItems, pushGraduationInboxItem, popGraduationInboxItem', () => {
   const dir = makeTempDir();
   try {
+    fs.mkdirSync(path.join(dir, '.git'), { recursive: true });
     const defaultPath = resolveGraduationInboxPath({ mkRoot: dir });
     const expectedDefault = path.join(path.resolve(dir), '.git', 'kit-memory', 'graduation-inbox.jsonl');
     assert.equal(defaultPath, expectedDefault);
