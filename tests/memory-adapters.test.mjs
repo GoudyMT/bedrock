@@ -578,9 +578,9 @@ test('all 5 adapters stay <= 150 LOC and surface Turn-0 badge strip and Turn-1 s
 		assert.match(text, /^[\x09\x0a\x20-\x7e]*$/, `${name}.mjs must be pure ASCII`);
 	}
 
-	// Write valid HMAC-signed Turn-0 badge feed + daemon status feed.
-	const badgeRow = contracts.signMemoryRow({ v: 1, badge: '[mem:feed +1]', at: new Date().toISOString() }, key);
-	const daemonRow = contracts.signMemoryRow({ v: 1, state: 'ok', at: new Date().toISOString() }, key);
+	// Write valid HMAC-signed Turn-0 badge feed + daemon status feed with required purpose fields.
+	const badgeRow = contracts.signMemoryRow({ v: 1, p: core.MEM_BADGE_PURPOSE, badge: '[mem:feed +1]', at: new Date().toISOString() }, key);
+	const daemonRow = contracts.signMemoryRow({ v: 1, p: core.MEM_DAEMON_STATUS_PURPOSE, state: 'ok', at: new Date().toISOString() }, key);
 	fs.writeFileSync(path.join(memDir, core.MEM_BADGES_FEED_FILE), `${JSON.stringify(badgeRow)}\n`);
 	fs.writeFileSync(path.join(memDir, core.MEM_DAEMON_STATUS_FILE), `${JSON.stringify(daemonRow)}\n`);
 
@@ -638,11 +638,10 @@ test('all 5 adapters stay <= 150 LOC and surface Turn-0 badge strip and Turn-1 s
 				assert.equal(okRes.output.sealCheck.rev, 11, `${name} output.sealCheck.rev`);
 			}
 
-			// Tamper rotation-seal.json -> Turn-1 prompt surfaces DRIFT cleanly.
-			const sealPath = path.join(memDir, core.ROTATION_SEAL_FILE);
-			const rawSeal = JSON.parse(fs.readFileSync(sealPath, 'utf8').trim());
-			rawSeal.trayBookmark = 9999;
-			fs.writeFileSync(sealPath, `${JSON.stringify(rawSeal)}\n`);
+			// Turn-1 consumed the per-session seal file; write a tampered copy back to test DRIFT cleanly.
+			assert.equal(fs.existsSync(compact.sealPath), false, `${name} Turn-1 must consume per-session seal`);
+			const rawSeal = { ...compact.seal, trayBookmark: 9999 };
+			fs.writeFileSync(compact.sealPath, `${JSON.stringify(rawSeal)}\n`);
 
 			const driftRes = fn(
 				{

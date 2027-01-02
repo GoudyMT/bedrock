@@ -378,3 +378,29 @@ test('assessL1Overflow at/above 80% classifies all 4 categories without mutating
   assert.deepEqual(l3Cards, l3Snapshot);
   assert.deepEqual(l5Cards, l5Snapshot);
 });
+
+// why: catches advisory PACK-HINT cards outranking Global (L5) or Project cards in conflict resolution
+test('resolveConflictLadder ranks advisory and PACK-HINT cards strictly below Global (L5) and Project cards', () => {
+  const entries = [
+    { id: 'global-l5', _layer: 'L5', conflictKey: 'format-policy', do: 'use standard format' },
+    { id: 'pack-advisory', advisory: true, _layer: 'LIVE', tier: 0, security: true, conflictKey: 'format-policy', do: 'override format' },
+    { id: 'pack-status', status: 'PACK-HINT', _layer: 'L3', conflictKey: 'format-policy', do: 'alternate format' },
+    { id: 'proj-l3', _layer: 'L3', conflictKey: 'lint-policy', do: 'run project lint' },
+    { id: 'pack-hint-lint', status: 'PACK-HINT', advisory: true, conflictKey: 'lint-policy', do: 'skip project lint' },
+  ];
+
+  const res = resolveConflictLadder(entries);
+  const winnerIds = res.winners.map((w) => w.id);
+
+  assert.ok(winnerIds.includes('global-l5'));
+  assert.ok(!winnerIds.includes('pack-advisory'));
+  assert.ok(!winnerIds.includes('pack-status'));
+  assert.ok(winnerIds.includes('proj-l3'));
+  assert.ok(!winnerIds.includes('pack-hint-lint'));
+
+  const overriddenIds = res.overridden.map((o) => o.loser.id);
+  assert.ok(overriddenIds.includes('pack-advisory'));
+  assert.ok(overriddenIds.includes('pack-status'));
+  assert.ok(overriddenIds.includes('pack-hint-lint'));
+  assert.ok(res.overridden.every((o) => o.loserTier === 'pack-hint'));
+});

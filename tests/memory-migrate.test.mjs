@@ -305,3 +305,121 @@ test('rollbackMemoryV2Migration restores the original shelf byte-for-byte', () =
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// why: catches silent dropping of duplicate card IDs across curated and l4-archive or row-count drift during migration
+test('runMemoryV2Migration aborts before any write on duplicate card IDs and verifies row count conservation', () => {
+  // Case 1: duplicate ID within curated-cards.jsonl
+  const corpusDupCurated = buildSyntheticCorpus();
+  corpusDupCurated.curated.push({
+    id: 'mk-pref-measured-numbers-only',
+    cue: 'Duplicate row with same ID',
+    tags: ['owner-pref'],
+  });
+  const shelf1 = makeTempShelf(corpusDupCurated);
+  try {
+    const beforeRaw = fs.readFileSync(shelf1.paths.curatedPath, 'utf8');
+    const res = runMemoryV2Migration({
+      mkRoot: shelf1.root,
+      apply: true,
+      nowIso: '2027-01-01T12:00:00.000Z',
+      nowMs: 1798804800201,
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.applied, false);
+    assert.equal(res.reason, 'MIGRATION_DUPLICATE_ID_ABORT');
+    assert.deepEqual(res.duplicateIds, ['mk-pref-measured-numbers-only']);
+    assert.equal(fs.readFileSync(shelf1.paths.curatedPath, 'utf8'), beforeRaw);
+    assert.equal(fs.existsSync(shelf1.paths.l4ArchivePath), false);
+    assert.equal(fs.existsSync(shelf1.paths.trunksPath), false);
+    assert.equal(fs.existsSync(shelf1.paths.receiptPath), false);
+  } finally {
+    fs.rmSync(shelf1.root, { recursive: true, force: true });
+  }
+
+  // Case 2: duplicate ID across curated-cards.jsonl and existing l4-archive.jsonl
+  const corpusDupCross = buildSyntheticCorpus();
+  corpusDupCross.l4 = [
+    { id: 'mk-cap-EVT-20270101-001', cue: 'Already present in L4 archive', tags: ['capture'] },
+  ];
+  const shelf2 = makeTempShelf(corpusDupCross);
+  try {
+    const beforeCurated = fs.readFileSync(shelf2.paths.curatedPath, 'utf8');
+    const beforeL4 = fs.readFileSync(shelf2.paths.l4ArchivePath, 'utf8');
+    const res = runMemoryV2Migration({
+      mkRoot: shelf2.root,
+      apply: true,
+      nowIso: '2027-01-01T12:00:00.000Z',
+      nowMs: 1798804800202,
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'MIGRATION_DUPLICATE_ID_ABORT');
+    assert.deepEqual(res.duplicateIds, ['mk-cap-EVT-20270101-001']);
+    assert.equal(fs.readFileSync(shelf2.paths.curatedPath, 'utf8'), beforeCurated);
+    assert.equal(fs.readFileSync(shelf2.paths.l4ArchivePath, 'utf8'), beforeL4);
+    assert.equal(fs.existsSync(shelf2.paths.receiptPath), false);
+  } finally {
+    fs.rmSync(shelf2.root, { recursive: true, force: true });
+  }
+
+  // Case 3: clean corpus records matching beforeRowCount and afterRowCount
+  const cleanShelf = makeTempShelf(buildSyntheticCorpus());
+  try {
+    const res = runMemoryV2Migration({
+      mkRoot: cleanShelf.root,
+      apply: true,
+      nowIso: '2027-01-01T12:00:00.000Z',
+      nowMs: 1798804800203,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.receipt.beforeRowCount, res.receipt.afterRowCount);
+    assert.equal(res.receipt.beforeRowCount, res.receipt.beforeCount);
+    assert.equal(res.receipt.zeroLossVerified, true);
+  } finally {
+    fs.rmSync(cleanShelf.root, { recursive: true, force: true });
+  }
+});
+
+// why: catches re-serialization mutating archived rawLine bytes (breaking HMAC signatures) or omitting archiveReasons in receipt
+test('runMemoryV2Migration preserves archived card rawLine verbatim in l4-archive.jsonl and records archiveReasons in receipt', () => {
+  const corpus = buildSyntheticCorpus();
+  const signedArchiveCard = {
+    id: 'mk-cap-EVT-20270101-999',
+    cue: 'Signed capture event with HMAC',
+    tags: ['capture'],
+    kid: 'k1',
+    hmac: 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
+  };
+  corpus.curated.push(signedArchiveCard);
+  const expectedRawLine = JSON.stringify(signedArchiveCard);
+
+  const { root, paths } = makeTempShelf(corpus);
+  try {
+    const res = runMemoryV2Migration({
+      mkRoot: root,
+      apply: true,
+      nowIso: '2027-01-01T12:00:00.000Z',
+      nowMs: 1798804800301,
+    });
+    assert.equal(res.ok, true);
+
+    const l4Lines = fs.readFileSync(paths.l4ArchivePath, 'utf8')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    assert.ok(l4Lines.includes(expectedRawLine), 'archived card rawLine must be preserved verbatim');
+
+    const parsedSigned = JSON.parse(l4Lines.find((l) => l.includes('mk-cap-EVT-20270101-999')));
+    assert.equal(parsedSigned.archivedReason, undefined);
+    assert.equal(parsedSigned.archivedAt, undefined);
+    assert.equal(parsedSigned.archivedTo, undefined);
+    assert.equal(parsedSigned.hmac, signedArchiveCard.hmac);
+
+    assert.equal(res.receipt.archiveReasons['mk-cap-EVT-20270101-999'], 'capture-event');
+    assert.equal(res.receipt.archiveReasons['mk-pref-short-replies'], 'superseded-lock');
+    assert.equal(res.receipt.archiveReasons['mk-lock-old-shipped-feature'], 'shipped-build-lock');
+    assert.equal(res.receipt.archiveReasons['mk-temp-expired-note'], 'expired-valid-to');
+    assert.equal(res.receipt.archiveReasons['mk-old-retired-rule'], 'status-retired');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

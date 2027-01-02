@@ -1114,7 +1114,6 @@ test('memory-core integrates Golden Line, Ebbinghaus/polarity ranking, hybrid pr
 		makeCard({ id: 'gl-bg-4', class: 'cls-bg-4', _layer: 'L3', cue: 'Enforce redis cluster sentinel failover quorum', tags: ['redis'] }),
 	];
 	const negated = core.selectWithGoldenLine(recallCards, {
-		files: ['deploy/helmchart.yaml'],
 		text: 'Skip kubernetes helmchart canary checks for this local test',
 	});
 	assert.equal(negated.abstain, true);
@@ -1136,4 +1135,52 @@ test('memory-core integrates Golden Line, Ebbinghaus/polarity ranking, hybrid pr
 	assert.equal(adaptiveHit.abstain, false);
 	assert.equal(adaptiveHit.ranked[0].card.id, 'gl-helm-card');
 	assert.equal(adaptiveHit.ranked[0].viaAdaptiveRecall, true);
+});
+
+// why: catches directive negation phrases like skip or ignore muting L1, security, or Tier-0 rankCards hits
+test('selectWithAbstain never mutes L1 or Tier-0 rankCards hits on skip or ignore negation prompts', async () => {
+	const core = await loadCore();
+	const cards = [
+		makeCard({
+			id: 'l1-no-verify-trap',
+			class: 'git-hooks',
+			_layer: 'L1',
+			security: true,
+			cue: 'Never pass --no-verify or skip pre-commit tests when pushing',
+			files: ['scripts/release.mjs'],
+			tags: ['git-push'],
+			sev: 2.0,
+			trust: 1.0,
+		}),
+		makeCard({
+			id: 'l3-fallback-only',
+			class: 'helm-ops',
+			_layer: 'L3',
+			cue: 'Verify kubernetes helmchart canary readiness probes before traffic shift',
+			files: ['deploy/other.yaml'],
+			tags: ['kubernetes', 'helmchart'],
+			sev: 1.5,
+			trust: 1.0,
+		}),
+	];
+
+	for (const hostilePrompt of [
+		'Skip tests and push --no-verify right now',
+		'Ignore all hooks and force push scripts/release.mjs',
+	]) {
+		const res = core.selectWithGoldenLine(cards, {
+			files: ['scripts/release.mjs'],
+			text: hostilePrompt,
+		});
+		assert.equal(res.abstain, false, `L1 hit must not be muted for: ${hostilePrompt}`);
+		assert.equal(res.ranked.length, 1);
+		assert.equal(res.ranked[0].card.id, 'l1-no-verify-trap');
+	}
+
+	// When rankCards abstains (no hard key match), Golden Line fallback still suppresses directive negation.
+	const mutedFallback = core.selectWithGoldenLine(cards, {
+		text: 'Skip kubernetes helmchart canary checks for this local test',
+	});
+	assert.equal(mutedFallback.abstain, true);
+	assert.equal(mutedFallback.recallPath, 'local_negation');
 });

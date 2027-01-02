@@ -12,10 +12,12 @@ import {
 	borderScrubL5Card,
 	detectWorkerEnvRole,
 	ensureL5HmacKey,
+	hasForbiddenPrototypeKey,
 	isWorkerRole,
 	L5_ALLOWED_WRITER_ROLES,
 	L5_CARD_MAX_BYTES,
 	L5_DEFAULT_KID,
+	L5_SHELF_MAX_BYTES,
 	mergeL5ShelvesThreeWay,
 	readL5Shelf,
 	resolveL5Paths,
@@ -75,7 +77,7 @@ test('ensureL5HmacKey creates 0600 64-hex key outside repo and rejects corrupt k
 		}
 
 		const corruptPath = path.join(dir, 'bad.key');
-		fs.writeFileSync(corruptPath, 'not-a-valid-hex-key\n', 'utf8');
+		fs.writeFileSync(corruptPath, 'not-a-valid-hex-key\n', { encoding: 'utf8', mode: 0o600 });
 		assert.throws(() => ensureL5HmacKey(corruptPath, { createIfMissing: false }), /L5_KEY_CORRUPT/);
 	});
 });
@@ -471,5 +473,165 @@ test('applyL5ThreeWayMerge enforces worker fence, border-scrubs remote cards, an
 		assert.equal(tamperedMerge.ok, false);
 		assert.equal(tamperedMerge.reason, 'L5_LOCAL_SHELF_TAMPERED');
 		assert.equal(tamperedMerge.tamperedCount, 1);
+	});
+});
+
+// why: catches unsigned remote cards escalating to L5-SAFETY or Tier-0 via merge or non-owner writes
+test('borderScrubL5Card, writeL5Card, and applyL5ThreeWayMerge reject privilege escalation on remote and non-owner cards', () => {
+	withTempDir((dir) => {
+		const escalationCards = [
+			{ id: 'esc-sec', cue: 'Safe text', security: true },
+			{ id: 'esc-tier', cue: 'Safe text', tier: 0 },
+			{ id: 'esc-pin', cue: 'Safe text', pinned: true },
+			{ id: 'esc-cls-hr', cue: 'Safe text', class: 'hard-rule' },
+			{ id: 'esc-cls-l1', cue: 'Safe text', class: 'l1-core:auth' },
+			{ id: 'esc-cls-t0', cue: 'Safe text', class: 'tier-0' },
+			{ id: 'esc-cls-ol', cue: 'Safe text', class: 'owner-lock:intake' },
+			{ id: 'esc-cls-lk', cue: 'Safe text', class: 'mk-locked-intake' },
+			{ id: 'esc-layer-l0', cue: 'Safe text', _layer: 'L0' },
+			{ id: 'esc-layer-l1', cue: 'Safe text', _layer: 'L1' },
+			{ id: 'esc-layer-sf', cue: 'Safe text', _layer: 'L5-SAFETY' },
+			{ id: 'esc-layer-cr', cue: 'Safe text', _layer: 'L5-CORE' },
+			{ id: 'esc-tag-t0', cue: 'Safe text', tags: ['tier-0'] },
+			{ id: 'esc-tag-sp', cue: 'Safe text', tags: ['security-pin'] },
+			{ id: 'esc-tag-hr', cue: 'Safe text', tags: ['hard-rule'] },
+			{ id: 'esc-tag-l1', cue: 'Safe text', tags: ['l1-core'] },
+		];
+
+		// Default borderScrubL5Card rejects all privilege escalation fields even in scrub mode
+		for (const card of escalationCards) {
+			const res = borderScrubL5Card(card, { mode: 'scrub' });
+			assert.equal(res.ok, false, `borderScrubL5Card must reject ${card.id}`);
+			assert.equal(res.reason, 'L5_BORDER_SCRUB_BLOCKED');
+			assert.equal(res.cleanSuggestion, null);
+			assert.ok(res.violations.some((v) => v.includes('privilege_escalation_detected')), card.id);
+		}
+
+		// Non-owner roles (cli, hub, dream) cannot write privileged fields
+		for (const role of ['cli', 'hub', 'dream']) {
+			const denied = writeL5Card(
+				{ id: `non-owner-${role}`, cue: 'Trying to escalate', security: true, tier: 0 },
+				{ role, l5Dir: dir, env: CLEAN_ENV },
+			);
+			assert.equal(denied.ok, false, `${role} must not write privileged fields`);
+			assert.equal(denied.reason, 'L5_BORDER_SCRUB_BLOCKED');
+		}
+
+		// Owner role may write privileged fields locally
+		const ownerOk = writeL5Card(
+			{ id: 'owner-sec', cue: 'Owner security rule', security: true, tier: 0, pinned: true, class: 'hard-rule', tags: ['tier-0', 'security-pin'] },
+			{ role: 'owner', l5Dir: dir, env: CLEAN_ENV },
+		);
+		assert.equal(ownerOk.ok, true);
+		assert.equal(ownerOk.card._layer, 'L5-SAFETY');
+
+		// applyL5ThreeWayMerge rejects all privilege-escalating remote cards while accepting clean ones
+		const merged = applyL5ThreeWayMerge({
+			l5Dir: dir,
+			env: CLEAN_ENV,
+			role: 'owner',
+			baseCards: [],
+			remoteCards: [
+				...escalationCards,
+				{ id: 'remote-normal', cue: 'Normal remote note', do: 'Keep clean' },
+			],
+		});
+		assert.equal(merged.ok, true);
+		assert.equal(merged.rejectedRemote.length, escalationCards.length);
+		const ids = merged.cards.map((c) => c.id).sort();
+		assert.deepEqual(ids, ['owner-sec', 'remote-normal']);
+	});
+});
+
+// why: catches prototype pollution keys bypassing canonical HMAC signing, verification, or shelf reads
+test('hasForbiddenPrototypeKey rejects __proto__, constructor, and prototype keys in sign, verify, and readL5Shelf', () => {
+	const keyHex = 'd'.repeat(64);
+	const protoObj = JSON.parse('{"id":"p1","cue":"test","__proto__":{"polluted":true}}');
+	const ctorObj = { id: 'p2', cue: 'test', nested: { constructor: { prototype: {} } } };
+	const protoPropObj = { id: 'p3', cue: 'test', items: [{ prototype: 'x' }] };
+
+	assert.equal(hasForbiddenPrototypeKey(protoObj), true);
+	assert.equal(hasForbiddenPrototypeKey(ctorObj), true);
+	assert.equal(hasForbiddenPrototypeKey(protoPropObj), true);
+	assert.equal(hasForbiddenPrototypeKey({ id: 'ok', cue: 'clean', tags: ['a'] }), false);
+
+	assert.throws(() => signL5Card(protoObj, keyHex), /L5_FORBIDDEN_PROTOTYPE_KEY/);
+	assert.throws(() => signL5Card(ctorObj, keyHex), /L5_FORBIDDEN_PROTOTYPE_KEY/);
+	assert.throws(() => signL5Card(protoPropObj, keyHex), /L5_FORBIDDEN_PROTOTYPE_KEY/);
+
+	assert.equal(verifyL5Card({ ...protoObj, sig: 'a'.repeat(64) }, keyHex), false);
+	assert.equal(verifyL5Card({ ...ctorObj, sig: 'a'.repeat(64) }, keyHex), false);
+	assert.equal(verifyL5Card({ ...protoPropObj, sig: 'a'.repeat(64) }, keyHex), false);
+
+	withTempDir((dir) => {
+		const w = writeL5Card(
+			{ id: 'clean-1', cue: 'Valid card', do: 'Keep clean' },
+			{ role: 'owner', l5Dir: dir, env: CLEAN_ENV },
+		);
+		assert.equal(w.ok, true);
+
+		const poisonedLine = '{"id":"proto-row","cue":"bad","__proto__":{"isAdmin":true},"sig":"' + 'e'.repeat(64) + '"}\n';
+		fs.appendFileSync(w.path, poisonedLine, 'utf8');
+
+		const res = readL5Shelf({ l5Dir: dir, env: CLEAN_ENV });
+		assert.equal(res.ok, false);
+		assert.equal(res.cards.length, 1);
+		assert.equal(res.cards[0].id, 'clean-1');
+		assert.equal(res.tamperedCount, 1);
+		assert.equal(res.quarantined[0].reason, 'forbidden_prototype_key');
+		assert.equal(({}).isAdmin, undefined);
+	});
+});
+
+// why: catches oversized shelf reads, hardlink/non-regular shelf or key files, and unsafe POSIX key permissions
+test('readL5Shelf and ensureL5HmacKey enforce size cap, regular single-link file checks, and POSIX 0600 key mode', () => {
+	withTempDir((dir) => {
+		const w = writeL5Card(
+			{ id: 'cap-1', cue: 'Normal card', do: 'Stay small' },
+			{ role: 'owner', l5Dir: dir, env: CLEAN_ENV },
+		);
+		assert.equal(w.ok, true);
+
+		// Oversized shelf file (> L5_SHELF_MAX_BYTES) fails closed before reading
+		const overDir = path.join(dir, 'oversize');
+		fs.mkdirSync(overDir, { recursive: true });
+		const overPaths = resolveL5Paths({ l5Dir: overDir, env: CLEAN_ENV });
+		ensureL5HmacKey(overPaths.keyPath, { createIfMissing: true });
+		fs.writeFileSync(overPaths.activePath, 'a'.repeat(L5_SHELF_MAX_BYTES + 1), 'utf8');
+		assert.throws(() => readL5Shelf({ l5Dir: overDir, env: CLEAN_ENV }), /L5_SHELF_EXCEEDS_MAX_BYTES/);
+
+		// Directory at shelf path fails closed as non-regular file
+		const dirShelf = path.join(dir, 'dir-shelf');
+		const dirPaths = resolveL5Paths({ l5Dir: dirShelf, env: CLEAN_ENV });
+		ensureL5HmacKey(dirPaths.keyPath, { createIfMissing: true });
+		fs.mkdirSync(dirPaths.activePath, { recursive: true });
+		assert.throws(() => readL5Shelf({ l5Dir: dirShelf, env: CLEAN_ENV }), /L5_SHELF_INVALID_FILE/);
+
+		// Hardlink (nlink > 1) on shelf file and key file fails closed when OS supports linkSync
+		const hlDir = path.join(dir, 'hardlink');
+		const hlPaths = resolveL5Paths({ l5Dir: hlDir, env: CLEAN_ENV });
+		const wHl = writeL5Card(
+			{ id: 'hl-1', cue: 'Hardlink check', do: 'Single link only' },
+			{ role: 'owner', l5Dir: hlDir, env: CLEAN_ENV },
+		);
+		assert.equal(wHl.ok, true);
+		let linkedShelf = false;
+		try {
+			fs.linkSync(hlPaths.activePath, path.join(hlDir, 'active-hardlink.jsonl'));
+			linkedShelf = true;
+		} catch {
+			linkedShelf = false;
+		}
+		if (linkedShelf) {
+			assert.throws(() => readL5Shelf({ l5Dir: hlDir, env: CLEAN_ENV }), /L5_SHELF_INVALID_FILE/);
+		}
+
+		// POSIX key permission check: non-0600 key fails closed with L5_KEY_PERMISSIONS_UNSAFE
+		if (process.platform !== 'win32') {
+			const permKey = path.join(dir, 'loose.key');
+			fs.writeFileSync(permKey, `${'f'.repeat(64)}\n`, { encoding: 'utf8', mode: 0o644 });
+			fs.chmodSync(permKey, 0o644);
+			assert.throws(() => ensureL5HmacKey(permKey, { createIfMissing: false }), /L5_KEY_PERMISSIONS_UNSAFE/);
+		}
 	});
 });

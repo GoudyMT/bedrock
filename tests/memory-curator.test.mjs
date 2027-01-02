@@ -1083,6 +1083,42 @@ test('scrubPayloadForCloud scrubs outbound payloads and fails closed on private 
 	assert.equal(cycRes.reason, 'FAIL_CLOSED_ERROR');
 });
 
+// why: catches wrapped, array-nested, shadowed, or toJSON-smuggled L1 records escaping local-only cloud blocking
+test('scrubPayloadForCloud recursively blocks wrapped, array, lowercase, and shadowed L1 payloads fail-closed', async () => {
+	const mod = await import('../user/kit-tools/memory-curator.mjs');
+
+	const l1Cases = [
+		['shadowed _layer L1 with layer L3', { id: 'sh-1', _layer: 'L1', layer: 'L3', text: 'Owner trap' }],
+		['shadowed lowercase _layer l1 with layer L3', { id: 'sh-2', _layer: 'l1', layer: 'L3', text: 'Owner trap' }],
+		['top-level array with L1 item', [{ id: 'a-1', layer: 'L3', text: 'ok' }, { id: 'a-2', _layer: 'L1', text: 'local' }]],
+		['wrapped nested items array', { batch: { items: [{ meta: { layer: 'l1' }, text: 'nested local' }] } }],
+		['deeply nested object with _layer L1', { outer: { inner: { card: { _layer: 'L1', layer: 'L2', cue: 'never cloud' } } } }],
+		['toJSON smuggling L1 layer', { id: 'tj-1', layer: 'L3', toJSON() { return { id: 'tj-1', _layer: 'L1', text: 'smuggled' }; } }],
+	];
+
+	for (const [label, payload] of l1Cases) {
+		const res = mod.scrubPayloadForCloud(payload);
+		assert.equal(res.ok, false, `must block ${label}`);
+		assert.equal(res.blocked, true, label);
+		assert.equal(res.reason, 'BLOCKED_L1_LOCAL_ONLY', `expected BLOCKED_L1_LOCAL_ONLY for ${label}, got ${res.reason}`);
+		assert.deepEqual(res.remainingSecrets, ['L1_NEVER_CLOUD'], label);
+		assert.equal(res.serialized, null, label);
+	}
+
+	// Cyclic object carrying a nested L1 card must still fail closed with BLOCKED_L1_LOCAL_ONLY without hanging.
+	const cyclicL1 = { id: 'cyc-l1', items: [{ _layer: 'L1', layer: 'L3', text: 'trap' }] };
+	cyclicL1.self = cyclicL1;
+	const cycL1Res = mod.scrubPayloadForCloud(cyclicL1);
+	assert.equal(cycL1Res.ok, false);
+	assert.equal(cycL1Res.blocked, true);
+	assert.equal(cycL1Res.reason, 'BLOCKED_L1_LOCAL_ONLY');
+
+	// Clean nested L3 payload still passes.
+	const cleanNested = mod.scrubPayloadForCloud({ batch: { items: [{ _layer: 'L3', layer: 'L3', text: 'Normalize CRLF before hashing' }] } });
+	assert.equal(cleanNested.ok, true);
+	assert.equal(cleanNested.blocked, false);
+});
+
 // why: catches createMemoryCurator violating local-only zero-cloud guarantees or breaking hybrid pre-cloud scrub, fallback, and pending queue behavior
 test('createMemoryCurator enforces local-only zero-cloud NREM fallback and hybrid fail-closed pre-cloud scrub + provider fallback', async () => {
 	const mod = await import('../user/kit-tools/memory-curator.mjs');

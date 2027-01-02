@@ -848,3 +848,75 @@ test('U4 memory-lifecycle.mjs polarity contradiction dampening suppresses older 
 	assert.equal(applied.ranked[1].contradictedBy, 'c-new');
 	assert.equal(applied.ranked[1].score, 3.5);
 });
+
+// why: catches security or tier-0 cards losing immutability, decaying under Ebbinghaus retention, or getting dampened by polarity contradiction
+test('isImmutableCoreCard protects security and tier-0 cards from Ebbinghaus decay and polarity dampening', async () => {
+	const mod = await loadLifecycle();
+	const oldIso = '2026-01-01T00:00:00.000Z';
+	const nowIso = '2026-04-01T00:00:00.000Z';
+
+	const secCard = {
+		id: 'c-sec-1',
+		_layer: 'L3',
+		kind: 'recipe',
+		class: 'app:sec',
+		cue: 'Always verify HMAC signatures before loading cards',
+		tags: ['hmac'],
+		security: true,
+		recordedAt: oldIso,
+	};
+	const tier0Card = {
+		id: 'c-tier0-1',
+		_layer: 'L3',
+		kind: 'recipe',
+		class: 'app:t0',
+		cue: 'Always verify HMAC signatures before loading cards',
+		tags: ['hmac'],
+		tier: 0,
+		recordedAt: oldIso,
+	};
+	const newerContradiction = {
+		id: 'c-contra-1',
+		_layer: 'L3',
+		kind: 'recipe',
+		class: 'app:sec',
+		cue: 'Never verify HMAC signatures before loading cards',
+		tags: ['hmac'],
+		recordedAt: '2026-03-01T00:00:00.000Z',
+	};
+
+	// Immutability, protection, and decay exemption flags
+	assert.equal(mod.isImmutableCoreCard(secCard), true);
+	assert.equal(mod.isProtectedCard(secCard), true);
+	assert.equal(mod.isDecayExemptCard(secCard), true);
+
+	assert.equal(mod.isImmutableCoreCard(tier0Card), true);
+	assert.equal(mod.isProtectedCard(tier0Card), true);
+	assert.equal(mod.isDecayExemptCard(tier0Card), true);
+
+	// Non-zero tier without security remains mutable
+	assert.equal(mod.isImmutableCoreCard({ id: 'c-t2', _layer: 'L3', kind: 'recipe', class: 'app:x', tier: 2 }), false);
+
+	// Ebbinghaus retention stays 1.0 and non-decayed
+	const secRet = mod.computeEbbinghausRetention(secCard, nowIso);
+	assert.equal(secRet.exempt, true);
+	assert.equal(secRet.retention, 1);
+	assert.equal(secRet.decayed, false);
+
+	const t0Ret = mod.computeEbbinghausRetention(tier0Card, nowIso);
+	assert.equal(t0Ret.exempt, true);
+	assert.equal(t0Ret.retention, 1);
+	assert.equal(t0Ret.decayed, false);
+
+	// Polarity contradiction dampening must not dampen security or tier-0 cards
+	const detected = mod.detectPolarityContradictions([secCard, tier0Card, newerContradiction]);
+	assert.equal(detected.has('c-sec-1'), false);
+	assert.equal(detected.has('c-tier0-1'), false);
+
+	const applied = mod.applyPolarityContradictionDampening([
+		{ card: secCard, score: 10.0 },
+		{ card: tier0Card, score: 9.0 },
+		{ card: newerContradiction, score: 8.0 },
+	]);
+	assert.deepEqual(applied.dampenedIds, []);
+});

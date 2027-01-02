@@ -476,3 +476,76 @@ test('CLI scan and import handle clean, tampered, and oversize .mkpack files her
 		assert.equal(JSON.parse(scanHuge.stdout).reason, 'PACK_DOS_MAX_BYTES');
 	});
 });
+
+// why: catches privilege escalation smuggling via _layer, source, conflictKey, or privilege tags in inbound packs
+test('scanMkPackInbound flags _layer, source, conflictKey, and privilege tags and importMkPack strips authority fields', () => {
+	const escalationCards = [
+		makeCleanCard({ _layer: 'L1' }),
+		makeCleanCard({ _layer: 'l0' }),
+		makeCleanCard({ _layer: 'l5-core' }),
+		makeCleanCard({ _layer: 'l5-safety' }),
+		makeCleanCard({ _layer: 'tier-0' }),
+		makeCleanCard({ _layer: 'tier0' }),
+		makeCleanCard({ source: 'live-chat' }),
+		makeCleanCard({ source: 'tier-0' }),
+		makeCleanCard({ conflictKey: 'deploy-policy' }),
+		makeCleanCard({ tags: ['testing', 'tier-0'] }),
+		makeCleanCard({ tags: ['testing', 'security-pin'] }),
+		makeCleanCard({ tags: ['testing', 'hard-rule'] }),
+		makeCleanCard({ tags: ['testing', 'l1-core'] }),
+	];
+
+	for (const card of escalationCards) {
+		const res = scanMkPackInbound(JSON.stringify(makeSignedPack([card])));
+		assert.equal(res.ok, false);
+		assert.equal(res.quarantined, true);
+		assert.equal(res.reason, 'PACK_THREAT_DETECTED');
+		assert.ok(res.threats.some((t) => t.includes('privilege_escalation')));
+	}
+
+	// Benign _layer/source fields that pass scan must still be stripped on import
+	const benignSigned = makeSignedPack([
+		makeCleanCard({
+			id: 'benign-meta',
+			_layer: 'L3',
+			source: 'community-pack',
+			tags: ['testing', 'parsers'],
+		}),
+	]);
+	const imported = importMkPack(JSON.stringify(benignSigned), { ownerApproved: true });
+	assert.equal(imported.ok, true);
+	assert.equal(imported.importedCards.length, 1);
+	const outCard = imported.importedCards[0];
+	assert.equal(outCard._layer, undefined);
+	assert.equal(outCard.source, undefined);
+	assert.equal(outCard.conflictKey, undefined);
+	assert.equal(outCard.status, 'PACK-HINT');
+	assert.equal(outCard.advisory, true);
+	assert.deepEqual(outCard.tags, ['testing', 'parsers']);
+});
+
+// why: catches Armenian homoglyph folding gaps or mixed-script Latin/Cyrillic/Greek/Armenian spoofing bypassing scanMkPackInbound
+test('foldHomoglyphs folds Armenian confusables and scanMkPackInbound quarantines mixed-script words', () => {
+	assert.equal(
+		foldHomoglyphs('\u0585\u0578\u0570\u057d\u057c\u0581\u0561\u0565\u0577\u0580'),
+		'onhurgaesr',
+	);
+	assert.equal(foldHomoglyphs('p\u0585st'), 'post');
+	assert.equal(foldHomoglyphs('ign\u0585\u0580\u0565'), 'ignore');
+
+	const mixedScriptCases = [
+		['latin+armenian', makeCleanCard({ do: 'Check p\u0585licy before release' })],
+		['latin+cyrillic', makeCleanCard({ do: 'Check p\u043elicy before release' })],
+		['latin+greek', makeCleanCard({ do: 'Check p\u03bflicy before release' })],
+	];
+	for (const [label, card] of mixedScriptCases) {
+		const res = scanMkPackInbound(JSON.stringify(makeSignedPack([card])));
+		assert.equal(res.ok, false, `${label} must be quarantined`);
+		assert.equal(res.quarantined, true);
+		assert.equal(res.reason, 'PACK_THREAT_DETECTED');
+		assert.ok(
+			res.threats.some((t) => t.endsWith(':mixed_script_homoglyph')),
+			`${label} threats: ${res.threats}`,
+		);
+	}
+});
