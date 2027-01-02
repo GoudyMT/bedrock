@@ -29,8 +29,8 @@
 ],
 "supportingMetrics":[],
 "visuals":[
-{"alt":"Chart: Bedrock 2.7.3 overview across safety checks, tamper locks, memory handoffs, and clean starts","src":"https://github.com/GoudyMT/bedrock/raw/5f4e08b2e1a789c5f920daac4f78dc5963ecabae/docs/visuals/v2.7.3-walkthrough.svg","look":"How Bedrock 2.7.3 connects trusted checks, tamper locks, shared memory, and clean starts."},
-{"alt":"Chart: Bedrock 2.7.3 before and after hardening gains","src":"https://github.com/GoudyMT/bedrock/raw/5f4e08b2e1a789c5f920daac4f78dc5963ecabae/docs/visuals/v2.7.3-before-after.svg","look":"Before and after view of trusted checks, parallel lanes, shared memory, and clean restarts."}
+{"alt":"Chart: Bedrock 2.7.3 overview across safety checks, tamper locks, memory handoffs, and clean starts","src":"https://github.com/GoudyMT/bedrock/raw/51ceab7187fbed3e6413967a18abcd0402f23ef9/docs/visuals/v2.7.3-walkthrough.svg","look":"How Bedrock 2.7.3 connects trusted checks, tamper locks, shared memory, and clean starts."},
+{"alt":"Chart: Bedrock 2.7.3 before and after hardening gains","src":"https://github.com/GoudyMT/bedrock/raw/51ceab7187fbed3e6413967a18abcd0402f23ef9/docs/visuals/v2.7.3-before-after.svg","look":"Before and after view of trusted checks, parallel lanes, shared memory, and clean restarts."}
 ]
 },
 "decisions":[
