@@ -26,9 +26,13 @@ export function runGenericMemoryHook(event = {}, opts = {}) {
 		},
 		{ ...safeOpts, provider },
 	);
+	const turn0Meta = {
+		...(res.turn0BadgeStrip ? { badges: res.turn0BadgeStrip } : {}),
+		...(res.sealCheck ? { sealStatus: res.sealStatus, sealCheck: res.sealCheck } : {}),
+	};
 	const output = res.bytes > 0
-		? { provider: res.provider, indicator: res.ch1, context: res.text, receipt: res.receipt }
-		: { provider: res.provider, indicator: res.ch1, context: '', ...(res.seal ? { seal: res.seal } : {}) };
+		? { provider: res.provider, indicator: res.ch1, context: res.text, receipt: res.receipt, ...turn0Meta }
+		: { provider: res.provider, indicator: res.ch1, context: '', ...(res.seal ? { seal: res.seal } : {}), ...turn0Meta };
 	return { ...res, output };
 }
 

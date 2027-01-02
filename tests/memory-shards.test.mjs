@@ -465,3 +465,164 @@ test('#176 routeCardsOverCliff deterministically routes >740 cards across bounde
 	}
 	assert.equal(monoTotal, 810, 'every single-shard card must be preserved');
 });
+
+// why: catches regressions in U4 50k-card B-Offset index capacity thresholds, scaling limits, and fail-closed cap enforcement
+test('U4 memory-shards.mjs supports 50k-card B-Offset index capacity tiers and fails closed above capacity', async () => {
+	const m = await import('../user/kit-tools/memory-shards.mjs');
+	assert.equal(m.INDEX_50K_CARD_CAPACITY, 50000);
+	assert.equal(m.INDEX_50K_MAX_BYTES, 16 * 1024 * 1024);
+	assert.equal(m.INDEX_50K_POSTING_CAP, 256);
+	assert.equal(typeof m.resolveBOffsetCapacity, 'function');
+
+	const stdCap = m.resolveBOffsetCapacity({ cardCount: 250 });
+	assert.equal(stdCap.tier, 'standard');
+	assert.equal(stdCap.maxBytes, m.INDEX_MAX_BYTES);
+	assert.equal(stdCap.postingCap, m.POSTING_CAP);
+	assert.equal(stdCap.withinCapacity, true);
+
+	const scaleCap = m.resolveBOffsetCapacity({ cardCount: 50000 });
+	assert.equal(scaleCap.tier, '50k');
+	assert.equal(scaleCap.maxCards, 50000);
+	assert.equal(scaleCap.maxBytes, m.INDEX_50K_MAX_BYTES);
+	assert.equal(scaleCap.postingCap, m.INDEX_50K_POSTING_CAP);
+	assert.equal(scaleCap.withinCapacity, true);
+	assert.equal(m.shouldUseBOffsetIndex({ cardCount: 50000 }), true);
+
+	const overCap = m.resolveBOffsetCapacity({ cardCount: 50001 });
+	assert.equal(overCap.withinCapacity, false);
+
+	// Multi-shard >500-card build triggers 50k tier and round-trips through writeBOffsetIndex/readBOffsetIndex.
+	const dir = makeDir();
+	const shardsDir = path.join(dir, 'shards');
+	fs.mkdirSync(shardsDir, { recursive: true });
+	const shardSpecs = [];
+	for (let s = 0; s < 3; s += 1) {
+		const filePath = path.join(shardsDir, `part-${s}.jsonl`);
+		const lines = [];
+		for (let i = 0; i < 200; i += 1) {
+			lines.push(JSON.stringify({
+				id: `s${s}-c${String(i).padStart(3, '0')}`,
+				kind: 'trap',
+				class: `cls-${s}-${i}`,
+				cue: `Scale card ${s}-${i}`,
+				files: [`src/mod-${s}/f-${i}.mjs`],
+				sev: 1,
+				trust: 1,
+			}));
+		}
+		fs.writeFileSync(filePath, `${lines.join('\n')}\n`);
+		shardSpecs.push({ name: `part-${s}`, filePath });
+	}
+
+	const key = crypto.randomBytes(32);
+	const baseSha = 'c'.repeat(40);
+	const kitBaseSha8 = '87654321';
+	const idx = m.buildKeyIndex({ shards: shardSpecs, l1Cards: [], baseSha, kitBaseSha8 });
+	assert.equal(idx.cardCount, 600);
+	assert.equal(idx.capacityLimit, 50000);
+	assert.equal(idx.capacityTier, '50k');
+
+	const idxPath = m.writeBOffsetIndex({ commonDir: dir, index: idx, key });
+	const loaded = m.readBOffsetIndex({ indexPath: idxPath, key, shardsDir });
+	assert.equal(loaded.ok, true);
+	assert.equal(loaded.index.cardCount, 600);
+	assert.equal(loaded.index.capacityTier, '50k');
+
+	// Fail closed when card count exceeds maxCards or 50k cap.
+	assert.throws(
+		() => m.buildKeyIndex({ shards: shardSpecs, l1Cards: [], baseSha, kitBaseSha8, maxCards: 100 }),
+		(err) => err && err.exitCode === 2 && err.hookFault === true && err.code === 'INDEX_CARD_CAPACITY_EXCEEDED',
+	);
+	assert.throws(
+		() => m.writeBOffsetIndex({ commonDir: dir, index: { ...idx, cardCount: 50001 }, key }),
+		(err) => err && err.exitCode === 2 && err.hookFault === true && err.code === 'INDEX_CARD_CAPACITY_EXCEEDED',
+	);
+});
+
+// why: catches missing or malformed hybrid provenance tag indexing (prov:/span:/supersedes:) in buildKeyIndex and lookupBOffsetIndex
+test('U4 memory-shards.mjs indexes and queries hybrid provenance tags (prov:/span:/supersedes:) cleanly', async () => {
+	const m = await import('../user/kit-tools/memory-shards.mjs');
+	assert.deepEqual(m.PROVENANCE_KEY_PREFIXES, ['prov:', 'span:', 'supersedes:']);
+	assert.equal(typeof m.extractProvenanceIndexKeys, 'function');
+
+	const extracted = m.extractProvenanceIndexKeys({
+		id: 'c-prov',
+		tags: ['prov:run-42', 'sp:S10:1', 'span:S10:2', 'sup:old-1', 'supersedes:old-2', 'wn:sup:old-3', 'regular-tag'],
+		source_span_ids: ['S10:3'],
+		supersedes: ['old-4'],
+		pprov: 'gemini',
+	});
+	assert.deepEqual(extracted, [
+		'prov:gemini',
+		'prov:run-42',
+		'span:S10:1',
+		'span:S10:2',
+		'span:S10:3',
+		'supersedes:old-1',
+		'supersedes:old-2',
+		'supersedes:old-3',
+		'supersedes:old-4',
+	]);
+
+	const dir = makeDir();
+	const shardsDir = path.join(dir, 'shards');
+	fs.mkdirSync(shardsDir, { recursive: true });
+	const shardFile = path.join(shardsDir, 'hybrid.jsonl');
+	const rows = [
+		{
+			id: 'h-1',
+			kind: 'recipe',
+			class: 'hyb:1',
+			cue: 'Hybrid provenance card one',
+			files: ['user/kit-tools/memory-shards.mjs'],
+			tags: ['prov:intake-255', 'sp:SP-101', 'sup:legacy-01'],
+			sev: 1,
+			trust: 1,
+		},
+		{
+			id: 'h-2',
+			kind: 'trap',
+			class: 'hyb:2',
+			cue: 'Hybrid provenance card two',
+			files: ['user/kit-tools/memory-lifecycle.mjs'],
+			tags: ['span:SP-202', 'supersedes:legacy-02'],
+			pprov: 'codex',
+			sev: 2,
+			trust: 1,
+		},
+	];
+	fs.writeFileSync(shardFile, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+
+	const l1Cards = [{
+		id: 'l1-prov',
+		kind: 'decision',
+		class: 'l1-core',
+		cue: 'L1 provenance decision',
+		tags: ['prov:intake-255', 'sp:SP-L1'],
+		sev: 2,
+		trust: 1,
+	}];
+
+	const idx = m.buildKeyIndex({
+		shards: [{ name: 'hybrid', filePath: shardFile }],
+		l1Cards,
+		baseSha: 'd'.repeat(40),
+		kitBaseSha8: 'abcdef12',
+	});
+
+	assert.ok(Array.isArray(idx.keys['prov:intake-255']) && idx.keys['prov:intake-255'].length === 2);
+	assert.ok(Array.isArray(idx.keys['span:SP-101']) && idx.keys['span:SP-101'][0].id === 'h-1');
+	assert.ok(Array.isArray(idx.keys['supersedes:legacy-02']) && idx.keys['supersedes:legacy-02'][0].id === 'h-2');
+
+	const byProv = m.lookupBOffsetIndex(idx, { prov: ['intake-255'] });
+	assert.deepEqual(byProv.map((p) => p.id).sort(), ['h-1', 'l1-prov']);
+
+	const bySpan = m.lookupBOffsetIndex(idx, { spans: ['SP-101', 'sp:SP-L1'] });
+	assert.deepEqual(bySpan.map((p) => p.id).sort(), ['h-1', 'l1-prov']);
+
+	const bySup = m.lookupBOffsetIndex(idx, { supersedes: ['legacy-02'] });
+	assert.deepEqual(bySup.map((p) => p.id), ['h-2']);
+
+	const byRawTags = m.lookupBOffsetIndex(idx, { tags: ['prov:codex', 'sup:legacy-01'] });
+	assert.deepEqual(byRawTags.map((p) => p.id).sort(), ['h-1', 'h-2']);
+});

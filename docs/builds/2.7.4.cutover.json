@@ -1,0 +1,12 @@
+{
+  "version": "2.7.4",
+  "baseSha": "1be17cfeb321ce8a1aa27e65508f278d5ad6769e",
+  "liveBaseVersion": "2.7.3",
+  "defaultFlips": [],
+  "deprecatedFlags": [],
+  "rollbackLatchPath": null,
+  "requiredCmdUpdates": [
+    "Run install user from the v2.7.4 tag first, then install project in each repo to pick up Memory 2.0 CRIT-Foundation (Trunk-Branch, Golden Line recall, signed Global L5, Ebbinghaus decay, 50k-card B-Offset shards, hybrid provenance, .mkpack CLI, zero-loss migration, pre-cloud scrub curator, and Turn-0 badges with rotation seal flush)."
+  ],
+  "noDefaultFlipReason": "All v2.7.4 Memory 2.0 CRIT-Foundation modules, opt-in ranking, pre-cloud scrub gate, and Turn-0 badges preserve existing default modes with rollbackLatchPath null."
+}

@@ -545,3 +545,135 @@ test('all 5 adapters wire PreCompact Rotation Seal, post_edit Action Tap, and Pr
 		}
 	});
 });
+
+// why: guards rule:security-standards - all 5 thin adapters stay <= 150 LOC and surface Turn-0 badge strips and Turn-1 seal metadata cleanly
+test('all 5 adapters stay <= 150 LOC and surface Turn-0 badge strip and Turn-1 seal OK/DRIFT metadata', async () => {
+	const contracts = await import('../user/kit-tools/contracts.mjs');
+	const core = await import('../user/kit-tools/memory-hook-core.mjs');
+	assert.equal(typeof core.flushRotationSeal, 'function', 'memory-hook-core.mjs must export flushRotationSeal');
+	assert.equal(typeof core.formatTurn0Badge, 'function', 'memory-hook-core.mjs must export formatTurn0Badge');
+	assert.equal(typeof core.formatTurn0BadgeStrip, 'function', 'memory-hook-core.mjs must export formatTurn0BadgeStrip');
+	assert.equal(typeof core.TURN0_BADGE_MAX_BYTES, 'number', 'memory-hook-core.mjs must export TURN0_BADGE_MAX_BYTES');
+	assert.equal(typeof core.MEM_BADGES_FEED_FILE, 'string', 'memory-hook-core.mjs must export MEM_BADGES_FEED_FILE');
+	assert.equal(typeof core.MEM_DAEMON_STATUS_FILE, 'string', 'memory-hook-core.mjs must export MEM_DAEMON_STATUS_FILE');
+	assert.equal(typeof core.ROTATION_SEAL_FILE, 'string', 'memory-hook-core.mjs must export ROTATION_SEAL_FILE');
+	const { root, home, commonDir, key } = makeSandboxRepo({ memoryPromptRoute: 'enforce' });
+	const memDir = path.join(commonDir, 'kit-memory');
+	fs.mkdirSync(memDir, { recursive: true });
+
+	const allFive = [
+		{ name: 'agy', fn: runAgyMemoryHook, promptEv: { hookEventName: 'PreInvocation', lastUserInput: 'Explain adapter-routing safeguards cleanly' } },
+		{ name: 'claude', fn: runClaudeMemoryHook, promptEv: { hook_event_name: 'UserPromptSubmit', prompt: 'Explain adapter-routing safeguards cleanly' } },
+		{ name: 'codex', fn: runCodexMemoryHook, promptEv: { event: 'prompt', prompt: 'Explain adapter-routing safeguards cleanly' } },
+		{ name: 'generic', fn: runGenericMemoryHook, promptEv: { event: 'prompt', prompt: 'Explain adapter-routing safeguards cleanly' } },
+		{ name: 't3', fn: runT3MemoryHook, promptEv: { event: 'prompt', prompt: 'Explain adapter-routing safeguards cleanly' } },
+	];
+
+	// 1. Verify all 5 adapters stay <= 150 LOC, pure ASCII, LF-only.
+	for (const { name } of allFive) {
+		const text = fs.readFileSync(path.join(ADAPTERS_DIR, `${name}.mjs`), 'utf8');
+		const loc = text.split('\n').length;
+		assert.ok(loc <= 150, `${name}.mjs has ${loc} lines (> 150 LOC)`);
+		assert.equal(text.includes('\r'), false, `${name}.mjs must use LF only`);
+		assert.match(text, /^[\x09\x0a\x20-\x7e]*$/, `${name}.mjs must be pure ASCII`);
+	}
+
+	// Write valid HMAC-signed Turn-0 badge feed + daemon status feed with required purpose fields.
+	const badgeRow = contracts.signMemoryRow({ v: 1, p: core.MEM_BADGE_PURPOSE, badge: '[mem:feed +1]', at: new Date().toISOString() }, key);
+	const daemonRow = contracts.signMemoryRow({ v: 1, p: core.MEM_DAEMON_STATUS_PURPOSE, state: 'ok', at: new Date().toISOString() }, key);
+	fs.writeFileSync(path.join(memDir, core.MEM_BADGES_FEED_FILE), `${JSON.stringify(badgeRow)}\n`);
+	fs.writeFileSync(path.join(memDir, core.MEM_DAEMON_STATUS_FILE), `${JSON.stringify(daemonRow)}\n`);
+
+	withEnv({ KIT_CLAUDE_HOME: home }, () => {
+		for (const { name, fn, promptEv } of allFive) {
+			const convId = `conv-turn0-seal-${name}-01`;
+			// PreCompact flushes seal for this adapter's session.
+			const compact = fn(
+				{
+					hook_event_name: 'PreCompact',
+					hookEventName: 'PreCompact',
+					event: 'PreCompact',
+					cwd: root,
+					conversation_id: convId,
+					rev: 11,
+					trayBookmark: 4,
+				},
+				{ claudeHome: home },
+			);
+			assert.equal(compact.sealPersisted, true, `${name} PreCompact must persist seal`);
+
+			// Turn-1 prompt verifies seal OK and surfaces <=120B Turn-0 badge strip + seal metadata.
+			const okRes = fn(
+				{
+					...promptEv,
+					cwd: root,
+					conversation_id: convId,
+					turnCount: 1,
+				},
+				{ claudeHome: home },
+			);
+			assert.ok(okRes.bytes > 0, `${name} Turn-1 prompt must still deliver matching card`);
+			assert.equal(okRes.sealStatus, 'OK', `${name} Turn-1 sealStatus must be OK`);
+			assert.equal(okRes.sealCheck.badge, '[mem:seal OK rev=11]');
+			assert.match(okRes.turn0BadgeStrip, /\[mem:seal OK rev=11\]/);
+			assert.match(okRes.turn0BadgeStrip, /\[mem:feed \+1\]/);
+			assert.ok(Buffer.byteLength(okRes.turn0BadgeStrip, 'utf8') <= core.TURN0_BADGE_MAX_BYTES);
+
+			if (name === 'agy') {
+				assert.equal(okRes.output.injectSteps.length, 1);
+				assert.match(okRes.output.injectSteps[0].systemMessage.systemMessage, /\[mem:seal OK rev=11\]/);
+				assert.match(okRes.output.injectSteps[0].systemMessage.systemMessage, /repo-901/);
+				assert.equal(okRes.output.badges, okRes.turn0BadgeStrip);
+				assert.equal(okRes.output.sealStatus, 'OK');
+				assert.equal(okRes.output.sealCheck.rev, 11);
+			} else if (name === 'claude') {
+				assert.equal(okRes.output.hookSpecificOutput.badges, okRes.turn0BadgeStrip);
+				assert.equal(okRes.output.hookSpecificOutput.sealStatus, 'OK');
+				assert.equal(okRes.output.hookSpecificOutput.sealCheck.rev, 11);
+				assert.match(okRes.output.hookSpecificOutput.additionalContext, /\[mem:seal OK rev=11\]/);
+				assert.match(okRes.output.hookSpecificOutput.additionalContext, /repo-901/);
+			} else {
+				assert.equal(okRes.output.badges, okRes.turn0BadgeStrip, `${name} output.badges`);
+				assert.equal(okRes.output.sealStatus, 'OK', `${name} output.sealStatus`);
+				assert.equal(okRes.output.sealCheck.rev, 11, `${name} output.sealCheck.rev`);
+			}
+
+			// Turn-1 consumed the per-session seal file; write a tampered copy back to test DRIFT cleanly.
+			assert.equal(fs.existsSync(compact.sealPath), false, `${name} Turn-1 must consume per-session seal`);
+			const rawSeal = { ...compact.seal, trayBookmark: 9999 };
+			fs.writeFileSync(compact.sealPath, `${JSON.stringify(rawSeal)}\n`);
+
+			const driftRes = fn(
+				{
+					...promptEv,
+					cwd: root,
+					conversation_id: convId,
+					turnCount: 1,
+				},
+				{ claudeHome: home },
+			);
+			assert.equal(driftRes.sealStatus, 'DRIFT', `${name} tampered seal must surface DRIFT`);
+			assert.equal(driftRes.sealCheck.drift, true);
+			assert.match(driftRes.turn0BadgeStrip, /\[mem:seal DRIFT rev=11\]/);
+			if (name === 'claude') {
+				assert.equal(driftRes.output.hookSpecificOutput.sealStatus, 'DRIFT');
+			} else {
+				assert.equal(driftRes.output.sealStatus, 'DRIFT');
+			}
+		}
+
+		// Tamper feed HMAC -> all 5 adapters fail closed (mem:off(fault), 0 badges, fault: true).
+		fs.writeFileSync(path.join(memDir, core.MEM_BADGES_FEED_FILE), `${JSON.stringify({ ...badgeRow, badge: '[mem:evil]' })}\n`);
+		for (const { name, fn, promptEv } of allFive) {
+			const faultRes = fn(
+				{ ...promptEv, cwd: root, conversation_id: `conv-fault-${name}-01`, turnCount: 1 },
+				{ claudeHome: home },
+			);
+			assert.equal(faultRes.fault, true, `${name} must fail closed on tampered feed`);
+			assert.equal(faultRes.ch1, 'mem:off(fault)', `${name} ch1 must be mem:off(fault)`);
+			assert.equal(faultRes.bytes, 0, `${name} bytes must be 0 on feed fault`);
+			assert.deepEqual(faultRes.turn0Badges, []);
+			assert.equal(faultRes.turn0BadgeStrip, '');
+		}
+	});
+});

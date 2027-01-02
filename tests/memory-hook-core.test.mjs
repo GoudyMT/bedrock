@@ -772,6 +772,7 @@ test('U5 v2.7.3 PreCompact Rotation Seal seam persists <=512B scrubbed seal, det
 
 	assert.ok(core.STAGE_MAP && typeof core.STAGE_MAP === 'object', 'STAGE_MAP must be exported');
 	assert.equal(typeof core.verifyRotationSeal, 'function', 'verifyRotationSeal must be exported');
+	assert.equal(typeof core.rotationSealFileName, 'function', 'rotationSealFileName must be exported');
 	assert.equal(core.STAGE_MAP.PreCompact, 'pre_compact');
 	assert.equal(core.STAGE_MAP.pre_compact, 'pre_compact');
 	assert.equal(core.STAGE_MAP.PostToolUse, 'post_edit');
@@ -837,7 +838,8 @@ test('U5 v2.7.3 PreCompact Rotation Seal seam persists <=512B scrubbed seal, det
 		assert.equal(sealRes.sealPersisted, true);
 		assert.ok(sealRes.sealBytes <= core.ROTATION_SEAL_MAX_BYTES, `seal ${sealRes.sealBytes} B > 512 B`);
 
-		const sealPath = path.join(memDir, core.ROTATION_SEAL_FILE);
+		const sealPath = sealRes.sealPath;
+		assert.ok(sealPath && sealPath.endsWith(core.rotationSealFileName(sealRes.sessionKey)), 'seal must be scoped per session key');
 		assert.equal(fs.existsSync(sealPath), true);
 		const diskRaw = fs.readFileSync(sealPath, 'utf8').trim();
 		assert.match(diskRaw, /^[\x20-\x7e]*$/, 'rotation-seal.json must be pure ASCII');
@@ -1042,4 +1044,446 @@ test('U5 v2.7.3 PreInvocation workspace-signal peek wakes path-scoped cards on v
 			'user/kit-tools/memory-adapters/agy.mjs',
 		]);
 	});
+});
+
+// why: guards rule:security-standards - cold-import check of memory-hook-core.mjs with zero curator or downstream daemon imports
+test('memory-hook-core cold-imports cleanly with zero curator imports and exports Turn-0 badge and feed helpers', async () => {
+	const coreUrl = pathToFileURL(CORE_PATH).href;
+	const coreSrc = fs.readFileSync(CORE_PATH, 'utf8');
+	assert.doesNotMatch(coreSrc, /memory-curator\.mjs/, 'memory-hook-core.mjs must have zero dependency on memory-curator.mjs');
+	assert.match(coreSrc, /^[\x09\x0a\x20-\x7e]*$/, 'memory-hook-core.mjs must stay pure ASCII LF-only');
+
+	const probe = spawnSync(
+		process.execPath,
+		[
+			'-e',
+			`import(${JSON.stringify(coreUrl)}).then((m) => { const keys = ['TURN0_BADGE_MAX_BYTES','formatTurn0Badge','formatTurn0BadgeStrip','readMemoryFeedBadges','readDaemonStatusFeed','readMemoryFeeds','flushRotationSeal','verifyPersistedRotationSeal','verifyRotationSeal']; console.log(JSON.stringify({ ok: keys.every((k) => m[k] !== undefined), maxBytes: m.TURN0_BADGE_MAX_BYTES })); })`,
+		],
+		{ encoding: 'utf8', windowsHide: true },
+	);
+	assert.equal(probe.status, 0, `cold import failed: ${probe.stderr}`);
+	const parsed = JSON.parse(probe.stdout.trim());
+	assert.equal(parsed.ok, true);
+	assert.equal(parsed.maxBytes, 120);
+});
+
+// why: guards rule:security-standards - Turn-0 badge formatter and strip stay pure ASCII and strictly <= 120 bytes UTF-8
+test('formatTurn0Badge and formatTurn0BadgeStrip enforce pure ASCII and <= 120 bytes UTF-8 per turn', async () => {
+	const core = await import(pathToFileURL(CORE_PATH).href);
+	assert.equal(core.TURN0_BADGE_MAX_BYTES, 120);
+
+	assert.equal(core.formatTurn0Badge('[mem:seal OK rev=4]'), '[mem:seal OK rev=4]');
+	assert.equal(core.formatTurn0Badge('mem:daemon ok'), '[mem:daemon ok]');
+	assert.equal(core.formatTurn0Badge({ kind: 'mem:sync', status: 'ok', rev: 3 }), '[mem:sync ok rev=3]');
+	assert.equal(core.formatTurn0Badge({ badge: '[mem:hit\u200B +2\n\r\u2603]' }), '[mem:hit +2]');
+	assert.equal(core.formatTurn0Badge(''), '');
+	assert.equal(core.formatTurn0Badge(null), '');
+
+	const overlong = core.formatTurn0Badge(`mem:huge ${'x'.repeat(200)}`);
+	assert.ok(Buffer.byteLength(overlong, 'utf8') <= 120, `single badge exceeded 120 B: ${Buffer.byteLength(overlong, 'utf8')}`);
+	assert.match(overlong, /^\[[\x20-\x7e]+\]$/);
+
+	const many = Array.from({ length: 12 }, (_, i) => `[mem:item-${i} rev=${i}]`);
+	const strip = core.formatTurn0BadgeStrip(many, { maxBytes: 500 });
+	assert.ok(strip.length > 0);
+	assert.ok(Buffer.byteLength(strip, 'utf8') <= core.TURN0_BADGE_MAX_BYTES, `strip exceeded 120 B: ${Buffer.byteLength(strip, 'utf8')}`);
+	assert.match(strip, /^[\x20-\x7e]*$/);
+
+	const deduped = core.formatTurn0BadgeStrip(['[mem:a]', 'mem:a', '[mem:b]']);
+	assert.equal(deduped, '[mem:a] [mem:b]');
+});
+
+// why: guards rule:security-standards - locked disk/IPC feed reader enforces no-symlink, size caps, v:1 schema, and HMAC fail-closed
+test('locked disk/IPC feed reader handles absent files as clean no-op, accepts signed v:1 rows, and fails closed on tamper, oversize, schema, or symlink', async () => {
+	const core = await import(pathToFileURL(CORE_PATH).href);
+	assert.equal(typeof core.readMemoryFeedBadges, 'function', 'memory-hook-core.mjs must export readMemoryFeedBadges');
+	assert.equal(typeof core.readDaemonStatusFeed, 'function', 'memory-hook-core.mjs must export readDaemonStatusFeed');
+	assert.equal(typeof core.readMemoryFeeds, 'function', 'memory-hook-core.mjs must export readMemoryFeeds');
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
+
+	const { root, home, commonDir } = makeRepoWithOriginMain({ memoryPromptRoute: 'enforce' });
+	const key = writeRedRunKey(contracts, root, home);
+	const memDir = path.join(commonDir, 'kit-memory');
+	const badgesPath = path.join(memDir, core.MEM_BADGES_FEED_FILE);
+	const daemonPath = path.join(memDir, core.MEM_DAEMON_STATUS_FILE);
+
+	// 1. Absent feed files -> clean no-op (0 badges, fault: false).
+	const absentBadges = core.readMemoryFeedBadges({ commonDir, repoRoot: root, claudeHome: home });
+	assert.equal(absentBadges.ok, true);
+	assert.equal(absentBadges.fault, false);
+	assert.equal(absentBadges.present, false);
+	assert.deepEqual(absentBadges.badges, []);
+	assert.equal(absentBadges.badgeStrip, '');
+
+	const absentDaemon = core.readDaemonStatusFeed({ commonDir, repoRoot: root, claudeHome: home });
+	assert.equal(absentDaemon.ok, true);
+	assert.equal(absentDaemon.fault, false);
+	assert.equal(absentDaemon.present, false);
+	assert.equal(absentDaemon.status, null);
+
+	const absentCombined = core.readMemoryFeeds({ commonDir, repoRoot: root, claudeHome: home });
+	assert.equal(absentCombined.ok, true);
+	assert.equal(absentCombined.fault, false);
+	assert.deepEqual(absentCombined.badges, []);
+	assert.equal(absentCombined.badgeStrip, '');
+
+	// 2. Valid HMAC-signed v:1 feed rows (badges + daemon status) with required purpose fields.
+	fs.mkdirSync(memDir, { recursive: true });
+	const row1 = contracts.signMemoryRow({ v: 1, p: core.MEM_BADGE_PURPOSE, badge: '[mem:feed +2]', at: new Date().toISOString() }, key);
+	const row2 = contracts.signMemoryRow({ v: 1, p: core.MEM_BADGE_PURPOSE, kind: 'mem:l5', label: 'warm', at: new Date().toISOString() }, key);
+	const expiredRow = contracts.signMemoryRow({ v: 1, p: core.MEM_BADGE_PURPOSE, badge: '[mem:expired]', expiresAt: '2020-01-01T00:00:00.000Z' }, key);
+	fs.writeFileSync(badgesPath, `${[row1, row2, expiredRow].map((r) => JSON.stringify(r)).join('\n')}\n`);
+	const daemonDoc = contracts.signMemoryRow({ v: 1, p: core.MEM_DAEMON_STATUS_PURPOSE, state: 'ok', at: new Date().toISOString() }, key);
+	fs.writeFileSync(daemonPath, `${JSON.stringify(daemonDoc)}\n`);
+
+	const validCombined = core.readMemoryFeeds({ commonDir, repoRoot: root, claudeHome: home });
+	assert.equal(validCombined.ok, true);
+	assert.equal(validCombined.fault, false);
+	assert.equal(validCombined.present, true);
+	assert.deepEqual(validCombined.badges, ['[mem:feed +2]', '[mem:l5 warm]', '[mem:daemon ok]']);
+	assert.equal(validCombined.badgeStrip, '[mem:feed +2] [mem:l5 warm] [mem:daemon ok]');
+	assert.ok(Buffer.byteLength(validCombined.badgeStrip, 'utf8') <= core.TURN0_BADGE_MAX_BYTES);
+	assert.equal(validCombined.daemonStatus.state, 'ok');
+
+	// Hook integration surfaces valid badges without breaking card delivery.
+	withEnv({ KIT_CLAUDE_HOME: home }, () => {
+		const hookRes = core.handleMemoryHook(
+			{ hook_event_name: 'UserPromptSubmit', cwd: root, session_id: 'sess-feed-ok-01', prompt: 'Explain vendor-neutral-memory hook safety' },
+			{ provider: 'claude', claudeHome: home },
+		);
+		assert.equal(hookRes.fault, false);
+		assert.ok(hookRes.bytes > 0);
+		assert.equal(hookRes.turn0BadgeStrip, '[mem:feed +2] [mem:l5 warm] [mem:daemon ok]');
+	});
+
+	// 3. Invalid schema (v !== 1) -> fail-closed mem:off(fault), 0 badges, fault: true.
+	const badSchema = contracts.signMemoryRow({ v: 2, p: core.MEM_BADGE_PURPOSE, badge: '[mem:v2]' }, key);
+	fs.writeFileSync(badgesPath, `${JSON.stringify(badSchema)}\n`);
+	const schemaFail = core.readMemoryFeedBadges({ commonDir, repoRoot: root, claudeHome: home });
+	assert.equal(schemaFail.ok, false);
+	assert.equal(schemaFail.fault, true);
+	assert.equal(schemaFail.ch1, 'mem:off(fault)');
+	assert.deepEqual(schemaFail.badges, []);
+	assert.equal(schemaFail.badgeStrip, '');
+
+	// 4. Tampered HMAC -> fail-closed mem:off(fault), 0 badges, fault: true (and through handleMemoryHook).
+	const tamperedRow = { ...row1, badge: '[mem:forged]' };
+	fs.writeFileSync(badgesPath, `${JSON.stringify(tamperedRow)}\n`);
+	const hmacFail = core.readMemoryFeedBadges({ commonDir, repoRoot: root, claudeHome: home });
+	assert.equal(hmacFail.ok, false);
+	assert.equal(hmacFail.fault, true);
+	assert.equal(hmacFail.ch1, 'mem:off(fault)');
+	assert.equal(hmacFail.reason, 'BAD_HMAC');
+	assert.deepEqual(hmacFail.badges, []);
+
+	withEnv({ KIT_CLAUDE_HOME: home }, () => {
+		const hookFault = core.handleMemoryHook(
+			{ hook_event_name: 'UserPromptSubmit', cwd: root, session_id: 'sess-feed-tamper-01', prompt: 'Explain vendor-neutral-memory hook safety' },
+			{ provider: 'claude', claudeHome: home },
+		);
+		assert.equal(hookFault.ok, false);
+		assert.equal(hookFault.fault, true);
+		assert.equal(hookFault.exitCode, 0);
+		assert.equal(hookFault.bytes, 0);
+		assert.equal(hookFault.ch1, 'mem:off(fault)');
+		assert.deepEqual(hookFault.turn0Badges, []);
+		assert.equal(hookFault.turn0BadgeStrip, '');
+	});
+
+	// Tampered daemon status HMAC -> fail-closed.
+	fs.writeFileSync(badgesPath, `${JSON.stringify(row1)}\n`);
+	fs.writeFileSync(daemonPath, `${JSON.stringify({ ...daemonDoc, state: 'forged' })}\n`);
+	const daemonTamper = core.readMemoryFeeds({ commonDir, repoRoot: root, claudeHome: home });
+	assert.equal(daemonTamper.ok, false);
+	assert.equal(daemonTamper.fault, true);
+	assert.equal(daemonTamper.ch1, 'mem:off(fault)');
+	assert.deepEqual(daemonTamper.badges, []);
+
+	// 5. Oversize feed files (> 65536 B badges, > 8192 B daemon status) -> fail-closed.
+	fs.writeFileSync(daemonPath, `${JSON.stringify(daemonDoc)}\n`);
+	fs.writeFileSync(badgesPath, `${'a'.repeat(65537)}\n`);
+	const bigBadges = core.readMemoryFeedBadges({ commonDir, repoRoot: root, claudeHome: home });
+	assert.equal(bigBadges.ok, false);
+	assert.equal(bigBadges.fault, true);
+	assert.equal(bigBadges.ch1, 'mem:off(fault)');
+	assert.equal(bigBadges.reason, 'FILE_OVERSIZE');
+	assert.deepEqual(bigBadges.badges, []);
+
+	fs.writeFileSync(badgesPath, `${JSON.stringify(row1)}\n`);
+	fs.writeFileSync(daemonPath, `${'b'.repeat(8193)}\n`);
+	const bigDaemon = core.readDaemonStatusFeed({ commonDir, repoRoot: root, claudeHome: home });
+	assert.equal(bigDaemon.ok, false);
+	assert.equal(bigDaemon.fault, true);
+	assert.equal(bigDaemon.ch1, 'mem:off(fault)');
+	assert.equal(bigDaemon.reason, 'FILE_OVERSIZE');
+	assert.equal(bigDaemon.status, null);
+
+	// 6. Symlink feed file / symlink ancestor -> fail-closed.
+	const extDir = real(kitTemp.makeTemp('mem-feed-ext-'));
+	const extBadgeFile = path.join(extDir, 'ext-badges.jsonl');
+	fs.writeFileSync(extBadgeFile, `${JSON.stringify(row1)}\n`);
+	fs.rmSync(badgesPath, { force: true });
+	let fileSymlinkCreated = false;
+	try {
+		fs.symlinkSync(extBadgeFile, badgesPath, 'file');
+		fileSymlinkCreated = true;
+	} catch { /* Windows without developer mode falls through to junction check below */ }
+	if (fileSymlinkCreated) {
+		const symFileRes = core.readMemoryFeedBadges({ commonDir, repoRoot: root, claudeHome: home });
+		assert.equal(symFileRes.ok, false);
+		assert.equal(symFileRes.fault, true);
+		assert.equal(symFileRes.ch1, 'mem:off(fault)');
+		assert.equal(symFileRes.reason, 'SYMLINK_REJECTED');
+		assert.deepEqual(symFileRes.badges, []);
+		fs.rmSync(badgesPath, { force: true });
+	}
+
+	// Directory symlink/junction at <commonDir>/kit-memory catches ancestor links on all OSes including Windows.
+	const symRepo = makeRepoWithOriginMain({ memoryPromptRoute: 'enforce' });
+	const symKey = writeRedRunKey(contracts, symRepo.root, symRepo.home);
+	const symExtDir = real(kitTemp.makeTemp('mem-feed-junc-'));
+	const symRow = contracts.signMemoryRow({ v: 1, p: core.MEM_BADGE_PURPOSE, badge: '[mem:sneaky]' }, symKey);
+	fs.writeFileSync(path.join(symExtDir, core.MEM_BADGES_FEED_FILE), `${JSON.stringify(symRow)}\n`);
+	fs.symlinkSync(symExtDir, path.join(symRepo.commonDir, 'kit-memory'), process.platform === 'win32' ? 'junction' : 'dir');
+	const juncRes = core.readMemoryFeeds({ commonDir: symRepo.commonDir, repoRoot: symRepo.root, claudeHome: symRepo.home });
+	assert.equal(juncRes.ok, false);
+	assert.equal(juncRes.fault, true);
+	assert.equal(juncRes.ch1, 'mem:off(fault)');
+	assert.equal(juncRes.reason, 'SYMLINK_REJECTED');
+	assert.deepEqual(juncRes.badges, []);
+});
+
+// why: guards rule:security-standards - atomic PreCompact Rotation Seal Flush and Turn-1 prompt drift verification (OK and DRIFT)
+test('PreCompact atomic Rotation Seal Flush verifies OK on Turn-1 prompt and surfaces DRIFT on tamper without breaking hook response', async () => {
+	const core = await import(pathToFileURL(CORE_PATH).href);
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
+
+	const { root, home, commonDir } = makeRepoWithOriginMain({ memoryPromptRoute: 'enforce' });
+	writeRedRunKey(contracts, root, home);
+
+	withEnv({ KIT_CLAUDE_HOME: home }, () => {
+		// 1. PreCompact atomically flushes per-session rotation seal file.
+		const compactRes = core.handleMemoryHook(
+			{
+				hook_event_name: 'PreCompact',
+				cwd: root,
+				conversation_id: 'conv-turn1-seal-01',
+				turnCount: 4,
+				rev: 19,
+				trayBookmark: 8,
+				flushedOwnerRules: ['DO: keep concise'],
+			},
+			{ provider: 'claude', claudeHome: home },
+		);
+		assert.equal(compactRes.stage, 'pre_compact');
+		assert.equal(compactRes.sealPersisted, true);
+		assert.equal(compactRes.sealStatus, 'OK');
+		assert.equal(compactRes.badge, '[mem:seal OK rev=19]');
+		const sealPath = compactRes.sealPath;
+		assert.ok(sealPath && sealPath.endsWith(core.rotationSealFileName(compactRes.sessionKey)));
+		assert.equal(fs.existsSync(sealPath), true);
+
+		// 2. Turn-1 prompt verifies the persisted seal OK, consumes it once, and keeps card delivery intact.
+		const turn1Ok = core.handleMemoryHook(
+			{
+				hook_event_name: 'UserPromptSubmit',
+				cwd: root,
+				conversation_id: 'conv-turn1-seal-01',
+				turnCount: 1,
+				prompt: 'Explain vendor-neutral-memory hook safety',
+			},
+			{ provider: 'claude', claudeHome: home },
+		);
+		assert.equal(turn1Ok.ok, true);
+		assert.equal(turn1Ok.fault, false);
+		assert.equal(turn1Ok.exitCode, 0);
+		assert.ok(turn1Ok.bytes > 0, 'Turn-1 prompt must preserve existing card delivery');
+		assert.equal(turn1Ok.ch1, 'mem:1');
+		assert.equal(turn1Ok.sealStatus, 'OK');
+		assert.equal(turn1Ok.sealCheck.ok, true);
+		assert.equal(turn1Ok.sealCheck.drift, false);
+		assert.equal(turn1Ok.sealCheck.rev, 19);
+		assert.equal(turn1Ok.sealCheck.badge, '[mem:seal OK rev=19]');
+		assert.match(turn1Ok.turn0BadgeStrip, /\[mem:seal OK rev=19\]/);
+		assert.ok(Buffer.byteLength(turn1Ok.turn0BadgeStrip, 'utf8') <= core.TURN0_BADGE_MAX_BYTES);
+		assert.equal(fs.existsSync(sealPath), false, 'Turn-1 prompt must consume per-session seal file');
+
+		// Turn-2 prompt does not re-fire seal verification once consumed.
+		const turn2NoSeal = core.handleMemoryHook(
+			{
+				hook_event_name: 'UserPromptSubmit',
+				cwd: root,
+				conversation_id: 'conv-turn1-seal-01',
+				turnCount: 2,
+				prompt: 'Explain vendor-neutral-memory hook safety',
+			},
+			{ provider: 'claude', claudeHome: home },
+		);
+		assert.equal(turn2NoSeal.sealStatus, null);
+		assert.equal(turn2NoSeal.sealCheck, null);
+
+		// 3. Flush again and tamper persisted seal on disk -> Turn-1 prompt surfaces DRIFT cleanly without breaking response.
+		const compactRes2 = core.handleMemoryHook(
+			{
+				hook_event_name: 'PreCompact',
+				cwd: root,
+				conversation_id: 'conv-turn1-seal-01',
+				turnCount: 4,
+				rev: 19,
+				trayBookmark: 8,
+				flushedOwnerRules: ['DO: keep concise'],
+			},
+			{ provider: 'claude', claudeHome: home },
+		);
+		const tampered = JSON.parse(fs.readFileSync(compactRes2.sealPath, 'utf8').trim());
+		tampered.flushedCount = 999;
+		fs.writeFileSync(compactRes2.sealPath, `${JSON.stringify(tampered)}\n`);
+
+		const turn1Drift = core.handleMemoryHook(
+			{
+				hook_event_name: 'UserPromptSubmit',
+				cwd: root,
+				conversation_id: 'conv-turn1-seal-01',
+				turnCount: 1,
+				prompt: 'Explain vendor-neutral-memory hook safety',
+			},
+			{ provider: 'claude', claudeHome: home },
+		);
+		assert.equal(turn1Drift.ok, true);
+		assert.equal(turn1Drift.exitCode, 0);
+		assert.ok(turn1Drift.bytes > 0, 'Turn-1 drift must not break existing hook response');
+		assert.equal(turn1Drift.sealStatus, 'DRIFT');
+		assert.equal(turn1Drift.sealCheck.ok, false);
+		assert.equal(turn1Drift.sealCheck.drift, true);
+		assert.equal(turn1Drift.sealCheck.badge, '[mem:seal DRIFT rev=19]');
+		assert.match(turn1Drift.turn0BadgeStrip, /\[mem:seal DRIFT rev=19\]/);
+		assert.equal(fs.existsSync(compactRes2.sealPath), false, 'consumed after Turn-1 DRIFT verification');
+
+		// 4. Direct helper check: sibling session sees absent (no false DRIFT), while planted wrong-sk file reports DRIFT.
+		const siblingClean = core.verifyPersistedRotationSeal({
+			commonDir,
+			repoRoot: root,
+			claudeHome: home,
+			expectedSessionKey: '0000000000000000',
+		});
+		assert.equal(siblingClean.present, false);
+		assert.equal(siblingClean.drift, false);
+
+		const plantedPath = path.join(commonDir, 'kit-memory', core.rotationSealFileName('0000000000000000'));
+		fs.writeFileSync(plantedPath, `${JSON.stringify(compactRes.seal)}\n`);
+		const mismatch = core.verifyPersistedRotationSeal({
+			commonDir,
+			repoRoot: root,
+			claudeHome: home,
+			expectedSessionKey: '0000000000000000',
+		});
+		assert.equal(mismatch.present, true);
+		assert.equal(mismatch.status, 'DRIFT');
+		assert.equal(mismatch.drift, true);
+		assert.equal(mismatch.reason, 'session_mismatch');
+	});
+});
+
+// why: catches sibling sessions colliding on a shared rotation seal file or Turn-1 seal verification firing on subsequent turns
+test('per-session rotation seals isolate sibling sessions on the same commonDir and fire once on Turn-1', async () => {
+	const core = await import(pathToFileURL(CORE_PATH).href);
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
+	const { root, home } = makeRepoWithOriginMain({ memoryPromptRoute: 'enforce' });
+	writeRedRunKey(contracts, root, home);
+
+	withEnv({ KIT_CLAUDE_HOME: home }, () => {
+		// Session A compacts and writes its own scoped seal file.
+		const compactA = core.handleMemoryHook(
+			{ hook_event_name: 'PreCompact', cwd: root, conversation_id: 'conv-sibling-A', rev: 21, trayBookmark: 2 },
+			{ provider: 'claude', claudeHome: home },
+		);
+		assert.equal(compactA.sealPersisted, true);
+		assert.equal(fs.existsSync(compactA.sealPath), true);
+
+		// Session B on the same commonDir prompts without compacting: must NEVER hit false session_mismatch DRIFT.
+		const promptB = core.handleMemoryHook(
+			{ hook_event_name: 'UserPromptSubmit', cwd: root, conversation_id: 'conv-sibling-B', turnCount: 1, prompt: 'Explain vendor-neutral-memory hook safety' },
+			{ provider: 'claude', claudeHome: home },
+		);
+		assert.equal(promptB.sealStatus, null);
+		assert.equal(promptB.sealCheck, null);
+		assert.equal(fs.existsSync(compactA.sealPath), true, 'Session B must not consume Session A seal');
+
+		// Session A Turn-1 prompt verifies OK once and consumes its seal file.
+		const promptA1 = core.handleMemoryHook(
+			{ hook_event_name: 'UserPromptSubmit', cwd: root, conversation_id: 'conv-sibling-A', turnCount: 1, prompt: 'Explain vendor-neutral-memory hook safety' },
+			{ provider: 'claude', claudeHome: home },
+		);
+		assert.equal(promptA1.sealStatus, 'OK');
+		assert.equal(promptA1.sealCheck.rev, 21);
+		assert.equal(fs.existsSync(compactA.sealPath), false, 'Session A seal must be consumed after Turn-1');
+
+		// Session A Turn-2 prompt sees no seal (fires once only).
+		const promptA2 = core.handleMemoryHook(
+			{ hook_event_name: 'UserPromptSubmit', cwd: root, conversation_id: 'conv-sibling-A', turnCount: 2, prompt: 'Explain vendor-neutral-memory hook safety' },
+			{ provider: 'claude', claudeHome: home },
+		);
+		assert.equal(promptA2.sealStatus, null);
+		assert.equal(promptA2.sealCheck, null);
+	});
+});
+
+// why: catches cross-purpose HMAC replay where a rotation seal or unlabelled signed row is accepted into badge or daemon feeds
+test('feed readers enforce purpose fields before HMAC verification and reject cross-purpose replay fail-closed', async () => {
+	const core = await import(pathToFileURL(CORE_PATH).href);
+	assert.equal(typeof core.readMemoryFeedBadges, 'function', 'memory-hook-core.mjs must export readMemoryFeedBadges');
+	assert.equal(typeof core.readDaemonStatusFeed, 'function', 'memory-hook-core.mjs must export readDaemonStatusFeed');
+	assert.equal(typeof core.MEM_BADGE_PURPOSE, 'string', 'memory-hook-core.mjs must export MEM_BADGE_PURPOSE');
+	assert.equal(typeof core.MEM_BADGES_FEED_FILE, 'string', 'memory-hook-core.mjs must export MEM_BADGES_FEED_FILE');
+	assert.equal(typeof core.MEM_DAEMON_STATUS_FILE, 'string', 'memory-hook-core.mjs must export MEM_DAEMON_STATUS_FILE');
+	assert.equal(typeof core.flushRotationSeal, 'function', 'memory-hook-core.mjs must export flushRotationSeal');
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
+	const { root, home, commonDir } = makeRepoWithOriginMain({ memoryPromptRoute: 'enforce' });
+	const key = writeRedRunKey(contracts, root, home);
+	const memDir = path.join(commonDir, 'kit-memory');
+	fs.mkdirSync(memDir, { recursive: true });
+	const badgesPath = path.join(memDir, core.MEM_BADGES_FEED_FILE);
+	const daemonPath = path.join(memDir, core.MEM_DAEMON_STATUS_FILE);
+
+	// Replay a validly signed rotation seal (p: 'mem-seal') into mem-badges.jsonl -> fail closed BAD_PURPOSE.
+	const sealFlush = core.flushRotationSeal({
+		commonDir,
+		provider: 'claude',
+		sessionKey: '0123456789abcdef',
+		turnCount: 1,
+		input: { rev: 5 },
+		key,
+	});
+	fs.writeFileSync(badgesPath, `${JSON.stringify(sealFlush.seal)}\n`);
+	const replayBadge = core.readMemoryFeedBadges({ commonDir, repoRoot: root, claudeHome: home });
+	assert.equal(replayBadge.ok, false);
+	assert.equal(replayBadge.fault, true);
+	assert.equal(replayBadge.reason, 'BAD_PURPOSE');
+	assert.equal(replayBadge.ch1, 'mem:off(fault)');
+	assert.deepEqual(replayBadge.badges, []);
+
+	// Missing purpose field on a validly signed badge row -> fail closed BAD_PURPOSE.
+	const noPurposeBadge = contracts.signMemoryRow({ v: 1, badge: '[mem:nop]' }, key);
+	fs.writeFileSync(badgesPath, `${JSON.stringify(noPurposeBadge)}\n`);
+	const missingPurposeBadge = core.readMemoryFeedBadges({ commonDir, repoRoot: root, claudeHome: home });
+	assert.equal(missingPurposeBadge.ok, false);
+	assert.equal(missingPurposeBadge.fault, true);
+	assert.equal(missingPurposeBadge.reason, 'BAD_PURPOSE');
+
+	// Wrong purpose (mem-badge) replayed into mem-daemon-status.json -> fail closed BAD_PURPOSE.
+	const wrongDaemon = contracts.signMemoryRow({ v: 1, p: core.MEM_BADGE_PURPOSE, state: 'ok', badge: '[mem:fake]' }, key);
+	fs.writeFileSync(daemonPath, `${JSON.stringify(wrongDaemon)}\n`);
+	const replayDaemon = core.readDaemonStatusFeed({ commonDir, repoRoot: root, claudeHome: home });
+	assert.equal(replayDaemon.ok, false);
+	assert.equal(replayDaemon.fault, true);
+	assert.equal(replayDaemon.reason, 'BAD_PURPOSE');
+	assert.equal(replayDaemon.status, null);
+
+	// Missing purpose on daemon status row -> fail closed BAD_PURPOSE even before HMAC verification.
+	const noPurposeDaemon = { v: 1, state: 'ok', hmac: '0'.repeat(64) };
+	fs.writeFileSync(daemonPath, `${JSON.stringify(noPurposeDaemon)}\n`);
+	const missingPurposeDaemon = core.readDaemonStatusFeed({ commonDir, repoRoot: root, claudeHome: home });
+	assert.equal(missingPurposeDaemon.ok, false);
+	assert.equal(missingPurposeDaemon.fault, true);
+	assert.equal(missingPurposeDaemon.reason, 'BAD_PURPOSE');
 });

@@ -2,6 +2,7 @@
 // Stage-Routed Quotas, Negation-Aware Recipe Merge, and Base-Branch ADR North Stars.
 // Pure Node, zero sqlite, zero daemons, fail-closed exitCode=2 (hookFault=true) on FS/TTY tamper.
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { verifyMemoryRow } from './contracts.mjs';
 const require = createRequire(import.meta.url);
@@ -806,4 +807,675 @@ export function validateNorthStarDecision(card, { repoRoot, baseSha, existingDec
 		adrSha256: actualSha256,
 		headroomBytes,
 	};
+}
+
+// ---------------------------------------------------------------------------
+// U4 Single-Source Shared Helpers (consumed by memory-lifecycle & memory-hybrid)
+// ---------------------------------------------------------------------------
+
+export const MS_PER_DAY = 86_400_000;
+
+const IMMUTABLE_CORE_CLASSES = new Set([
+	'hard-rule', 'l1-core',
+]);
+
+const SCOPED_LOCK_CLASSES = new Set([
+	'mk-locked-intake', 'owner-lock',
+]);
+
+const SUBJECT_STOP_WORDS = new Set([
+	'the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'when', 'where',
+	'which', 'how', 'are', 'was', 'were', 'not', 'use', 'our', 'your', 'about',
+	'show', 'tell', 'have', 'does', 'did', 'can', 'will', 'all', 'any', 'into',
+	'out', 'using', 'used', 'should', 'must', 'always', 'never', 'only', 'make',
+	'keep', 'set', 'run', 'runs', 'running', 'new', 'old', 'more', 'less', 'also',
+	'than', 'then', 'over', 'under', 'each', 'every', 'both', 'after', 'before',
+]);
+
+const REPLACED_TARGET_PATTERNS = [
+	/\binstead\s+of\s+([a-z0-9_./-]+(?:\s+[a-z0-9_./-]+){0,2})/i,
+	/\bswitch(?:ed|ing)?\s+from\s+([a-z0-9_./-]+(?:\s+[a-z0-9_./-]+){0,2})\s+to\b/i,
+	/\breplace(?:d|s|ing)?\s+([a-z0-9_./-]+(?:\s+[a-z0-9_./-]+){0,2})\s+with\b/i,
+	/\bmigrat(?:ed?|ing)\s+from\s+([a-z0-9_./-]+(?:\s+[a-z0-9_./-]+){0,2})\s+to\b/i,
+	/\bmov(?:ed?|ing)\s+from\s+([a-z0-9_./-]+(?:\s+[a-z0-9_./-]+){0,2})\s+to\b/i,
+	/\bprefer\s+\S+(?:\s+\S+){0,2}\s+over\s+([a-z0-9_./-]+(?:\s+[a-z0-9_./-]+){0,2})/i,
+	/\b(?:no\s+longer\s+use|stop\s+using|drop(?:ped)?|deprecat(?:ed?|ing))\s+([a-z0-9_./-]+(?:\s+[a-z0-9_./-]+){0,2})/i,
+	/\brather\s+than\s+([a-z0-9_./-]+(?:\s+[a-z0-9_./-]+){0,2})/i,
+	/\bnot\s+([a-z0-9_./-]+)\b/i,
+];
+
+const ORDINAL_SCOPE_RE = /\b(phase|stage|step|wave|tier|layer|round|pass|level|sprint|milestone)\s*#?\s*(\d+)\b/gi;
+
+const NAMED_SCOPE_DIMENSIONS = [
+	['env', [
+		['staging', /\bstaging\b/i],
+		['prod', /\bprod(?:uction)?\b/i],
+		['dev', /\bdev(?:elopment)?\b/i],
+		['local', /\blocal\b/i],
+		['ci', /\bci\b/i],
+	]],
+	['rw', [
+		['read', /\bread(?:s|only|ing)?\b/i],
+		['write', /\bwrit(?:e|es|ing)\b/i],
+	]],
+	['side', [
+		['client', /\b(?:client|frontend)\b/i],
+		['server', /\b(?:server|backend)\b/i],
+	]],
+	['os', [
+		['windows', /\bwindows\b/i],
+		['linux', /\blinux\b/i],
+		['macos', /\bmacos\b/i],
+	]],
+	['device', [
+		['mobile', /\b(?:mobile|phone)\b/i],
+		['desktop', /\bdesktop\b/i],
+	]],
+	['visibility', [
+		['public', /\bpublic\b/i],
+		['private', /\b(?:private|internal)\b/i],
+	]],
+	['test_tier', [
+		['unit', /\bunit\b/i],
+		['integration', /\bintegration\b/i],
+		['e2e', /\be2e\b/i],
+	]],
+	['direction', [
+		['inbound', /\b(?:inbound|ingress)\b/i],
+		['outbound', /\b(?:outbound|egress)\b/i],
+	]],
+	['storage_tier', [
+		['hot', /\bhot\b/i],
+		['cold', /\bcold\b/i],
+	]],
+	['role', [
+		['admin', /\badmin\b/i],
+		['guest', /\bguest\b/i],
+	]],
+];
+
+export function isImmutableCoreCard(card) {
+	if (!card || typeof card !== 'object') return true;
+	if (card._layer === 'L1' || card._layer === 'L2') return true;
+	if (card.security === true || card.tier === 0) return true;
+	const id = String(card.id || '').trim().toLowerCase();
+	if (id.startsWith('mk-l1-') || id.startsWith('mk-pref-')) return true;
+	if (card.pinned === true || String(card.kind || '').trim().toLowerCase() === 'preference') return true;
+	const cls = String(card.class || '').trim().toLowerCase();
+	for (const p of IMMUTABLE_CORE_CLASSES) {
+		if (cls === p || cls.startsWith(`${p}:`)) return true;
+	}
+	if (Array.isArray(card.tags) && card.tags.some((t) => IMMUTABLE_CORE_CLASSES.has(String(t || '').trim().toLowerCase()))) {
+		return true;
+	}
+	return false;
+}
+
+export function isProtectedCard(card) {
+	if (isImmutableCoreCard(card)) return true;
+	const cls = String(card.class || '').trim().toLowerCase();
+	for (const p of SCOPED_LOCK_CLASSES) {
+		if (cls === p || cls.startsWith(`${p}:`)) return true;
+	}
+	if (Array.isArray(card.tags) && card.tags.some((t) => SCOPED_LOCK_CLASSES.has(String(t || '').trim().toLowerCase()))) {
+		return true;
+	}
+	return false;
+}
+
+export function tokenizeSubject(text) {
+	return String(text || '')
+		.toLowerCase()
+		.split(/[^a-z0-9]+/)
+		.filter((t) => t.length >= 2 && !SUBJECT_STOP_WORDS.has(t));
+}
+
+function extractScopeFacets(card) {
+	const text = `${card?.cue || ''} ${(Array.isArray(card?.tags) ? card.tags.join(' ') : '')}`;
+	const facets = new Map();
+
+	ORDINAL_SCOPE_RE.lastIndex = 0;
+	let m;
+	while ((m = ORDINAL_SCOPE_RE.exec(text)) !== null) {
+		const dim = `ordinal:${m[1].toLowerCase()}`;
+		const val = m[2];
+		if (!facets.has(dim)) facets.set(dim, new Set());
+		facets.get(dim).add(val);
+	}
+
+	for (const [dim, pairs] of NAMED_SCOPE_DIMENSIONS) {
+		for (const [val, re] of pairs) {
+			if (re.test(text)) {
+				if (!facets.has(dim)) facets.set(dim, new Set());
+				facets.get(dim).add(val);
+			}
+		}
+	}
+	return facets;
+}
+
+function extractReplacedTokens(text) {
+	const s = String(text || '');
+	const out = new Set();
+	for (const re of REPLACED_TARGET_PATTERNS) {
+		const m = s.match(re);
+		if (m && m[1]) {
+			for (const tok of tokenizeSubject(m[1])) out.add(tok);
+		}
+	}
+	return out;
+}
+
+export function hasDisjointScopeFacet(newCard, oldCard) {
+	const newFacets = extractScopeFacets(newCard);
+	const oldFacets = extractScopeFacets(oldCard);
+	const replacedToks = extractReplacedTokens(`${newCard?.cue || ''} ${newCard?.note || ''}`);
+
+	for (const [dim, newVals] of newFacets.entries()) {
+		const oldVals = oldFacets.get(dim);
+		if (!oldVals || oldVals.size === 0) continue;
+		let overlap = false;
+		for (const v of newVals) {
+			if (oldVals.has(v)) { overlap = true; break; }
+		}
+		if (overlap) continue;
+		let explicitlyReplaced = false;
+		for (const ov of oldVals) {
+			if (replacedToks.has(ov.toLowerCase())) { explicitlyReplaced = true; break; }
+		}
+		if (!explicitlyReplaced) return true;
+	}
+	return false;
+}
+
+function parseTimestampMs(ts) {
+	if (typeof ts === 'number') return Number.isFinite(ts) ? ts : NaN;
+	if (ts instanceof Date) return Number.isFinite(ts.getTime()) ? ts.getTime() : NaN;
+	if (typeof ts === 'string' && ts.trim()) {
+		const parsed = Date.parse(ts);
+		return Number.isFinite(parsed) ? parsed : NaN;
+	}
+	return NaN;
+}
+
+export function computeActivityRelativeAgeDays(cardTs, newestProjectTs) {
+	const cardMs = parseTimestampMs(cardTs);
+	const newestMs = parseTimestampMs(newestProjectTs);
+	if (!Number.isFinite(cardMs) || !Number.isFinite(newestMs)) return NaN;
+	if (cardMs >= newestMs) return 0;
+	return Math.round(((newestMs - cardMs) / MS_PER_DAY) * 1000) / 1000;
+}
+
+export function isArchivableByActivity(cardTs, newestProjectTs, { maxInactiveDays = 60 } = {}) {
+	const ageDays = computeActivityRelativeAgeDays(cardTs, newestProjectTs);
+	if (!Number.isFinite(ageDays)) return false;
+	return ageDays > maxInactiveDays;
+}
+
+function docSearchableText(doc) {
+	if (!doc || typeof doc !== 'object') return String(doc || '');
+	if (typeof doc.text === 'string' && !doc.cue) return doc.text;
+	const parts = [
+		doc.id || '',
+		doc.cue || '',
+		doc.note || '',
+		doc.class || '',
+		...(Array.isArray(doc.tags) ? doc.tags : []),
+		...(Array.isArray(doc.files) ? doc.files : []),
+		...(Array.isArray(doc.fps) ? doc.fps : []),
+	];
+	return parts.join(' ');
+}
+
+export function scoreBm25Saturating(query, docs, {
+	k1 = 1.2,
+	b = 0.75,
+	abstainCoverageFloor = 0.15,
+	saturateScale = 0.3,
+	saturateK = 3.0,
+} = {}) {
+	const queryTokens = [...new Set(tokenizeSubject(query))];
+	if (queryTokens.length === 0 || !Array.isArray(docs) || docs.length === 0) {
+		return { queryTokens, abstain: true, results: [] };
+	}
+
+	const N = docs.length;
+	const tokenizedDocs = docs.map((doc) => {
+		const tokens = tokenizeSubject(docSearchableText(doc));
+		const tf = new Map();
+		for (const t of tokens) tf.set(t, (tf.get(t) || 0) + 1);
+		return { doc, dl: tokens.length, tf };
+	});
+
+	const avgdl = tokenizedDocs.reduce((sum, d) => sum + d.dl, 0) / Math.max(1, N);
+	const df = new Map();
+	for (const qt of queryTokens) {
+		let count = 0;
+		for (const d of tokenizedDocs) {
+			if (d.tf.has(qt)) count += 1;
+		}
+		df.set(qt, count);
+	}
+
+	const results = [];
+	for (const d of tokenizedDocs) {
+		if (d.dl === 0) continue;
+		let bm25 = 0;
+		let matchedCount = 0;
+		const matchedTokens = [];
+		for (const qt of queryTokens) {
+			const f = d.tf.get(qt) || 0;
+			if (f === 0) continue;
+			matchedCount += 1;
+			matchedTokens.push(qt);
+			const docFreq = df.get(qt) || 0;
+			const idf = Math.log(1 + (N - docFreq + 0.5) / (docFreq + 0.5));
+			const denom = f + k1 * (1 - b + b * (d.dl / Math.max(1, avgdl)));
+			bm25 += idf * ((f * (k1 + 1)) / denom);
+		}
+
+		const coverage = matchedCount / queryTokens.length;
+		if (bm25 <= 0 || coverage < abstainCoverageFloor) continue;
+
+		const saturated = saturateScale * (bm25 / (bm25 + saturateK));
+		results.push({
+			id: d.doc && d.doc.id ? d.doc.id : undefined,
+			doc: d.doc,
+			bm25: Math.round(bm25 * 10000) / 10000,
+			saturated: Math.round(saturated * 10000) / 10000,
+			coverage: Math.round(coverage * 10000) / 10000,
+			matchedCount,
+			matchedTokens,
+			abstain: false,
+		});
+	}
+
+	results.sort((a, b) => b.bm25 - a.bm25 || (String(a.id || '') < String(b.id || '') ? -1 : 1));
+	return {
+		queryTokens,
+		abstain: results.length === 0,
+		results,
+	};
+}
+
+// ---------------------------------------------------------------------------
+// U4 Ebbinghaus Retention Decay & Polarity Contradiction Dampening
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_BASE_STABILITY_DAYS = 30;
+export const DEFAULT_REINFORCEMENT_ALPHA = 0.75;
+export const DEFAULT_DECAY_THRESHOLD = 0.37; // exp(-1) ~= 0.3679 -> unaccessed card decays at t >= baseStabilityDays
+export const DEFAULT_SEARCH_RETENTION_WEIGHT = 0.25;
+export const DEFAULT_CONTRADICTION_DAMPEN_FACTOR = 0.35;
+
+const POLARITY_STOP_WORDS = new Set([
+	'always', 'never', 'avoid', 'forbid', 'forbidden', 'forbids', 'disable', 'disabled',
+	'disables', 'enable', 'enabled', 'enables', 'require', 'required', 'requires',
+	'enforce', 'enforced', 'enforces', 'prefer', 'prefers', 'use', 'uses', 'using',
+	'used', 'must', 'should', 'shall', 'not', 'dont', 'don', 'stop', 'longer',
+	'ban', 'banned', 'prohibit', 'prohibited', 'prohibits', 'allow', 'allowed',
+	'permit', 'permitted', 'please', 'make', 'sure', 'keep',
+]);
+
+const GENERIC_CONTRA_TAGS = new Set([
+	'owner-pref', 'mk-record', 'mk-locked-intake', 'bus-c1', 'handoff', 'decision',
+	'recipe', 'trap', 'preference', 'pref', 'general', 'note', 'fix-loop', 'red-green',
+	'memory', 'auto-intake', 'style-pin',
+]);
+
+const NEGATIVE_DIRECTIVE_RE = /\b(?:never|avoid(?:\s+using)?|forbid(?:den|s)?|do\s+not|don['\u2019]?t|must\s+not|should\s+not|shall\s+not|disable(?:d|s)?|ban(?:ned)?|prohibit(?:ed|s)?|stop\s+using|no\s+longer\s+use)(?:\s+(?:use|using|enable|require|enforce|run|call|allow|permit|add|commit|push|ship))?\b/gi;
+const POSITIVE_DIRECTIVE_RE = /\b(?:always|require(?:d|s)?|must\s+use|enable(?:d|s)?|enforce(?:d|s)?|prefer|use)\b/gi;
+
+const SCOPED_TAG_PREFIXES = ['tool:', 'env:', 'scope:', 'os:', 'stage:', 'tier:', 'repo:', 'path:'];
+
+export function isDecayExemptCard(card) {
+	if (!card || typeof card !== 'object') return true;
+	if (card._layer === 'L1' || card._layer === 'L2') return true;
+	const id = String(card.id || '').trim();
+	if (/^mk-(l1|pref)-/i.test(id)) return true;
+	if (card.pinned === true || String(card.kind || '').trim().toLowerCase() === 'preference') return true;
+	return isProtectedCard(card);
+}
+
+export function collectAccessStats(metricRows) {
+	const stats = new Map();
+	if (!Array.isArray(metricRows) || metricRows.length === 0) return stats;
+	for (const row of metricRows) {
+		if (!row || typeof row !== 'object') continue;
+		const ids = Array.isArray(row.hitIds)
+			? row.hitIds
+			: (row.cardId ? [row.cardId] : []);
+		if (ids.length === 0) continue;
+		const atStr = typeof row.at === 'string' && !Number.isNaN(Date.parse(row.at)) ? row.at : null;
+		const atMs = atStr ? Date.parse(atStr) : NaN;
+		for (const rawId of ids) {
+			const id = String(rawId || '').trim();
+			if (!id) continue;
+			let entry = stats.get(id);
+			if (!entry) {
+				entry = { hitCount: 0, lastHitAt: null, _lastHitMs: -Infinity };
+				stats.set(id, entry);
+			}
+			entry.hitCount += 1;
+			if (Number.isFinite(atMs) && atMs > entry._lastHitMs) {
+				entry._lastHitMs = atMs;
+				entry.lastHitAt = atStr;
+			}
+		}
+	}
+	for (const entry of stats.values()) {
+		delete entry._lastHitMs;
+	}
+	return stats;
+}
+
+export function getCardAnchorMs(card) {
+	if (!card || typeof card !== 'object') return NaN;
+	const fields = [card.updatedAt, card.recordedAt, card.eventAt, card.createdAt, card.at];
+	let best = NaN;
+	for (const v of fields) {
+		if (typeof v !== 'string' || !v) continue;
+		const ms = Date.parse(v);
+		if (Number.isFinite(ms) && (!Number.isFinite(best) || ms > best)) {
+			best = ms;
+		}
+	}
+	return best;
+}
+
+function resolveCardStats(card, accessStats) {
+	if (!accessStats) return { hitCount: 0, lastHitAt: null };
+	if (accessStats instanceof Map) {
+		const entry = accessStats.get(card && card.id);
+		return entry ? { hitCount: Math.max(0, Number(entry.hitCount) || 0), lastHitAt: entry.lastHitAt || null } : { hitCount: 0, lastHitAt: null };
+	}
+	if (typeof accessStats === 'object') {
+		if ('hitCount' in accessStats || 'lastHitAt' in accessStats) {
+			return {
+				hitCount: Math.max(0, Number(accessStats.hitCount) || 0),
+				lastHitAt: typeof accessStats.lastHitAt === 'string' ? accessStats.lastHitAt : null,
+			};
+		}
+		const entry = card && card.id ? accessStats[card.id] : null;
+		if (entry && typeof entry === 'object') {
+			return {
+				hitCount: Math.max(0, Number(entry.hitCount) || 0),
+				lastHitAt: typeof entry.lastHitAt === 'string' ? entry.lastHitAt : null,
+			};
+		}
+	}
+	return { hitCount: 0, lastHitAt: null };
+}
+
+export function computeEbbinghausRetention(
+	card,
+	nowIso = new Date().toISOString(),
+	accessStats = null,
+	{
+		baseStabilityDays = DEFAULT_BASE_STABILITY_DAYS,
+		alpha = DEFAULT_REINFORCEMENT_ALPHA,
+		threshold = DEFAULT_DECAY_THRESHOLD,
+	} = {},
+) {
+	const { hitCount, lastHitAt } = resolveCardStats(card, accessStats);
+	if (isDecayExemptCard(card)) {
+		return {
+			exempt: true,
+			retention: 1,
+			stabilityDays: Infinity,
+			tDays: 0,
+			hitCount,
+			lastHitAt,
+			decayed: false,
+		};
+	}
+
+	const nowMs = typeof nowIso === 'number' ? nowIso : Date.parse(nowIso || new Date().toISOString());
+	const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+	const cardAnchorMs = getCardAnchorMs(card);
+	const lastHitMs = lastHitAt ? Date.parse(lastHitAt) : NaN;
+
+	let anchorMs = cardAnchorMs;
+	if (Number.isFinite(lastHitMs) && (!Number.isFinite(anchorMs) || lastHitMs > anchorMs)) {
+		anchorMs = lastHitMs;
+	}
+
+	const tDaysRaw = Number.isFinite(anchorMs)
+		? Math.max(0, (effectiveNowMs - anchorMs) / MS_PER_DAY)
+		: 0;
+
+	const baseS = Math.max(1, Number(baseStabilityDays) || DEFAULT_BASE_STABILITY_DAYS);
+	const effAlpha = Math.max(0, Number.isFinite(Number(alpha)) ? Number(alpha) : DEFAULT_REINFORCEMENT_ALPHA);
+	const stabilityDaysRaw = baseS * (1 + effAlpha * Math.log1p(hitCount));
+	const retentionRaw = Math.exp(-tDaysRaw / stabilityDaysRaw);
+
+	const retention = Math.round(retentionRaw * 10000) / 10000;
+	const stabilityDays = Math.round(stabilityDaysRaw * 100) / 100;
+	const tDays = Math.round(tDaysRaw * 100) / 100;
+
+	return {
+		exempt: false,
+		retention,
+		stabilityDays,
+		tDays,
+		hitCount,
+		lastHitAt,
+		decayed: retention < threshold,
+	};
+}
+
+export function applyEbbinghausSearchFactor(
+	ranked,
+	{
+		nowIso = new Date().toISOString(),
+		accessStats = null,
+		weight = DEFAULT_SEARCH_RETENTION_WEIGHT,
+		baseStabilityDays = DEFAULT_BASE_STABILITY_DAYS,
+		alpha = DEFAULT_REINFORCEMENT_ALPHA,
+		abstainThreshold = 1.0,
+	} = {},
+) {
+	if (!Array.isArray(ranked) || ranked.length === 0) return ranked || [];
+	const effWeight = Math.max(0, Number(weight) || DEFAULT_SEARCH_RETENTION_WEIGHT);
+	const out = ranked.map((item) => {
+		if (!item || !item.card || isDecayExemptCard(item.card)) {
+			return item;
+		}
+		const eb = computeEbbinghausRetention(item.card, nowIso, accessStats, {
+			baseStabilityDays,
+			alpha,
+		});
+		const retentionDelta = effWeight * (eb.retention - 0.5);
+		const reinforcementBonus = Math.min(effWeight, 0.08 * Math.log1p(eb.hitCount));
+		const adjusted = item.score + retentionDelta + reinforcementBonus;
+		const floored = item.score >= abstainThreshold ? Math.max(abstainThreshold, adjusted) : adjusted;
+		return {
+			...item,
+			score: Math.round(floored * 1000) / 1000,
+			ebbinghaus: {
+				retention: eb.retention,
+				stabilityDays: eb.stabilityDays,
+				hitCount: eb.hitCount,
+			},
+		};
+	});
+	out.sort((a, b) => b.score - a.score || (a.card.id < b.card.id ? -1 : (a.card.id > b.card.id ? 1 : 0)));
+	return out;
+}
+
+export function classifyDirectivePolarity(text) {
+	const raw = String(text || '').trim();
+	if (!raw) return 'neutral';
+	NEGATIVE_DIRECTIVE_RE.lastIndex = 0;
+	const hasNeg = NEGATIVE_DIRECTIVE_RE.test(raw);
+	NEGATIVE_DIRECTIVE_RE.lastIndex = 0;
+	const withoutNeg = raw.replace(NEGATIVE_DIRECTIVE_RE, ' ');
+	POSITIVE_DIRECTIVE_RE.lastIndex = 0;
+	const hasPos = POSITIVE_DIRECTIVE_RE.test(withoutNeg);
+
+	if (hasNeg && !hasPos) return 'negative';
+	if (hasPos && !hasNeg) return 'positive';
+	if (hasNeg && hasPos) return 'mixed';
+	return 'neutral';
+}
+
+function subjectTokensOf(card) {
+	const toks = tokenizeSubject(card && card.cue ? card.cue : '');
+	return new Set(toks.filter((t) => t.length >= 3 && !POLARITY_STOP_WORDS.has(t)));
+}
+
+function nonGenericTagsOf(card) {
+	if (!card || !Array.isArray(card.tags)) return new Set();
+	return new Set(
+		card.tags
+			.map((t) => String(t || '').trim().toLowerCase())
+			.filter((t) => t && !t.startsWith('c3:') && !t.startsWith('wn:') && !GENERIC_CONTRA_TAGS.has(t)),
+	);
+}
+
+function normalizeFileList(card) {
+	if (!card || !Array.isArray(card.files)) return new Set();
+	return new Set(
+		card.files
+			.map((f) => String(f || '').replace(/\\/g, '/').replace(/^\.\//, '').trim().toLowerCase())
+			.filter((f) => f && f !== 'hub-handoff.md'),
+	);
+}
+
+function hasDisjointScopedTags(cardA, cardB) {
+	const tagsA = Array.isArray(cardA && cardA.tags) ? cardA.tags.map((t) => String(t || '').trim().toLowerCase()) : [];
+	const tagsB = Array.isArray(cardB && cardB.tags) ? cardB.tags.map((t) => String(t || '').trim().toLowerCase()) : [];
+	for (const prefix of SCOPED_TAG_PREFIXES) {
+		const setA = new Set(tagsA.filter((t) => t.startsWith(prefix)));
+		const setB = new Set(tagsB.filter((t) => t.startsWith(prefix)));
+		if (setA.size > 0 && setB.size > 0) {
+			let overlap = false;
+			for (const v of setA) {
+				if (setB.has(v)) { overlap = true; break; }
+			}
+			if (!overlap) return true;
+		}
+	}
+	return false;
+}
+
+export function hasDisjointContradictionScope(newerCard, olderCard) {
+	if (hasDisjointScopeFacet(newerCard, olderCard)) return true;
+	if (hasDisjointScopeFacet({ cue: newerCard && newerCard.cue, tags: [] }, { cue: olderCard && olderCard.cue, tags: [] })) {
+		return true;
+	}
+	if (hasDisjointScopedTags(newerCard, olderCard)) return true;
+	const filesA = normalizeFileList(newerCard);
+	const filesB = normalizeFileList(olderCard);
+	if (filesA.size > 0 && filesB.size > 0) {
+		let overlap = false;
+		for (const f of filesA) {
+			if (filesB.has(f)) { overlap = true; break; }
+		}
+		if (!overlap) return true;
+	}
+	return false;
+}
+
+export function detectPolarityContradictions(targetCards, referenceCards = null) {
+	if (!Array.isArray(targetCards) || targetCards.length === 0) return new Map();
+	const pool = Array.isArray(referenceCards) && referenceCards.length > 0 ? referenceCards : targetCards;
+	const dampenedById = new Map();
+
+	for (const older of targetCards) {
+		if (!older || !older.id) continue;
+		if (isDecayExemptCard(older)) continue;
+		const oldPol = classifyDirectivePolarity(older.cue || '');
+		if (oldPol !== 'positive' && oldPol !== 'negative') continue;
+		const oldMs = getCardAnchorMs(older);
+		if (!Number.isFinite(oldMs)) continue;
+
+		const oldToks = subjectTokensOf(older);
+		if (oldToks.size === 0) continue;
+		const oldTags = nonGenericTagsOf(older);
+
+		let bestContradictor = null;
+		for (const newer of pool) {
+			if (!newer || !newer.id || newer.id === older.id) continue;
+			const newPol = classifyDirectivePolarity(newer.cue || '');
+			if ((oldPol === 'positive' && newPol !== 'negative') || (oldPol === 'negative' && newPol !== 'positive')) {
+				continue;
+			}
+			const newMs = getCardAnchorMs(newer);
+			if (!Number.isFinite(newMs) || newMs <= oldMs) continue;
+			if (hasDisjointContradictionScope(newer, older)) continue;
+
+			const newToks = subjectTokensOf(newer);
+			const sharedToks = [...oldToks].filter((t) => newToks.has(t));
+			if (sharedToks.length === 0) continue;
+
+			const newTags = nonGenericTagsOf(newer);
+			const sharedTags = [...oldTags].filter((t) => newTags.has(t));
+			const unionSize = new Set([...oldToks, ...newToks]).size;
+			const jaccard = unionSize > 0 ? sharedToks.length / unionSize : 0;
+
+			const strongOverlap = sharedToks.length >= 2
+				|| (sharedToks.length >= 1 && sharedTags.length >= 1)
+				|| (sharedToks.length >= 1 && jaccard >= 0.4);
+			if (!strongOverlap) continue;
+
+			if (!bestContradictor || newMs > bestContradictor.newMs || (newMs === bestContradictor.newMs && newer.id < bestContradictor.newerId)) {
+				bestContradictor = {
+					olderId: older.id,
+					newerId: newer.id,
+					olderPolarity: oldPol,
+					newerPolarity: newPol,
+					sharedTokens: sharedToks.sort(),
+					sharedTags: sharedTags.sort(),
+					newMs,
+				};
+			}
+		}
+
+		if (bestContradictor) {
+			dampenedById.set(older.id, {
+				olderId: bestContradictor.olderId,
+				newerId: bestContradictor.newerId,
+				olderPolarity: bestContradictor.olderPolarity,
+				newerPolarity: bestContradictor.newerPolarity,
+				sharedTokens: bestContradictor.sharedTokens,
+				sharedTags: bestContradictor.sharedTags,
+			});
+		}
+	}
+
+	return dampenedById;
+}
+
+export function applyPolarityContradictionDampening(
+	ranked,
+	referenceCards = null,
+	{ dampenFactor = DEFAULT_CONTRADICTION_DAMPEN_FACTOR } = {},
+) {
+	if (!Array.isArray(ranked) || ranked.length === 0) {
+		return { ranked: ranked || [], dampenedIds: [], contradictions: [] };
+	}
+	const targetCards = ranked.map((r) => r.card).filter(Boolean);
+	const pool = Array.isArray(referenceCards) && referenceCards.length > 0 ? referenceCards : targetCards;
+	const byId = detectPolarityContradictions(targetCards, pool);
+	if (byId.size === 0) {
+		return { ranked, dampenedIds: [], contradictions: [] };
+	}
+	const factor = Math.max(0.05, Math.min(0.95, Number(dampenFactor) || DEFAULT_CONTRADICTION_DAMPEN_FACTOR));
+	const dampenedIds = [];
+	const contradictions = [];
+	const updated = ranked.map((item) => {
+		const info = item && item.card ? byId.get(item.card.id) : null;
+		if (!info) return item;
+		dampenedIds.push(item.card.id);
+		contradictions.push(info);
+		return {
+			...item,
+			score: Math.round(item.score * factor * 1000) / 1000,
+			contradictionDampened: true,
+			contradictedBy: info.newerId,
+		};
+	});
+	updated.sort((a, b) => b.score - a.score || (a.card.id < b.card.id ? -1 : (a.card.id > b.card.id ? 1 : 0)));
+	return { ranked: updated, dampenedIds, contradictions };
 }

@@ -10,7 +10,7 @@ import { MEMORY_OUTCOME_KINDS, deriveCanonicalSessionKey, hasSymlinkAncestor, re
 import { assertSafeRegularFile, loadShelf, MemorySecurityError, selectWithAbstain } from './memory-core.mjs';
 import { callerProvFromEnv } from './memory-episodes.mjs';
 import { isMemoryKilled } from './memory-kill.mjs';
-import { scrubText } from './safe-read.mjs';
+import { readBoundedText, SafeReadError, scrubText } from './safe-read.mjs';
 import safeSpawn from './safe-spawn.cjs';
 
 export const SOAK_FILE = 'shadow-intake-204-vendor-neutral-memory.jsonl';
@@ -34,6 +34,14 @@ export const ACTION_TAP_DIR = 'actions';
 export const ACTION_TAP_MAX_BYTES = 512;
 export const ACTION_TAP_FILE_MAX_BYTES = 256 * 1024;
 export const WORKSPACE_PEEK_MAX_FILES = 16;
+export const TURN0_BADGE_MAX_BYTES = 120;
+export const MEM_BADGES_FEED_FILE = 'mem-badges.jsonl';
+export const MEM_BADGES_FEED_MAX_BYTES = 65536;
+export const MEM_BADGE_PURPOSE = 'mem-badge';
+export const MEM_DAEMON_STATUS_FILE = 'mem-daemon-status.json';
+export const MEM_DAEMON_STATUS_MAX_BYTES = 8192;
+export const MEM_DAEMON_STATUS_PURPOSE = 'mem-daemon-status';
+export const FEED_SCHEMA_VERSION = 1;
 
 const MEM_LOCK_STALE_MS = 5000;
 const SCRUB_LOCAL_MAX_BYTES = 16384;
@@ -49,6 +57,8 @@ const ACTION_EDIT_TOOLS = new Set(['edit', 'edit_file', 'write', 'write_file', '
 const ACTION_READ_TOOLS = new Set(['read', 'read_file', 'view_file', 'grep', 'grep_search', 'glob', 'find_by_name', 'list_dir', 'ls']);
 
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
+const MULTILINE_ASCII = /^[\x09\x0a\x0d\x20-\x7e]*$/;
+const DAEMON_STATE_RE = /^[a-z0-9._:-]{1,32}$/i;
 const PROVIDER_RE = /^[a-z][a-z0-9-]{1,23}$/;
 const INVISIBLE_RE = /[\p{Cf}\p{Mn}\p{Me}\u115F\u1160\u3164\uFFA0\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\uFEFF]/gu;
 const CHITCHAT_RE = /^(?:hi|hey|hello|yo|ok|okay|yes|yep|yeah|no|nope|nah|sure|cool|nice|great|good|thanks|thank\s+you|thx|ty|got\s+it|sounds\s+good|looks\s+good|lgtm|awesome|perfect|done|bye|goodbye|morning|good\s+morning|good\s+night|please|ack|understood|noted|cheers|will\s+do|go\s+ahead|carry\s+on|continue)[!.?,\s]*$/i;
@@ -574,29 +584,493 @@ export function verifyRotationSeal(packet, { key = null, expectedSessionKey = nu
 	return { ok: true, drift: false, reason: null, badge: `[mem:seal OK rev=${rev}]` };
 }
 
+/**
+ * Compute per-session rotation seal filename under kit-memory, falling back to ROTATION_SEAL_FILE when no sessionKey is provided.
+ */
+export function rotationSealFileName(sessionKey = null) {
+	if (typeof sessionKey === 'string' && sessionKey.trim() !== '') {
+		const hash = crypto.createHash('sha256').update(sessionKey.trim(), 'utf8').digest('hex').slice(0, 16);
+		return `rotation-seal-${hash}.json`;
+	}
+	return ROTATION_SEAL_FILE;
+}
+
+function consumeSealFileSafe(sealPath, stopAt) {
+	try {
+		if (hasSymlinkAncestor(sealPath, stopAt)) return false;
+		const st = fs.lstatSync(sealPath, { throwIfNoEntry: false });
+		if (!st || st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) return false;
+		fs.unlinkSync(sealPath);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 function writeSealFileAtomic(commonDir, sealPacket) {
 	if (!commonDir) return { ok: false, reason: 'missing_target', path: null };
 	const absCommon = path.resolve(commonDir);
 	const memDir = path.join(absCommon, 'kit-memory');
-	if (hasSymlinkAncestor(memDir, absCommon)) return { ok: false, reason: 'symlink_rejected', path: null };
-	const sealPath = path.join(memDir, ROTATION_SEAL_FILE);
+	const sealKey = isObject(sealPacket) && typeof sealPacket.sk === 'string' && sealPacket.sk.trim() !== '' ? sealPacket.sk : null;
+	const sealPath = path.join(memDir, rotationSealFileName(sealKey));
+	if (hasSymlinkAncestor(sealPath, absCommon)) return { ok: false, reason: 'symlink_rejected', path: null };
 	const line = JSON.stringify(sealPacket);
 	if (!PRINTABLE_ASCII.test(line) || Buffer.byteLength(line, 'utf8') > ROTATION_SEAL_MAX_BYTES) {
 		return { ok: false, reason: 'seal_oversize', path: null };
 	}
 	let tmp = null;
+	let fd;
 	try {
 		fs.mkdirSync(memDir, { recursive: true });
+		const prev = fs.lstatSync(sealPath, { throwIfNoEntry: false });
+		if (prev && (prev.isSymbolicLink() || !prev.isFile() || prev.nlink !== 1)) {
+			return { ok: false, reason: 'unsafe_target', path: null };
+		}
 		assertSafeRegularFile(sealPath, { maxBytes: 4096, stopAt: absCommon });
 		tmp = `${sealPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-		fs.writeFileSync(tmp, `${line}\n`, { encoding: 'utf8', mode: 0o600 });
-		fs.renameSync(tmp, sealPath);
-		tmp = null;
+		fd = fs.openSync(tmp, 'wx', 0o600);
+		fs.writeSync(fd, `${line}\n`, null, 'utf8');
+		fs.fsyncSync(fd);
+		fs.closeSync(fd);
+		fd = undefined;
+		for (let i = 0; i < 6; i += 1) {
+			try {
+				fs.renameSync(tmp, sealPath);
+				tmp = null;
+				break;
+			} catch (e) {
+				if (!e || !RETRY_IO.has(e.code) || i === 5) throw e;
+				sleepBrief(10 * (i + 1));
+			}
+		}
 		return { ok: true, reason: null, path: sealPath };
 	} catch {
+		if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* best effort */ } }
 		if (tmp) { try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ } }
 		return { ok: false, reason: 'seal_write_fault', path: null };
 	}
+}
+
+function hasProhibitedOwnKeys(obj) {
+	if (!isObject(obj)) return false;
+	for (const k of Object.keys(obj)) {
+		if (PROHIBITED_KEYS.has(k)) return true;
+	}
+	return false;
+}
+
+function sanitizeBadgeInner(raw) {
+	const cleaned = stripInvisible(raw)
+		.replace(/[\r\n\t]+/g, ' ')
+		.replace(/[^\x20-\x7e]/g, ' ')
+		.replace(/\[/g, '(')
+		.replace(/\]/g, ')')
+		.replace(/\s+/g, ' ')
+		.trim();
+	return cleaned;
+}
+
+/**
+ * Format a single out-of-band Turn-0 badge as pure bracketed ASCII bounded to <= TURN0_BADGE_MAX_BYTES.
+ */
+export function formatTurn0Badge(badge, opts = {}) {
+	const rawCap = opts && Number.isFinite(Number(opts.maxBytes)) ? Math.floor(Number(opts.maxBytes)) : TURN0_BADGE_MAX_BYTES;
+	const cap = Math.min(TURN0_BADGE_MAX_BYTES, Math.max(0, rawCap));
+	if (cap < 3) return '';
+	let inner = '';
+	if (typeof badge === 'string') {
+		const trimmed = stripInvisible(badge).trim();
+		const unwrapped = trimmed.startsWith('[') && trimmed.endsWith(']') && trimmed.length >= 2
+			? trimmed.slice(1, -1)
+			: trimmed;
+		inner = sanitizeBadgeInner(unwrapped);
+	} else if (isObject(badge)) {
+		if (typeof badge.badge === 'string' && badge.badge.trim() !== '') {
+			const trimmed = stripInvisible(badge.badge).trim();
+			const unwrapped = trimmed.startsWith('[') && trimmed.endsWith(']') && trimmed.length >= 2
+				? trimmed.slice(1, -1)
+				: trimmed;
+			inner = sanitizeBadgeInner(unwrapped);
+		} else if (typeof badge.text === 'string' && badge.text.trim() !== '') {
+			const trimmed = stripInvisible(badge.text).trim();
+			const unwrapped = trimmed.startsWith('[') && trimmed.endsWith(']') && trimmed.length >= 2
+				? trimmed.slice(1, -1)
+				: trimmed;
+			inner = sanitizeBadgeInner(unwrapped);
+		} else {
+			const parts = [];
+			if (typeof badge.kind === 'string' && badge.kind.trim() !== '') parts.push(badge.kind.trim());
+			if (typeof badge.status === 'string' && badge.status.trim() !== '') parts.push(badge.status.trim());
+			else if (typeof badge.state === 'string' && badge.state.trim() !== '') parts.push(badge.state.trim());
+			if (typeof badge.label === 'string' && badge.label.trim() !== '') parts.push(badge.label.trim());
+			if (typeof badge.value === 'string' && badge.value.trim() !== '') parts.push(badge.value.trim());
+			if (Number.isSafeInteger(badge.rev) && badge.rev >= 0) parts.push(`rev=${badge.rev}`);
+			if (Number.isSafeInteger(badge.count) && badge.count >= 0) parts.push(String(badge.count));
+			inner = sanitizeBadgeInner(parts.join(' '));
+		}
+	}
+	if (!inner) return '';
+	const clipped = inner.slice(0, cap - 2).trim();
+	if (!clipped) return '';
+	return `[${clipped}]`;
+}
+
+function selectTurn0Badges(badges = [], opts = {}) {
+	const rawCap = opts && Number.isFinite(Number(opts.maxBytes)) ? Math.floor(Number(opts.maxBytes)) : TURN0_BADGE_MAX_BYTES;
+	const cap = Math.min(TURN0_BADGE_MAX_BYTES, Math.max(0, rawCap));
+	if (cap < 3) return { badges: [], badgeStrip: '', bytes: 0 };
+	const sep = typeof opts?.separator === 'string' && PRINTABLE_ASCII.test(opts.separator) && opts.separator.length > 0 && opts.separator.length <= 4
+		? opts.separator
+		: ' ';
+	const list = Array.isArray(badges) ? badges : (badges ? [badges] : []);
+	const seen = new Set();
+	const chosen = [];
+	let usedBytes = 0;
+	const sepBytes = Buffer.byteLength(sep, 'utf8');
+	for (const item of list) {
+		const formatted = formatTurn0Badge(item, { maxBytes: cap });
+		if (!formatted || seen.has(formatted)) continue;
+		const b = Buffer.byteLength(formatted, 'utf8');
+		const nextBytes = chosen.length === 0 ? b : usedBytes + sepBytes + b;
+		if (nextBytes > cap) continue;
+		seen.add(formatted);
+		chosen.push(formatted);
+		usedBytes = nextBytes;
+	}
+	const badgeStrip = chosen.join(sep);
+	return { badges: chosen, badgeStrip, bytes: Buffer.byteLength(badgeStrip, 'utf8') };
+}
+
+/**
+ * Format an out-of-band Turn-0 badge strip bounded strictly to <= TURN0_BADGE_MAX_BYTES (120 B) UTF-8, pure ASCII.
+ */
+export function formatTurn0BadgeStrip(badges = [], opts = {}) {
+	return selectTurn0Badges(badges, opts).badgeStrip;
+}
+
+function readLockedFeedText(filePath, { maxBytes, stopAt }) {
+	const abs = path.resolve(filePath);
+	if (hasSymlinkAncestor(abs, stopAt)) {
+		return { ok: false, fault: true, present: true, text: '', reason: 'SYMLINK_REJECTED' };
+	}
+	let st;
+	try {
+		st = fs.lstatSync(abs, { throwIfNoEntry: false });
+	} catch {
+		return { ok: false, fault: true, present: true, text: '', reason: 'STAT_FAULT' };
+	}
+	if (!st) {
+		return { ok: true, fault: false, present: false, text: '', reason: 'absent' };
+	}
+	if (st.isSymbolicLink()) {
+		return { ok: false, fault: true, present: true, text: '', reason: 'SYMLINK_REJECTED' };
+	}
+	if (!st.isFile()) {
+		return { ok: false, fault: true, present: true, text: '', reason: 'NOT_REGULAR_FILE' };
+	}
+	if (st.nlink !== 1) {
+		return { ok: false, fault: true, present: true, text: '', reason: 'HARDLINK_REJECTED' };
+	}
+	if (st.size > maxBytes) {
+		return { ok: false, fault: true, present: true, text: '', reason: 'FILE_OVERSIZE' };
+	}
+	try {
+		assertSafeRegularFile(abs, { maxBytes, stopAt });
+		const text = readBoundedText(abs, { maxBytes, stopAt });
+		if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+			return { ok: false, fault: true, present: true, text: '', reason: 'FILE_OVERSIZE' };
+		}
+		return { ok: true, fault: false, present: true, text, reason: 'ok' };
+	} catch (err) {
+		const code = (err instanceof MemorySecurityError || err instanceof SafeReadError) && err.code
+			? err.code
+			: 'READ_FAULT';
+		return { ok: false, fault: true, present: true, text: '', reason: code };
+	}
+}
+
+/**
+ * Atomically build and persist a Rotation Seal packet under <commonDir>/kit-memory/rotation-seal.json.
+ */
+export function flushRotationSeal({ commonDir, provider = 'generic', sessionKey, turnCount = 0, input = {}, key = null, kid = 'k1', localPatterns = [] } = {}) {
+	const seal = buildRotationSeal({ provider, sessionKey, turnCount, input, key, kid, localPatterns });
+	const wr = writeSealFileAtomic(commonDir, seal);
+	const sealBytes = Buffer.byteLength(JSON.stringify(seal), 'utf8');
+	return {
+		ok: wr.ok,
+		reason: wr.reason,
+		path: wr.path,
+		seal,
+		sealBytes,
+		sealPersisted: wr.ok,
+		badge: `[mem:seal ${wr.ok ? 'OK' : 'DRIFT'} rev=${seal.rev}]`,
+	};
+}
+
+/**
+ * Read and verify the per-session persisted Rotation Seal file on Turn-1 prompt via verifyRotationSeal.
+ * Clean no-op when absent; reports DRIFT on tamper, symlink, oversize, bad checksum/HMAC, or session mismatch.
+ * When consume is true, unlinks the safe regular seal file after verification so Turn-1 fires once.
+ */
+export function verifyPersistedRotationSeal({ commonDir, repoRoot = null, claudeHome = null, key = undefined, expectedSessionKey = null, consume = false } = {}) {
+	if (!commonDir) {
+		return { present: false, ok: true, drift: false, status: null, reason: 'absent', badge: '', rev: null, seal: null, path: null, consumed: false };
+	}
+	const absCommon = path.resolve(commonDir);
+	const sealPath = path.join(absCommon, 'kit-memory', rotationSealFileName(expectedSessionKey));
+	const raw = readLockedFeedText(sealPath, { maxBytes: ROTATION_SEAL_MAX_BYTES + 2, stopAt: absCommon });
+	if (!raw.present) {
+		return { present: false, ok: true, drift: false, status: null, reason: 'absent', badge: '', rev: null, seal: null, path: sealPath, consumed: false };
+	}
+	const failDrift = (reason, rev = 0, allowConsume = false) => {
+		const consumed = consume && allowConsume ? consumeSealFileSafe(sealPath, absCommon) : false;
+		return {
+			present: true,
+			ok: false,
+			drift: true,
+			status: 'DRIFT',
+			reason,
+			badge: `[mem:seal DRIFT rev=${rev}]`,
+			rev,
+			seal: null,
+			path: sealPath,
+			consumed,
+		};
+	};
+	if (raw.fault) return failDrift(raw.reason, 0, false);
+	const trimmed = raw.text.trim();
+	if (!trimmed || !PRINTABLE_ASCII.test(trimmed) || Buffer.byteLength(trimmed, 'utf8') > ROTATION_SEAL_MAX_BYTES) {
+		return failDrift('invalid_seal', 0, true);
+	}
+	let packet;
+	try {
+		packet = JSON.parse(trimmed);
+	} catch {
+		return failDrift('invalid_json', 0, true);
+	}
+	if (!isObject(packet) || hasProhibitedOwnKeys(packet)) {
+		return failDrift('invalid_seal', 0, true);
+	}
+	const rev = Number.isSafeInteger(packet.rev) && packet.rev >= 0 ? packet.rev : 0;
+	const signingKey = key !== undefined ? key : loadSigningKey(repoRoot, absCommon, claudeHome);
+	if (signingKey && packet.hmac === undefined) {
+		return failDrift('missing_hmac', rev, true);
+	}
+	const verdict = verifyRotationSeal(packet, { key: signingKey, expectedSessionKey });
+	const consumed = consume ? consumeSealFileSafe(sealPath, absCommon) : false;
+	return {
+		present: true,
+		ok: verdict.ok,
+		drift: verdict.drift,
+		status: verdict.ok ? 'OK' : 'DRIFT',
+		reason: verdict.reason,
+		badge: verdict.badge,
+		rev,
+		seal: verdict.ok ? packet : null,
+		path: sealPath,
+		consumed,
+	};
+}
+
+/**
+ * Locked disk/IPC feed reader for <commonDir>/kit-memory/mem-badges.jsonl (max 65,536 B, schema v: 1).
+ * Enforces lstatSync no-symlink + hasSymlinkAncestor + assertSafeRegularFile + HMAC verification.
+ * Clean no-op when absent; fail-closed (mem:off(fault), 0 badges, fault: true) on any tamper or fault.
+ */
+export function readMemoryFeedBadges({ commonDir, repoRoot = null, claudeHome = null, key = undefined, expectedSessionKey = null, nowMs = Date.now() } = {}) {
+	if (!commonDir) {
+		return { ok: true, fault: false, present: false, ch1: null, path: null, rows: [], badges: [], badgeStrip: '', bytes: 0, reason: 'absent' };
+	}
+	const absCommon = path.resolve(commonDir);
+	const filePath = path.join(absCommon, 'kit-memory', MEM_BADGES_FEED_FILE);
+	const failClosed = (reason) => ({
+		ok: false,
+		fault: true,
+		present: true,
+		ch1: 'mem:off(fault)',
+		path: filePath,
+		rows: [],
+		badges: [],
+		badgeStrip: '',
+		bytes: 0,
+		reason,
+	});
+	const raw = readLockedFeedText(filePath, { maxBytes: MEM_BADGES_FEED_MAX_BYTES, stopAt: absCommon });
+	if (!raw.present) {
+		return { ok: true, fault: false, present: false, ch1: null, path: filePath, rows: [], badges: [], badgeStrip: '', bytes: 0, reason: 'absent' };
+	}
+	if (raw.fault) return failClosed(raw.reason);
+	const lines = raw.text.split(/\r?\n/).filter((l) => l.length > 0);
+	if (lines.length === 0) {
+		return { ok: true, fault: false, present: true, ch1: null, path: filePath, rows: [], badges: [], badgeStrip: '', bytes: 0, reason: 'empty' };
+	}
+	const signingKey = key !== undefined ? key : loadSigningKey(repoRoot, absCommon, claudeHome);
+	if (!signingKey) return failClosed('MISSING_KEY');
+
+	const rows = [];
+	const rawBadges = [];
+	for (const line of lines) {
+		if (!PRINTABLE_ASCII.test(line)) return failClosed('NON_ASCII');
+		let row;
+		try {
+			row = JSON.parse(line);
+		} catch {
+			return failClosed('INVALID_JSON');
+		}
+		if (!isObject(row) || hasProhibitedOwnKeys(row)) return failClosed('INVALID_SCHEMA');
+		if (row.v !== FEED_SCHEMA_VERSION) return failClosed('INVALID_SCHEMA');
+		if (row.p !== MEM_BADGE_PURPOSE) return failClosed('BAD_PURPOSE');
+		if (row.at !== undefined && (typeof row.at !== 'string' || Number.isNaN(Date.parse(row.at)))) {
+			return failClosed('INVALID_SCHEMA');
+		}
+		if (row.expiresAt !== undefined && (typeof row.expiresAt !== 'string' || Number.isNaN(Date.parse(row.expiresAt)))) {
+			return failClosed('INVALID_SCHEMA');
+		}
+		if (row.sk !== undefined && (typeof row.sk !== 'string' || !/^[0-9a-f]{16}$/.test(row.sk))) {
+			return failClosed('INVALID_SCHEMA');
+		}
+		if (!verifyMemoryRow(row, signingKey)) return failClosed('BAD_HMAC');
+		const formatted = formatTurn0Badge(row);
+		if (!formatted) return failClosed('INVALID_SCHEMA');
+		if (row.expiresAt !== undefined && Date.parse(row.expiresAt) <= nowMs) continue;
+		if (expectedSessionKey !== null && row.sk !== undefined && row.sk !== expectedSessionKey) continue;
+		rows.push(row);
+		rawBadges.push(formatted);
+	}
+	const strip = selectTurn0Badges(rawBadges, { maxBytes: TURN0_BADGE_MAX_BYTES });
+	return {
+		ok: true,
+		fault: false,
+		present: true,
+		ch1: null,
+		path: filePath,
+		rows,
+		badges: strip.badges,
+		badgeStrip: strip.badgeStrip,
+		bytes: strip.bytes,
+		reason: 'ok',
+	};
+}
+
+/**
+ * Locked disk/IPC feed reader for <commonDir>/kit-memory/mem-daemon-status.json (max 8,192 B, schema v: 1).
+ * Enforces lstatSync no-symlink + hasSymlinkAncestor + assertSafeRegularFile + HMAC verification.
+ * Clean no-op when absent; fail-closed (mem:off(fault), 0 badges, fault: true) on any tamper or fault.
+ */
+export function readDaemonStatusFeed({ commonDir, repoRoot = null, claudeHome = null, key = undefined } = {}) {
+	if (!commonDir) {
+		return { ok: true, fault: false, present: false, ch1: null, path: null, status: null, badge: '', reason: 'absent' };
+	}
+	const absCommon = path.resolve(commonDir);
+	const filePath = path.join(absCommon, 'kit-memory', MEM_DAEMON_STATUS_FILE);
+	const failClosed = (reason) => ({
+		ok: false,
+		fault: true,
+		present: true,
+		ch1: 'mem:off(fault)',
+		path: filePath,
+		status: null,
+		badge: '',
+		reason,
+	});
+	const raw = readLockedFeedText(filePath, { maxBytes: MEM_DAEMON_STATUS_MAX_BYTES, stopAt: absCommon });
+	if (!raw.present) {
+		return { ok: true, fault: false, present: false, ch1: null, path: filePath, status: null, badge: '', reason: 'absent' };
+	}
+	if (raw.fault) return failClosed(raw.reason);
+	if (!raw.text.trim() || !MULTILINE_ASCII.test(raw.text)) return failClosed('NON_ASCII');
+	let row;
+	try {
+		row = JSON.parse(raw.text);
+	} catch {
+		return failClosed('INVALID_JSON');
+	}
+	if (!isObject(row) || hasProhibitedOwnKeys(row)) return failClosed('INVALID_SCHEMA');
+	if (row.v !== FEED_SCHEMA_VERSION) return failClosed('INVALID_SCHEMA');
+	if (row.p !== MEM_DAEMON_STATUS_PURPOSE) return failClosed('BAD_PURPOSE');
+	const stateVal = row.state !== undefined ? row.state : row.status;
+	if (typeof stateVal !== 'string' || !DAEMON_STATE_RE.test(stateVal)) return failClosed('INVALID_SCHEMA');
+	if (row.at !== undefined && (typeof row.at !== 'string' || Number.isNaN(Date.parse(row.at)))) {
+		return failClosed('INVALID_SCHEMA');
+	}
+	if (row.badge !== undefined && typeof row.badge !== 'string') return failClosed('INVALID_SCHEMA');
+	const signingKey = key !== undefined ? key : loadSigningKey(repoRoot, absCommon, claudeHome);
+	if (!signingKey) return failClosed('MISSING_KEY');
+	if (!verifyMemoryRow(row, signingKey)) return failClosed('BAD_HMAC');
+	let badge = '';
+	if (row.badge !== undefined) {
+		if (row.badge !== '') {
+			badge = formatTurn0Badge(row.badge);
+			if (!badge) return failClosed('INVALID_SCHEMA');
+		}
+	} else {
+		badge = formatTurn0Badge({ kind: 'mem:daemon', label: stateVal });
+	}
+	return {
+		ok: true,
+		fault: false,
+		present: true,
+		ch1: null,
+		path: filePath,
+		status: row,
+		badge,
+		reason: 'ok',
+	};
+}
+
+/**
+ * Combined locked disk/IPC feed reader for mem-badges.jsonl and mem-daemon-status.json.
+ * Fails closed with mem:off(fault) and 0 badges if either feed faults.
+ */
+export function readMemoryFeeds({ commonDir, repoRoot = null, claudeHome = null, key = undefined, expectedSessionKey = null, nowMs = Date.now() } = {}) {
+	const badgesFeed = readMemoryFeedBadges({ commonDir, repoRoot, claudeHome, key, expectedSessionKey, nowMs });
+	if (badgesFeed.fault) {
+		return {
+			ok: false,
+			fault: true,
+			present: true,
+			ch1: 'mem:off(fault)',
+			badges: [],
+			badgeStrip: '',
+			bytes: 0,
+			daemonStatus: null,
+			badgesFeed,
+			daemonFeed: null,
+			reason: badgesFeed.reason,
+		};
+	}
+	const daemonFeed = readDaemonStatusFeed({ commonDir, repoRoot, claudeHome, key });
+	if (daemonFeed.fault) {
+		return {
+			ok: false,
+			fault: true,
+			present: true,
+			ch1: 'mem:off(fault)',
+			badges: [],
+			badgeStrip: '',
+			bytes: 0,
+			daemonStatus: null,
+			badgesFeed,
+			daemonFeed,
+			reason: daemonFeed.reason,
+		};
+	}
+	const combined = [...badgesFeed.badges, ...(daemonFeed.badge ? [daemonFeed.badge] : [])];
+	const strip = selectTurn0Badges(combined, { maxBytes: TURN0_BADGE_MAX_BYTES });
+	const present = badgesFeed.present || daemonFeed.present;
+	return {
+		ok: true,
+		fault: false,
+		present,
+		ch1: null,
+		badges: strip.badges,
+		badgeStrip: strip.badgeStrip,
+		bytes: strip.bytes,
+		daemonStatus: daemonFeed.status,
+		badgesFeed,
+		daemonFeed,
+		reason: present ? 'ok' : 'absent',
+	};
 }
 
 function classifyActionTool(toolName) {
@@ -746,6 +1220,7 @@ export function handleMemoryHook(event = {}, opts = {}) {
 			return makeZero('shadow', 'mem:off(shadow)', 'pre_compact_shadow', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, seal, sealBytes, sealPersisted: false, badge, ...metaExtra });
 		}
 		const wr = writeSealFileAtomic(commonDir, seal);
+		const flushBadge = wr.ok ? badge : `[mem:seal DRIFT rev=${seal.rev}]`;
 		appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: 'pre_compact', mode: 'enforce', ch1: 'mem:seal', n: 0, b: 0, tc: turnCount, mm: 0, r: wr.ok ? 'pre-compact' : 'seal-fault' } });
 		return makeZero('enforce', 'mem:seal', wr.ok ? 'pre_compact_sealed' : wr.reason, {
 			provider: prov,
@@ -756,8 +1231,9 @@ export function handleMemoryHook(event = {}, opts = {}) {
 			seal,
 			sealBytes,
 			sealPersisted: wr.ok,
+			sealStatus: wr.ok ? 'OK' : 'DRIFT',
 			sealPath: wr.path,
-			badge,
+			badge: flushBadge,
 			...metaExtra,
 		});
 	}
@@ -815,23 +1291,69 @@ export function handleMemoryHook(event = {}, opts = {}) {
 		});
 	}
 
+	let turn0Extra = {};
+	if (stage === 'prompt') {
+		const feed = readMemoryFeeds({ commonDir, repoRoot, claudeHome, key, expectedSessionKey: sKey });
+		if (feed.fault) {
+			appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: stage, mode, ch1: 'mem:off(fault)', n: 0, b: 0, tc: turnCount, mm: 0, r: 'feed-fault' } });
+			return makeZero(mode, 'mem:off(fault)', feed.reason || 'FEED_FAULT', {
+				ok: false,
+				fault: true,
+				provider: prov,
+				sessionKey: sKey,
+				turnCount,
+				stage,
+				repoRoot,
+				turn0Badges: [],
+				turn0BadgeStrip: '',
+				sealStatus: null,
+				sealCheck: null,
+				feedFault: true,
+				...metaExtra,
+			});
+		}
+		const sealCheck = verifyPersistedRotationSeal({
+			commonDir,
+			repoRoot,
+			claudeHome,
+			key,
+			expectedSessionKey: typeof input.sealSessionKey === 'string' ? input.sealSessionKey : sKey,
+			consume: true,
+		});
+		const rawTurn0 = [];
+		if (sealCheck.present && sealCheck.badge) rawTurn0.push(sealCheck.badge);
+		if (feed.badges.length > 0) rawTurn0.push(...feed.badges);
+		const turn0 = selectTurn0Badges(rawTurn0, { maxBytes: TURN0_BADGE_MAX_BYTES });
+		const sealMeta = sealCheck.present
+			? { status: sealCheck.status, ok: sealCheck.ok, drift: sealCheck.drift, rev: sealCheck.rev, reason: sealCheck.reason, badge: sealCheck.badge }
+			: null;
+		turn0Extra = {
+			turn0Badges: turn0.badges,
+			turn0BadgeStrip: turn0.badgeStrip,
+			sealStatus: sealCheck.present ? sealCheck.status : null,
+			sealCheck: sealMeta,
+			...(sealCheck.present ? { badge: sealCheck.badge } : {}),
+			...(feed.daemonStatus ? { daemonStatus: feed.daemonStatus } : {}),
+		};
+	}
+
 	const promptText = stripInvisible(input.prompt ?? input.lastUserInput ?? input.text ?? '');
 	if (stage === 'prompt') {
 		if (isT3Relay(promptText)) {
 			appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: stage, mode, ch1: 'mem:0', n: 0, b: 0, tc: turnCount, mm: 0, r: 't3-relay' } });
-			return makeZero(mode, 'mem:0', 't3_relay', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot });
+			return makeZero(mode, 'mem:0', 't3_relay', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, ...metaExtra, ...turn0Extra });
 		}
 		if (promptText.trim().length < MIN_PROMPT_CHARS) {
 			appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: stage, mode, ch1: 'mem:0', n: 0, b: 0, tc: turnCount, mm: 0, r: 'empty' } });
-			return makeZero(mode, 'mem:0', 'short_prompt', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot });
+			return makeZero(mode, 'mem:0', 'short_prompt', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, ...metaExtra, ...turn0Extra });
 		}
 		if (isChitchat(promptText)) {
 			appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: stage, mode, ch1: 'mem:0', n: 0, b: 0, tc: turnCount, mm: 0, r: 'chitchat' } });
-			return makeZero(mode, 'mem:0', 'chitchat', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot });
+			return makeZero(mode, 'mem:0', 'chitchat', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, ...metaExtra, ...turn0Extra });
 		}
 		if (hasFilePath(promptText) && opts.deferPathToPreEdit !== false) {
 			appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: stage, mode, ch1: 'mem:0', n: 0, b: 0, tc: turnCount, mm: 0, r: 'path-defer' } });
-			return makeZero(mode, 'mem:0', 'path_defer_pre_edit', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot });
+			return makeZero(mode, 'mem:0', 'path_defer_pre_edit', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, ...metaExtra, ...turn0Extra });
 		}
 	}
 
@@ -841,7 +1363,7 @@ export function handleMemoryHook(event = {}, opts = {}) {
 	} catch (err) {
 		const code = (err instanceof MemorySecurityError && err.code) || 'SHELF_FAULT';
 		appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: stage, mode, ch1: 'mem:off(fault)', n: 0, b: 0, tc: turnCount, mm: 0, r: 'fault' } });
-		return makeZero(mode, 'mem:off(fault)', code, { ok: false, fault: true, provider: prov, sessionKey: sKey, turnCount, stage, repoRoot });
+		return makeZero(mode, 'mem:off(fault)', code, { ok: false, fault: true, provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, turn0Badges: [], turn0BadgeStrip: '' });
 	}
 
 	const toolInput = isObject(input.tool_input) ? input.tool_input : {};
@@ -886,13 +1408,13 @@ export function handleMemoryHook(event = {}, opts = {}) {
 			turnId,
 			role,
 		});
-		return makeZero(mode, 'mem:0', 'abstain', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, ...metaExtra, ...peekExtra });
+		return makeZero(mode, 'mem:0', 'abstain', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, ...metaExtra, ...peekExtra, ...turn0Extra });
 	}
 
 	const cardIds = sel.ranked.map((r) => (r.card || r).id);
 	if (mode === 'shadow') {
 		appendSoakRow({ commonDir, key, row: { prov, sk: sKey, ev: stage, mode: 'shadow', ch1: 'mem:off(shadow)', n: cardIds.length, b: 0, tc: turnCount, mm: 0, r: 'shadow' } });
-		return makeZero('shadow', 'mem:off(shadow)', 'shadow', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, shadowMatchedIds: cardIds, ...metaExtra, ...peekExtra });
+		return makeZero('shadow', 'mem:off(shadow)', 'shadow', { provider: prov, sessionKey: sKey, turnCount, stage, repoRoot, shadowMatchedIds: cardIds, ...metaExtra, ...peekExtra, ...turn0Extra });
 	}
 
 	const text = renderLines(sel.ranked);
@@ -949,6 +1471,7 @@ export function handleMemoryHook(event = {}, opts = {}) {
 		rollbackLatchPath: ROLLBACK_LATCH_PATH,
 		...metaExtra,
 		...peekExtra,
+		...turn0Extra,
 	};
 }
 

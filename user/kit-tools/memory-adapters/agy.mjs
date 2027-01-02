@@ -55,8 +55,17 @@ export function runAgyMemoryHook(event = {}, opts = {}) {
 		{ ...opts, provider: PROVIDER },
 	);
 	let output = {};
-	if (res.bytes > 0 && (evName === 'PreInvocation' || evName === 'SessionStart')) {
-		output = { injectSteps: [{ systemMessage: { systemMessage: res.text } }] };
+	const isPromptEvent = evName === 'PreInvocation' || evName === 'SessionStart';
+	const badgeStrip = res.turn0BadgeStrip || '';
+	if (isPromptEvent && res.mode === 'enforce') {
+		const parts = [badgeStrip, res.bytes > 0 ? res.text : ''].filter(Boolean);
+		if (parts.length > 0) {
+			output = {
+				injectSteps: [{ systemMessage: { systemMessage: parts.join('\n') } }],
+				...(badgeStrip ? { badges: badgeStrip } : {}),
+				...(res.sealCheck ? { sealStatus: res.sealStatus, sealCheck: res.sealCheck } : {}),
+			};
+		}
 	}
 	return { ...res, output };
 }

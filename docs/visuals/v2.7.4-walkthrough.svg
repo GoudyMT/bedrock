@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1020 580" role="img" aria-labelledby="title desc">
+  <title id="title">Bedrock 2.7.4 Memory Architecture</title>
+  <desc id="desc">Flow diagram showing how Bedrock 2.7.4 organizes memory into structured groups, recalls only trusted local matches, shares signed global preferences across projects, and guards outbound curation and session handoffs.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; }
+      .col { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.2; }
+      .subcard { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1; }
+      .subcard-blue { fill: #f0f9ff; stroke: #bae6fd; stroke-width: 1; }
+      .subcard-green { fill: #f0fdf4; stroke: #bbf7d0; stroke-width: 1; }
+      .subcard-rose { fill: #fff1f2; stroke: #fecdd3; stroke-width: 1; }
+      .subcard-amber { fill: #fffbeb; stroke: #fde68a; stroke-width: 1; }
+      .pill-slate { fill: #e2e8f0; stroke: #cbd5e1; stroke-width: 1; }
+      .pill-blue { fill: #e0f2fe; stroke: #7dd3fc; stroke-width: 1; }
+      .pill-green { fill: #dcfce7; stroke: #86efac; stroke-width: 1; }
+      .pill-rose { fill: #ffe4e6; stroke: #fda4af; stroke-width: 1; }
+      .pill-amber { fill: #fef3c7; stroke: #fcd34d; stroke-width: 1; }
+      .link { fill: none; stroke: #475569; stroke-width: 1.8; }
+      .link-soft { fill: none; stroke: #94a3b8; stroke-width: 1.4; stroke-dasharray: 4 3; }
+      .h1 { font-family: system-ui, -apple-system, sans-serif; font-size: 23px; font-weight: 700; fill: #0f172a; }
+      .sub { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; fill: #475569; }
+      .stage { font-family: system-ui, -apple-system, sans-serif; font-size: 11px; font-weight: 700; fill: #0f172a; }
+      .ctitle { font-family: system-ui, -apple-system, sans-serif; font-size: 15px; font-weight: 700; fill: #0f172a; }
+      .stitle { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .body { font-family: system-ui, -apple-system, sans-serif; font-size: 12px; fill: #334155; }
+      .foot-box { fill: #1e293b; stroke: #0f172a; stroke-width: 1; }
+      .foot { font-family: system-ui, -apple-system, sans-serif; font-size: 12px; font-weight: 600; fill: #f8fafc; }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-soft" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1020" height="580" rx="12"/>
+
+  <text class="h1" x="36" y="44">Bedrock 2.7.4 Memory Architecture</text>
+  <text class="sub" x="36" y="68">How structured memory groups, trusted local recall, shared global preferences, and outbound guards work together.</text>
+
+  <rect class="col" x="36" y="96" width="286" height="390" rx="12"/>
+  <rect class="pill-slate" x="54" y="114" width="112" height="22" rx="5"/>
+  <text class="stage" x="64" y="129">1. Organize</text>
+  <text class="ctitle" x="54" y="160">Structured Memory Groups</text>
+
+  <rect class="subcard" x="54" y="178" width="250" height="78" rx="8"/>
+  <text class="stitle" x="68" y="200">Core Rules and Decisions</text>
+  <text class="body" x="68" y="220">Keeps key project decisions compact</text>
+  <text class="body" x="68" y="238">and bounded at session start.</text>
+
+  <line class="link-soft" x1="179" y1="256" x2="179" y2="276" marker-end="url(#arrow-soft)"/>
+
+  <rect class="subcard" x="54" y="280" width="250" height="84" rx="8"/>
+  <text class="stitle" x="68" y="302">Topic Shelves at Scale</text>
+  <text class="body" x="68" y="322">Holds up to 50,000 indexed notes</text>
+  <text class="body" x="68" y="340">with smart aging so stale notes fade.</text>
+
+  <line class="link-soft" x1="179" y1="364" x2="179" y2="384" marker-end="url(#arrow-soft)"/>
+
+  <rect class="subcard" x="54" y="388" width="250" height="80" rx="8"/>
+  <text class="stitle" x="68" y="410">Safe Reversible Upgrades</text>
+  <text class="body" x="68" y="430">Migrates existing shelves cleanly</text>
+  <text class="body" x="68" y="448">with dry-run checks and full rollback.</text>
+
+  <path class="link" d="M 322 216 C 340 216, 340 190, 358 190" marker-end="url(#arrow)"/>
+  <path class="link" d="M 322 322 C 340 322, 340 388, 358 388" marker-end="url(#arrow)"/>
+
+  <rect class="subcard-blue" x="362" y="96" width="296" height="182" rx="12"/>
+  <rect class="pill-blue" x="380" y="114" width="108" height="22" rx="5"/>
+  <text class="stage" x="390" y="129">2. Recall</text>
+  <text class="ctitle" x="380" y="160">Trusted Local Recall</text>
+  <text class="body" x="380" y="186">Runs a three-layer match check locally</text>
+  <text class="body" x="380" y="206">Stays quiet when no note truly fits</text>
+  <text class="body" x="380" y="226">Links each recalled note to its source</text>
+  <text class="body" x="380" y="246">Works offline with zero extra packages</text>
+
+  <line class="link-soft" x1="510" y1="278" x2="510" y2="300" marker-end="url(#arrow-soft)"/>
+
+  <rect class="subcard-green" x="362" y="304" width="296" height="182" rx="12"/>
+  <rect class="pill-green" x="380" y="322" width="108" height="22" rx="5"/>
+  <text class="stage" x="390" y="337">3. Share</text>
+  <text class="ctitle" x="380" y="368">Shared Global Preferences</text>
+  <text class="body" x="380" y="394">Signed preferences sync across projects</text>
+  <text class="body" x="380" y="414">Three-way merge prevents silent clobber</text>
+  <text class="body" x="380" y="434">Portable memory packs scan all imports</text>
+  <text class="body" x="380" y="454">Imported notes stay advisory hints only</text>
+
+  <path class="link" d="M 658 190 L 694 190" marker-end="url(#arrow)"/>
+  <path class="link" d="M 658 394 L 694 394" marker-end="url(#arrow)"/>
+
+  <rect class="subcard-rose" x="698" y="96" width="286" height="182" rx="12"/>
+  <rect class="pill-rose" x="716" y="114" width="114" height="22" rx="5"/>
+  <text class="stage" x="726" y="129">4. Protect</text>
+  <text class="ctitle" x="716" y="160">Outbound Scrub Gate</text>
+  <text class="body" x="716" y="186">Scans every outbound curation request</text>
+  <text class="body" x="716" y="206">Blocks secrets, tokens, and private paths</text>
+  <text class="body" x="716" y="226">Fails closed before any cloud step runs</text>
+  <text class="body" x="716" y="246">Keeps local-only mode as the default</text>
+
+  <line class="link-soft" x1="841" y1="278" x2="841" y2="300" marker-end="url(#arrow-soft)"/>
+
+  <rect class="subcard-amber" x="698" y="304" width="286" height="182" rx="12"/>
+  <rect class="pill-amber" x="716" y="322" width="114" height="22" rx="5"/>
+  <text class="stage" x="726" y="337">5. Verify</text>
+  <text class="ctitle" x="716" y="368">Session Handoff Checks</text>
+  <text class="body" x="716" y="394">Shows compact start badges under 120 B</text>
+  <text class="body" x="716" y="414">Seals memory state on session reset</text>
+  <text class="body" x="716" y="434">Verifies signed feeds on the next turn</text>
+  <text class="body" x="716" y="454">Flags handoff drift across all 5 tools</text>
+
+  <circle cx="322" cy="216" r="4" fill="#475569"/>
+  <circle cx="322" cy="322" r="4" fill="#475569"/>
+  <circle cx="658" cy="190" r="4" fill="#475569"/>
+  <circle cx="658" cy="394" r="4" fill="#475569"/>
+
+  <rect class="foot-box" x="36" y="508" width="948" height="44" rx="8"/>
+  <text class="foot" x="56" y="535">Outcome: structured local memory, zero-noise recall, safe cross-project sharing, fail-closed scrubbing, and verified handoffs.</text>
+</svg>

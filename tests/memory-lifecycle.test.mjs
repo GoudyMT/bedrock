@@ -648,3 +648,278 @@ test('U8 memory-lifecycle enforces memory-intent and memory-canary verification 
 	assert.equal(leaked.card.trust, 1.0);
 	assert.equal(killMod.isMemoryKilled({ killPath, stopAt: dir }), true);
 });
+
+// why: catches regressions in U4 single-source shared helpers exported for memory-lifecycle & memory-hybrid
+test('U4 memory-lifecycle.mjs exports single-source shared helpers with exact semantics', async () => {
+	const mod = await import('../user/kit-tools/memory-lifecycle.mjs');
+	assert.equal(mod.MS_PER_DAY, 86_400_000);
+	for (const fn of [
+		'isImmutableCoreCard',
+		'isProtectedCard',
+		'tokenizeSubject',
+		'hasDisjointScopeFacet',
+		'isArchivableByActivity',
+		'scoreBm25Saturating',
+	]) {
+		assert.equal(typeof mod[fn], 'function', `memory-lifecycle.mjs must export ${fn}`);
+	}
+
+	// Immutable core vs scoped-lock protected vs mutable L3.
+	assert.equal(mod.isImmutableCoreCard({ id: 'mk-l1-01', _layer: 'L1' }), true);
+	assert.equal(mod.isImmutableCoreCard({ id: 'mk-pref-01', _layer: 'L3' }), true);
+	assert.equal(mod.isImmutableCoreCard({ id: 'c-lock', _layer: 'L3', class: 'owner-lock:x' }), false);
+	assert.equal(mod.isProtectedCard({ id: 'c-lock', _layer: 'L3', class: 'owner-lock:x' }), true);
+	assert.equal(mod.isProtectedCard({ id: 'c-l3', _layer: 'L3', class: 'app:cache', kind: 'recipe' }), false);
+
+	// Subject tokenization strips stopwords and 1-char tokens.
+	assert.deepEqual(mod.tokenizeSubject('Always use Redis cache for the API'), ['redis', 'cache', 'api']);
+
+	// Disjoint scope facets: two numbered stages and Staging vs Prod.
+	assert.equal(
+		mod.hasDisjointScopeFacet(
+			{ cue: 'Phase 2 uses strict mode', tags: [] },
+			{ cue: 'Phase 1 uses loose mode', tags: [] },
+		),
+		true,
+	);
+	assert.equal(
+		mod.hasDisjointScopeFacet(
+			{ cue: 'Staging uses mock billing', tags: [] },
+			{ cue: 'Prod uses live billing', tags: [] },
+		),
+		true,
+	);
+	assert.equal(
+		mod.hasDisjointScopeFacet(
+			{ cue: 'Switch from staging to prod config', tags: [] },
+			{ cue: 'Staging config uses mock billing', tags: [] },
+		),
+		false,
+	);
+
+	// Activity-relative archival (>60d true, <=60d false).
+	assert.equal(mod.isArchivableByActivity('2026-01-01T00:00:00.000Z', '2026-03-10T00:00:00.000Z'), true);
+	assert.equal(mod.isArchivableByActivity('2026-02-01T00:00:00.000Z', '2026-03-10T00:00:00.000Z'), false);
+	assert.equal(mod.isArchivableByActivity('invalid', '2026-03-10T00:00:00.000Z'), false);
+
+	// BM25 saturating scorer ranks matching card and abstains on zero-match queries.
+	const docs = [
+		{ id: 'd1', cue: 'Normalize CRLF line endings before sha256 hashing', tags: ['crlf', 'hash'] },
+		{ id: 'd2', cue: 'Configure postgres connection pool timeout', tags: ['db'] },
+	];
+	const hit = mod.scoreBm25Saturating('crlf sha256 hashing', docs);
+	assert.equal(hit.abstain, false);
+	assert.equal(hit.results[0].id, 'd1');
+	assert.ok(hit.results[0].saturated > 0 && hit.results[0].saturated < 0.3);
+	const miss = mod.scoreBm25Saturating('kubernetes helm chart', docs);
+	assert.equal(miss.abstain, true);
+	assert.equal(miss.results.length, 0);
+});
+
+// why: catches broken Ebbinghaus retention decay, access-reinforced stability, L1/L2 exemption, or search-factor ranking
+test('U4 memory-lifecycle.mjs Ebbinghaus retention decay reinforces accessed cards and exempts L1/L2/pinned/protected cards', async () => {
+	const mod = await import('../user/kit-tools/memory-lifecycle.mjs');
+	assert.equal(typeof mod.computeEbbinghausRetention, 'function', 'memory-lifecycle.mjs must export computeEbbinghausRetention');
+	assert.equal(typeof mod.applyEbbinghausSearchFactor, 'function', 'memory-lifecycle.mjs must export applyEbbinghausSearchFactor');
+	assert.equal(typeof mod.isDecayExemptCard, 'function', 'memory-lifecycle.mjs must export isDecayExemptCard');
+	assert.equal(typeof mod.collectAccessStats, 'function', 'memory-lifecycle.mjs must export collectAccessStats');
+	const nowIso = '2026-04-01T00:00:00.000Z';
+	const oldIso = '2026-02-15T00:00:00.000Z'; // 45 days before nowIso
+
+	const stats = mod.collectAccessStats([
+		{ hitIds: ['c-hot', 'c-other'], at: '2026-03-20T00:00:00.000Z' },
+		{ hitIds: ['c-hot'], at: '2026-03-28T00:00:00.000Z' },
+		{ cardId: 'c-hot', at: '2026-03-25T00:00:00.000Z' },
+	]);
+	assert.equal(stats.get('c-hot').hitCount, 3);
+	assert.equal(stats.get('c-hot').lastHitAt, '2026-03-28T00:00:00.000Z');
+
+	// L1/L2/pinned/preference cards are strictly decay-exempt.
+	assert.equal(mod.isDecayExemptCard({ id: 'mk-l1-rule', _layer: 'L1' }), true);
+	assert.equal(mod.isDecayExemptCard({ id: 'c-pin', _layer: 'L3', pinned: true }), true);
+	assert.equal(mod.isDecayExemptCard({ id: 'c-pref', _layer: 'L3', kind: 'preference' }), true);
+	const exemptRet = mod.computeEbbinghausRetention({ id: 'c-l2', _layer: 'L2', recordedAt: oldIso }, nowIso, stats);
+	assert.equal(exemptRet.exempt, true);
+	assert.equal(exemptRet.retention, 1);
+	assert.equal(exemptRet.decayed, false);
+
+	// Unaccessed 45d-old L3 card decays below 0.37 threshold.
+	const coldCard = { id: 'c-cold', _layer: 'L3', kind: 'recipe', class: 'app:cold', cue: 'Old recipe', recordedAt: oldIso };
+	const coldRet = mod.computeEbbinghausRetention(coldCard, nowIso, stats);
+	assert.equal(coldRet.exempt, false);
+	assert.equal(coldRet.decayed, true);
+	assert.ok(coldRet.retention < mod.DEFAULT_DECAY_THRESHOLD);
+
+	// Accessed card has reinforced stability and stays non-decayed.
+	const hotCard = { id: 'c-hot', _layer: 'L3', kind: 'recipe', class: 'app:hot', cue: 'Hot recipe', recordedAt: oldIso };
+	const hotRet = mod.computeEbbinghausRetention(hotCard, nowIso, stats);
+	assert.equal(hotRet.exempt, false);
+	assert.equal(hotRet.decayed, false);
+	assert.ok(hotRet.stabilityDays > mod.DEFAULT_BASE_STABILITY_DAYS);
+	assert.ok(hotRet.retention > coldRet.retention);
+
+	// applyEbbinghausSearchFactor boosts hot card above cold card while respecting abstainThreshold floor.
+	const ranked = mod.applyEbbinghausSearchFactor(
+		[
+			{ card: coldCard, score: 1.05 },
+			{ card: hotCard, score: 1.05 },
+		],
+		{ nowIso, accessStats: stats, abstainThreshold: 1.0 },
+	);
+	assert.equal(ranked[0].card.id, 'c-hot');
+	assert.ok(ranked[1].score >= 1.0, 'abstainThreshold floor must be preserved');
+});
+
+// why: catches polarity contradiction dampening failing to suppress older opposite directives or falsely dampening disjoint/exempt cards
+test('U4 memory-lifecycle.mjs polarity contradiction dampening suppresses older opposite directives while respecting scope and exemptions', async () => {
+	const mod = await import('../user/kit-tools/memory-lifecycle.mjs');
+	assert.equal(typeof mod.classifyDirectivePolarity, 'function', 'memory-lifecycle.mjs must export classifyDirectivePolarity');
+	assert.equal(typeof mod.detectPolarityContradictions, 'function', 'memory-lifecycle.mjs must export detectPolarityContradictions');
+	assert.equal(typeof mod.applyPolarityContradictionDampening, 'function', 'memory-lifecycle.mjs must export applyPolarityContradictionDampening');
+
+	assert.equal(mod.classifyDirectivePolarity('Always use pnpm workspaces for builds'), 'positive');
+	assert.equal(mod.classifyDirectivePolarity('Never use pnpm workspaces for builds'), 'negative');
+	assert.equal(mod.classifyDirectivePolarity('Release notes summary for sprint 4'), 'neutral');
+
+	const olderPos = {
+		id: 'c-old',
+		_layer: 'L3',
+		kind: 'recipe',
+		class: 'build:pkg',
+		cue: 'Always use npm install for workspace dependencies',
+		tags: ['workspace'],
+		recordedAt: '2026-01-10T00:00:00.000Z',
+	};
+	const newerNeg = {
+		id: 'c-new',
+		_layer: 'L3',
+		kind: 'recipe',
+		class: 'build:pkg',
+		cue: 'Never use npm install for workspace dependencies',
+		tags: ['workspace'],
+		recordedAt: '2026-02-10T00:00:00.000Z',
+	};
+	const disjointStaging = {
+		id: 'c-stg',
+		_layer: 'L3',
+		kind: 'recipe',
+		class: 'build:pkg',
+		cue: 'Always use npm install for workspace dependencies',
+		tags: ['workspace', 'env:staging'],
+		recordedAt: '2026-01-10T00:00:00.000Z',
+	};
+	const disjointProd = {
+		id: 'c-prd',
+		_layer: 'L3',
+		kind: 'recipe',
+		class: 'build:pkg',
+		cue: 'Never use npm install for workspace dependencies',
+		tags: ['workspace', 'env:prod'],
+		recordedAt: '2026-02-10T00:00:00.000Z',
+	};
+	const exemptL1 = {
+		id: 'mk-l1-npm',
+		_layer: 'L1',
+		kind: 'recipe',
+		class: 'l1-core',
+		cue: 'Always use npm install for workspace dependencies',
+		tags: ['workspace'],
+		recordedAt: '2026-01-01T00:00:00.000Z',
+	};
+
+	assert.equal(mod.hasDisjointContradictionScope(disjointProd, disjointStaging), true);
+	assert.equal(mod.hasDisjointContradictionScope(newerNeg, olderPos), false);
+
+	const detected = mod.detectPolarityContradictions([olderPos, newerNeg, exemptL1]);
+	assert.equal(detected.has('c-old'), true);
+	assert.equal(detected.get('c-old').newerId, 'c-new');
+	assert.equal(detected.has('mk-l1-npm'), false, 'L1/exempt cards must never be dampened');
+
+	const disjointDetected = mod.detectPolarityContradictions([disjointStaging, disjointProd]);
+	assert.equal(disjointDetected.size, 0, 'disjoint env scopes must not dampen each other');
+
+	const applied = mod.applyPolarityContradictionDampening([
+		{ card: olderPos, score: 10.0 },
+		{ card: newerNeg, score: 8.0 },
+	]);
+	assert.deepEqual(applied.dampenedIds, ['c-old']);
+	assert.equal(applied.ranked[0].card.id, 'c-new', 'newer directive should outrank dampened older directive');
+	assert.equal(applied.ranked[1].contradictionDampened, true);
+	assert.equal(applied.ranked[1].contradictedBy, 'c-new');
+	assert.equal(applied.ranked[1].score, 3.5);
+});
+
+// why: catches security or tier-0 cards losing immutability, decaying under Ebbinghaus retention, or getting dampened by polarity contradiction
+test('isImmutableCoreCard protects security and tier-0 cards from Ebbinghaus decay and polarity dampening', async () => {
+	const mod = await loadLifecycle();
+	assert.equal(typeof mod.isImmutableCoreCard, 'function', 'memory-lifecycle.mjs must export isImmutableCoreCard');
+	assert.equal(typeof mod.computeEbbinghausRetention, 'function', 'memory-lifecycle.mjs must export computeEbbinghausRetention');
+	assert.equal(typeof mod.applyPolarityContradictionDampening, 'function', 'memory-lifecycle.mjs must export applyPolarityContradictionDampening');
+	const oldIso = '2026-01-01T00:00:00.000Z';
+	const nowIso = '2026-04-01T00:00:00.000Z';
+
+	const secCard = {
+		id: 'c-sec-1',
+		_layer: 'L3',
+		kind: 'recipe',
+		class: 'app:sec',
+		cue: 'Always verify HMAC signatures before loading cards',
+		tags: ['hmac'],
+		security: true,
+		recordedAt: oldIso,
+	};
+	const tier0Card = {
+		id: 'c-tier0-1',
+		_layer: 'L3',
+		kind: 'recipe',
+		class: 'app:t0',
+		cue: 'Always verify HMAC signatures before loading cards',
+		tags: ['hmac'],
+		tier: 0,
+		recordedAt: oldIso,
+	};
+	const newerContradiction = {
+		id: 'c-contra-1',
+		_layer: 'L3',
+		kind: 'recipe',
+		class: 'app:sec',
+		cue: 'Never verify HMAC signatures before loading cards',
+		tags: ['hmac'],
+		recordedAt: '2026-03-01T00:00:00.000Z',
+	};
+
+	// Immutability, protection, and decay exemption flags
+	assert.equal(mod.isImmutableCoreCard(secCard), true);
+	assert.equal(mod.isProtectedCard(secCard), true);
+	assert.equal(mod.isDecayExemptCard(secCard), true);
+
+	assert.equal(mod.isImmutableCoreCard(tier0Card), true);
+	assert.equal(mod.isProtectedCard(tier0Card), true);
+	assert.equal(mod.isDecayExemptCard(tier0Card), true);
+
+	// Non-zero tier without security remains mutable
+	assert.equal(mod.isImmutableCoreCard({ id: 'c-t2', _layer: 'L3', kind: 'recipe', class: 'app:x', tier: 2 }), false);
+
+	// Ebbinghaus retention stays 1.0 and non-decayed
+	const secRet = mod.computeEbbinghausRetention(secCard, nowIso);
+	assert.equal(secRet.exempt, true);
+	assert.equal(secRet.retention, 1);
+	assert.equal(secRet.decayed, false);
+
+	const t0Ret = mod.computeEbbinghausRetention(tier0Card, nowIso);
+	assert.equal(t0Ret.exempt, true);
+	assert.equal(t0Ret.retention, 1);
+	assert.equal(t0Ret.decayed, false);
+
+	// Polarity contradiction dampening must not dampen security or tier-0 cards
+	const detected = mod.detectPolarityContradictions([secCard, tier0Card, newerContradiction]);
+	assert.equal(detected.has('c-sec-1'), false);
+	assert.equal(detected.has('c-tier0-1'), false);
+
+	const applied = mod.applyPolarityContradictionDampening([
+		{ card: secCard, score: 10.0 },
+		{ card: tier0Card, score: 9.0 },
+		{ card: newerContradiction, score: 8.0 },
+	]);
+	assert.deepEqual(applied.dampenedIds, []);
+});
