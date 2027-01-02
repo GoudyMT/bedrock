@@ -1,0 +1,13 @@
+{
+  "version": "2.7.5",
+  "head": "73131075fbffceaaa2267137a9a6a13a8b109285",
+  "findings": [
+    {
+      "id": "P2-3",
+      "severity": "low",
+      "security": false,
+      "owner": false
+    }
+  ],
+  "tickets": []
+}

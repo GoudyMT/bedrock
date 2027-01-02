@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.7.5 - Memory 2.0 Fast Wave (2027-01-02)
+
+Ships Memory 2.0 Fast Wave: Door 1 feedback + etch, local IPC, Door 2 worker notes, 2-lane tray, auto-dream folds 1-6, and warm-standby daemon.
+
+### Added
+- Adds memory-etch, memory-feedback, and memory-ipc for Door 1 feedback intake, shared etch helpers, and fast local IPC transport.
+- Adds memory-worker-notes and memory-tray for Door 2 worker field notes, two-lane rotating tray, and split trash/shred handling.
+
+### Changed
+- Adds memory-dream-core, updates memory-dream, and adds memory-daemon for auto-dream folds 1-6, L1 graduation, and warm-standby quiet inbox bridging.
+
 ## 2.7.4 - Memory 2.0 CRIT-Foundation (2027-01-01)
 
 Ships Memory 2.0 CRIT-Foundation: Trunk-Branch, Golden Line, L5, decay, 50k shards, .mkpack, migration, scrub, badges.

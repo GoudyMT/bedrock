@@ -11,6 +11,23 @@ import {
 } from './memory-core.mjs';
 import { curateCandidate } from './memory-curator.mjs';
 import { foldEpisodes } from './memory-episodes.mjs';
+import {
+	L1_CAP_BYTES,
+	L3_CAP_BYTES,
+	assessL1OverflowV2,
+	evaluateDreamTriggers,
+	executeDreamPass,
+	runDreamPassV2,
+} from './memory-dream-core.mjs';
+
+export {
+	L1_CAP_BYTES,
+	L3_CAP_BYTES,
+	assessL1OverflowV2,
+	evaluateDreamTriggers,
+	executeDreamPass,
+	runDreamPassV2,
+};
 
 export const DREAM_MODEL = 'claude-haiku-5-5';
 export const DREAM_ALLOWED_MODELS = Object.freeze([DREAM_MODEL]);

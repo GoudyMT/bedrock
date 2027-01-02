@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 620" role="img" aria-labelledby="title desc">
+  <title id="title">Bedrock 2.7.5 Before and After</title>
+  <desc id="desc">Four-row horizontal comparison from Bedrock 2.7.4 to Bedrock 2.7.5 showing upgrades across feedback capture, local messaging and worker notes, two-lane rotating trays, and six-step upkeep with warm standby, backed by 136 new automated checks.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; }
+      .strip { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.2; }
+      .before-card { fill: #fef2f2; stroke: #fecaca; stroke-width: 1.2; }
+      .after-card { fill: #f0fdf4; stroke: #86efac; stroke-width: 1.4; }
+      .arrow-poly { fill: #0284c7; }
+      .h1 { font-family: system-ui, -apple-system, sans-serif; font-size: 24px; font-weight: 700; fill: #0f172a; }
+      .sub { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; fill: #475569; }
+      .col-hdr-b { font-family: system-ui, -apple-system, sans-serif; font-size: 11.5px; font-weight: 700; fill: #991b1b; letter-spacing: 0.5px; }
+      .col-hdr-a { font-family: system-ui, -apple-system, sans-serif; font-size: 11.5px; font-weight: 700; fill: #166534; letter-spacing: 0.5px; }
+      .row-tag { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .b-text { font-family: system-ui, -apple-system, sans-serif; font-size: 12.5px; fill: #7f1d1d; }
+      .a-title { font-family: system-ui, -apple-system, sans-serif; font-size: 13.5px; font-weight: 700; fill: #14532d; }
+      .a-text { font-family: system-ui, -apple-system, sans-serif; font-size: 12px; fill: #166534; }
+      .sum-box { fill: #0f172a; }
+      .sum-val { font-family: system-ui, -apple-system, sans-serif; font-size: 15px; font-weight: 700; fill: #38bdf8; }
+      .sum-lbl { font-family: system-ui, -apple-system, sans-serif; font-size: 11.5px; fill: #e2e8f0; }
+      .sum-div { stroke: #334155; stroke-width: 1.2; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1080" height="620" rx="14"/>
+
+  <text class="h1" x="36" y="42">Bedrock 2.7.5 Before and After</text>
+  <text class="sub" x="36" y="66">Direct capability shift from Bedrock 2.7.4 to Bedrock 2.7.5 across intake, routing, surfacing, and background upkeep.</text>
+
+  <text class="col-hdr-b" x="56" y="94">BEFORE (BEDROCK 2.7.4)</text>
+  <text class="col-hdr-a" x="540" y="94">AFTER (BEDROCK 2.7.5)</text>
+
+  <rect class="strip" x="36" y="104" width="1008" height="96" rx="12"/>
+  <rect class="before-card" x="52" y="118" width="406" height="68" rx="8"/>
+  <text class="row-tag" x="68" y="142">1. Feedback Capture</text>
+  <text class="b-text" x="68" y="166">Rules required manual edits after a session ended</text>
+  <polygon class="arrow-poly" points="478,144 504,144 504,136 520,152 504,168 504,160 478,160"/>
+  <rect class="after-card" x="538" y="118" width="490" height="68" rx="8"/>
+  <text class="a-title" x="556" y="142">Auto-Splits Feedback with Safety Caps</text>
+  <text class="a-text" x="556" y="166">Saves up to 3 clear rules per turn with conflict checks and recipe capture</text>
+
+  <rect class="strip" x="36" y="212" width="1008" height="96" rx="12"/>
+  <rect class="before-card" x="52" y="226" width="406" height="68" rx="8"/>
+  <text class="row-tag" x="68" y="250">2. Local Messaging and Notes</text>
+  <text class="b-text" x="68" y="274">Disk polling slowed updates; worker findings faded on exit</text>
+  <polygon class="arrow-poly" points="478,252 504,252 504,244 520,260 504,276 504,268 478,268"/>
+  <rect class="after-card" x="538" y="226" width="490" height="68" rx="8"/>
+  <text class="a-title" x="556" y="250">Fast Local Pipe and Verified Field Notes</text>
+  <text class="a-text" x="556" y="274">Signed local channel with disk fallback and protected worker staging</text>
+
+  <rect class="strip" x="36" y="320" width="1008" height="96" rx="12"/>
+  <rect class="before-card" x="52" y="334" width="406" height="68" rx="8"/>
+  <text class="row-tag" x="68" y="358">3. Priority Surfacing</text>
+  <text class="b-text" x="68" y="382">One flat list mixed urgent alerts with casual tips</text>
+  <polygon class="arrow-poly" points="478,360 504,360 504,352 520,368 504,384 504,376 478,376"/>
+  <rect class="after-card" x="538" y="334" width="490" height="68" rx="8"/>
+  <text class="a-title" x="556" y="358">Two-Lane Rotating Tray with Split Shred</text>
+  <text class="a-text" x="556" y="382">Balances alerts and fresh tips cleanly while shredding secret rows</text>
+
+  <rect class="strip" x="36" y="428" width="1008" height="96" rx="12"/>
+  <rect class="before-card" x="52" y="442" width="406" height="68" rx="8"/>
+  <text class="row-tag" x="68" y="466">4. Shelf Upkeep and Standby</text>
+  <text class="b-text" x="68" y="490">Manual shelf cleanup and cold restarts on every turn</text>
+  <polygon class="arrow-poly" points="478,468 504,468 504,460 520,476 504,492 504,484 478,484"/>
+  <rect class="after-card" x="538" y="442" width="490" height="68" rx="8"/>
+  <text class="a-title" x="556" y="466">Six-Step Upkeep and Warm Standby Helper</text>
+  <text class="a-text" x="556" y="490">Auto-compacts shelves with rollback and bridges quiet inbox alerts</text>
+
+  <rect class="sum-box" x="36" y="540" width="1008" height="60" rx="10"/>
+  <text class="sum-val" x="64" y="566">136 new checks</text>
+  <text class="sum-lbl" x="64" y="586">5,431 total across 7 suites</text>
+  <line class="sum-div" x1="296" y1="552" x2="296" y2="588"/>
+  <text class="sum-val" x="322" y="566">6 upkeep folds</text>
+  <text class="sum-lbl" x="322" y="586">Automatic cleanup with snapshots</text>
+  <line class="sum-div" x1="572" y1="552" x2="572" y2="588"/>
+  <text class="sum-val" x="598" y="566">3 rules per turn cap</text>
+  <text class="sum-lbl" x="598" y="586">Bounded intake with conflict checks</text>
+  <line class="sum-div" x1="846" y1="552" x2="846" y2="588"/>
+  <text class="sum-val" x="872" y="566">0 new packages</text>
+  <text class="sum-lbl" x="872" y="586">Local-only and fully reversible</text>
+</svg>
