@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import kitTemp from './kit-temp.cjs';
 import {
   resolveBedrockMemoryPaths,
   ensureL3HmacKey,
@@ -2672,8 +2673,7 @@ export async function verifyGraduation({
 
   // 6. Isolated lock & fail-closed rollback readiness check (temp dir only; 0 live writes)
   let lockAndRollbackCheck = { ok: false };
-  const tmpBase = fs.realpathSync(os.tmpdir());
-  const probeDir = fs.mkdtempSync(path.join(tmpBase, 'mk-grad-verify-'));
+  const probeDir = kitTemp.makeTemp('mk-grad-verify-');
   try {
     const probeLock = path.join(probeDir, 'probe.lock');
     const h1 = acquireGraduationLock(probeLock);
@@ -2693,7 +2693,7 @@ export async function verifyGraduation({
       rollbackFailClosedOk,
     };
   } finally {
-    try { fs.rmSync(probeDir, { recursive: true, force: true }); } catch {}
+    try { kitTemp.removeTemp(probeDir); } catch {}
   }
 
   const allOk = Boolean(
