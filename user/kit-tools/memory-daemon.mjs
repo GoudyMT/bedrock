@@ -432,7 +432,8 @@ export function resolveGraduationInboxPath({
     return path.resolve(inboxPath.trim());
   }
   const base = mkRoot || mkDir || process.cwd();
-  return path.join(path.resolve(String(base)), '.git', 'kit-memory', GRADUATION_INBOX_FILENAME);
+  const paths = resolveBedrockMemoryPaths(realOrResolved(base));
+  return path.join(paths.kitMemDir, GRADUATION_INBOX_FILENAME);
 }
 
 export function listGraduationInboxItems({
@@ -1111,8 +1112,8 @@ export async function createMemoryDaemon({
   const namespaceHash = computeNamespaceHash(namespace);
 
   function resolveEffectiveKillOpts(overrideKillOpts = null) {
-    if (overrideKillOpts && typeof overrideKillOpts === 'object') return overrideKillOpts;
     if (killOpts && typeof killOpts === 'object') return killOpts;
+    if (overrideKillOpts && typeof overrideKillOpts === 'object') return overrideKillOpts;
     return { repoRoot: realRoot };
   }
 
@@ -1644,7 +1645,6 @@ export async function createMemoryDaemon({
     onDreamNow: (req) => runDreamAndDrainCycle({
       manualForce: req && req.manualForce === false ? false : true,
       triggerReason: (req && req.reason) || 'manual',
-      killOpts: (req && req.killOpts) || null,
     }),
     onRecall: (req) => {
       lastActivityMs = Date.now();
