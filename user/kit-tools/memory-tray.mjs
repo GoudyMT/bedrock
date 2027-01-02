@@ -732,17 +732,123 @@ export async function handoffTrayViaIpc({
   lockMaxWaitMs = 2000,
 } = {}) {
   let inflightDir = null;
+  let inflightSettled = false;
+  let recoveryAttempted = false;
+  let claimedArchives = [];
+  let claimedActive = false;
+  let drained = null;
+  const settledIndices = new Set();
+  let sentCount = 0;
+  let quarantinedCount = 0;
+  let dir = null;
+  let fileName = null;
+  let lockPath = null;
   let ownsClient = false;
   let ipcClient = null;
+
+  const recoverInflight = async () => {
+    if (!inflightDir || inflightSettled) return true;
+    recoveryAttempted = true;
+    if (!fs.existsSync(inflightDir)) {
+      inflightSettled = true;
+      inflightDir = null;
+      return true;
+    }
+
+    const parsedItems = drained && Array.isArray(drained.items) ? drained.items : null;
+    if (parsedItems && settledIndices.size >= parsedItems.length) {
+      try { fs.rmSync(inflightDir, { recursive: true, force: true }); } catch {}
+      inflightSettled = true;
+      inflightDir = null;
+      return true;
+    }
+
+    const doRecover = () => {
+      if (!inflightDir || !fs.existsSync(inflightDir)) return;
+      if (settledIndices.size === 0 || !parsedItems) {
+        const overflowChunks = [];
+        const handledSnapNames = new Set();
+        for (const arch of claimedArchives) {
+          handledSnapNames.add(arch);
+          const snapFile = path.join(inflightDir, arch);
+          const origFile = path.join(dir, arch);
+          if (!fs.existsSync(snapFile)) continue;
+          if (!fs.existsSync(origFile)) {
+            fs.renameSync(snapFile, origFile);
+          } else {
+            const raw = fs.readFileSync(snapFile, 'utf8');
+            if (raw) overflowChunks.push(raw.endsWith('\n') ? raw : `${raw}\n`);
+          }
+        }
+        if (claimedActive) {
+          handledSnapNames.add(fileName);
+          const snapActive = path.join(inflightDir, fileName);
+          if (fs.existsSync(snapActive)) {
+            if (!fs.existsSync(trayPath) && overflowChunks.length === 0) {
+              fs.renameSync(snapActive, trayPath);
+            } else {
+              const raw = fs.readFileSync(snapActive, 'utf8');
+              if (raw) overflowChunks.push(raw.endsWith('\n') ? raw : `${raw}\n`);
+            }
+          }
+        }
+        for (const entry of fs.readdirSync(inflightDir)) {
+          if (handledSnapNames.has(entry)) continue;
+          const extraPath = path.join(inflightDir, entry);
+          try {
+            if (!fs.statSync(extraPath).isFile()) continue;
+            const raw = fs.readFileSync(extraPath, 'utf8');
+            if (raw) overflowChunks.push(raw.endsWith('\n') ? raw : `${raw}\n`);
+          } catch {}
+        }
+        if (overflowChunks.length > 0) {
+          const existing = fs.existsSync(trayPath) ? fs.readFileSync(trayPath, 'utf8') : '';
+          writeTextAtomic(trayPath, `${overflowChunks.join('')}${existing}`);
+        }
+      } else {
+        const remainingItems = parsedItems
+          .filter((_, idx) => !settledIndices.has(idx))
+          .map(stripDrainMeta);
+        if (remainingItems.length > 0) {
+          const requeueText = remainingItems.map((it) => `${JSON.stringify(it)}\n`).join('');
+          const existing = fs.existsSync(trayPath) ? fs.readFileSync(trayPath, 'utf8') : '';
+          writeTextAtomic(trayPath, `${requeueText}${existing}`);
+        }
+      }
+    };
+
+    const maxAttempts = 4;
+    let lastRecoveryErr = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const waitMs = attempt === 0
+        ? lockMaxWaitMs
+        : Math.min(2000, Math.max(Number(lockMaxWaitMs) || 0, 250) * attempt);
+      try {
+        withTrayLock(lockPath, doRecover, { maxWaitMs: waitMs });
+        try { fs.rmSync(inflightDir, { recursive: true, force: true }); } catch {}
+        inflightSettled = true;
+        inflightDir = null;
+        return true;
+      } catch (recErr) {
+        lastRecoveryErr = recErr;
+        const msg = String((recErr && recErr.message) || recErr);
+        if (!msg.includes('TRAY_LOCK_TIMEOUT') || attempt === maxAttempts - 1) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+      }
+    }
+    return { ok: false, error: lastRecoveryErr };
+  };
 
   try {
     if (!trayPath) throw new Error('TRAY_PATH_REQUIRED');
     if (hasSymlinkAncestor(trayPath)) {
       throw new Error(`SYMLINK_GUARD: trayPath traverses symlink: ${trayPath}`);
     }
-    const dir = path.dirname(trayPath);
-    const fileName = path.basename(trayPath);
-    const lockPath = path.join(dir, '.tray.lock');
+    dir = path.dirname(trayPath);
+    fileName = path.basename(trayPath);
+    lockPath = path.join(dir, '.tray.lock');
     const bmPath = bookmarkPath || `${trayPath}.bookmark.json`;
     if (hasSymlinkAncestor(bmPath)) {
       throw new Error(`SYMLINK_GUARD: bookmarkPath traverses symlink: ${bmPath}`);
@@ -769,33 +875,28 @@ export async function handoffTrayViaIpc({
       };
     }
 
-    let drained;
-    let claimedArchives = [];
-    let claimedActive = false;
-
     if (consume !== false) {
       const claim = withTrayLock(lockPath, () => {
         const { files, archiveFiles, hasActive } = listTrayFilesSorted(dir, { fileName, archivePrefix });
         if (files.length === 0) {
-          return { claimedFiles: [], claimedArchives: [], claimedActive: false, snapshotDir: null };
+          return { claimedFiles: [], snapshotDir: null };
         }
         const snapshotDir = path.join(dir, `.inflight-${crypto.randomUUID()}`);
         fs.mkdirSync(snapshotDir, { recursive: true });
+        inflightDir = snapshotDir;
         const moved = [];
-        const movedArchives = [];
-        let movedActive = false;
         for (const arch of archiveFiles) {
           const src = path.join(dir, arch);
           if (fs.existsSync(src)) {
             fs.renameSync(src, path.join(snapshotDir, arch));
             moved.push(arch);
-            movedArchives.push(arch);
+            claimedArchives.push(arch);
           }
         }
         if (hasActive && fs.existsSync(trayPath)) {
           fs.renameSync(trayPath, path.join(snapshotDir, fileName));
           moved.push(fileName);
-          movedActive = true;
+          claimedActive = true;
         }
         if (moved.length > 0 && fs.existsSync(bmPath)) {
           writeTextAtomic(
@@ -805,17 +906,16 @@ export async function handoffTrayViaIpc({
         }
         return {
           claimedFiles: moved,
-          claimedArchives: movedArchives,
-          claimedActive: movedActive,
           snapshotDir,
         };
       }, { maxWaitMs: lockMaxWaitMs });
 
-      inflightDir = claim.snapshotDir;
-      claimedArchives = claim.claimedArchives;
-      claimedActive = claim.claimedActive;
-
       if (claim.claimedFiles.length === 0) {
+        if (inflightDir) {
+          try { fs.rmSync(inflightDir, { recursive: true, force: true }); } catch {}
+          inflightSettled = true;
+          inflightDir = null;
+        }
         return {
           ok: true,
           sentCount: 0,
@@ -851,13 +951,12 @@ export async function handoffTrayViaIpc({
       });
     }
 
-    let sentCount = 0;
-    let quarantinedCount = drained.quarantinedCount || 0;
-    let ipcQuarantined = 0;
+    quarantinedCount = drained.quarantinedCount || 0;
 
     if (!drained.items || drained.items.length === 0) {
       if (inflightDir) {
         try { fs.rmSync(inflightDir, { recursive: true, force: true }); } catch {}
+        inflightSettled = true;
         inflightDir = null;
       }
       return { ok: true, sentCount: 0, quarantinedCount, drained };
@@ -885,8 +984,12 @@ export async function handoffTrayViaIpc({
       if (!failureError) {
         if (isIpcDeliveryConfirmed(res)) {
           sentCount = cleanItems.length;
+          for (let i = 0; i < cleanItems.length; i += 1) {
+            settledIndices.add(i);
+          }
         } else if (res && res.permanent === true) {
-          for (const item of cleanItems) {
+          for (let i = 0; i < cleanItems.length; i += 1) {
+            const item = cleanItems[i];
             if (quarantinePath) {
               appendQuarantineRecord(quarantinePath, {
                 item,
@@ -895,8 +998,8 @@ export async function handoffTrayViaIpc({
                 reason: 'ipc_permanent_reject',
               });
             }
+            settledIndices.add(i);
             quarantinedCount += 1;
-            ipcQuarantined += 1;
           }
         } else {
           undelivered = cleanItems;
@@ -920,6 +1023,7 @@ export async function handoffTrayViaIpc({
           break;
         }
         if (isIpcDeliveryConfirmed(res)) {
+          settledIndices.add(i);
           sentCount += 1;
         } else if (res && res.permanent === true) {
           if (quarantinePath) {
@@ -930,8 +1034,8 @@ export async function handoffTrayViaIpc({
               reason: 'ipc_permanent_reject',
             });
           }
+          settledIndices.add(i);
           quarantinedCount += 1;
-          ipcQuarantined += 1;
         } else {
           undelivered = drained.items.slice(i).map(stripDrainMeta);
           failureError = (res && (res.error || res.reason)) || 'IPC_DELIVERY_FAILED';
@@ -944,45 +1048,10 @@ export async function handoffTrayViaIpc({
     if (consume !== false && inflightDir) {
       if (undelivered.length === 0) {
         try { fs.rmSync(inflightDir, { recursive: true, force: true }); } catch {}
+        inflightSettled = true;
         inflightDir = null;
       } else {
-        withTrayLock(lockPath, () => {
-          if (sentCount === 0 && ipcQuarantined === 0) {
-            const overflowChunks = [];
-            for (const arch of claimedArchives) {
-              const snapFile = path.join(inflightDir, arch);
-              const origFile = path.join(dir, arch);
-              if (!fs.existsSync(snapFile)) continue;
-              if (!fs.existsSync(origFile)) {
-                fs.renameSync(snapFile, origFile);
-              } else {
-                const raw = fs.readFileSync(snapFile, 'utf8');
-                if (raw) overflowChunks.push(raw.endsWith('\n') ? raw : `${raw}\n`);
-              }
-            }
-            if (claimedActive) {
-              const snapActive = path.join(inflightDir, fileName);
-              if (fs.existsSync(snapActive)) {
-                if (!fs.existsSync(trayPath) && overflowChunks.length === 0) {
-                  fs.renameSync(snapActive, trayPath);
-                } else {
-                  const raw = fs.readFileSync(snapActive, 'utf8');
-                  if (raw) overflowChunks.push(raw.endsWith('\n') ? raw : `${raw}\n`);
-                }
-              }
-            }
-            if (overflowChunks.length > 0) {
-              const existing = fs.existsSync(trayPath) ? fs.readFileSync(trayPath, 'utf8') : '';
-              writeTextAtomic(trayPath, `${overflowChunks.join('')}${existing}`);
-            }
-          } else {
-            const requeueText = undelivered.map((it) => `${JSON.stringify(it)}\n`).join('');
-            const existing = fs.existsSync(trayPath) ? fs.readFileSync(trayPath, 'utf8') : '';
-            writeTextAtomic(trayPath, `${requeueText}${existing}`);
-          }
-        }, { maxWaitMs: lockMaxWaitMs });
-        try { fs.rmSync(inflightDir, { recursive: true, force: true }); } catch {}
-        inflightDir = null;
+        await recoverInflight();
       }
     }
 
@@ -1004,13 +1073,19 @@ export async function handoffTrayViaIpc({
       drained,
     };
   } catch (err) {
+    if (inflightDir && !inflightSettled && !recoveryAttempted) {
+      await recoverInflight();
+    }
     return {
       ok: false,
-      sentCount: 0,
-      quarantinedCount: 0,
+      sentCount,
+      quarantinedCount,
       error: String((err && err.message) || err),
     };
   } finally {
+    if (inflightDir && !inflightSettled && !recoveryAttempted) {
+      await recoverInflight();
+    }
     if (ownsClient && ipcClient && typeof ipcClient.close === 'function') {
       try {
         ipcClient.close();
