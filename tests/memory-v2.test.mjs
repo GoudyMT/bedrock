@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-import test from 'node:test';
+import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const kitTemp = require('../project/.claude/kit-temp.cjs');
 
 import {
   TRUNK_MIN_BRANCHES,
@@ -32,6 +34,7 @@ import {
   assessL1Overflow,
 } from '../user/kit-tools/memory-v2.mjs';
 
+// why: catches drift in owner-locked Memory 2.0 trunk, branch, triage, or L1 overflow constants
 test('constants match Memory 2.0 owner-locked limits', () => {
   assert.equal(TRUNK_MIN_BRANCHES, 6);
   assert.equal(TRUNK_MAX_BRANCHES, 10);
@@ -55,6 +58,7 @@ test('constants match Memory 2.0 owner-locked limits', () => {
   assert.equal(Object.isFrozen(L1_RECOMMENDATIONS), true);
 });
 
+// why: catches tokenizeRecall regressions in synonym expansion, stemming, or stop-word filtering
 test('tokenizeRecall normalizes, stems, swaps synonyms, and drops stop words', () => {
   const toks = tokenizeRecall('Forbid modifying pull requests without explicit permission for non-coders');
   assert.ok(toks.includes('ban'));
@@ -67,6 +71,7 @@ test('tokenizeRecall normalizes, stems, swaps synonyms, and drops stop words', (
   assert.ok(!toks.includes('the'));
 });
 
+// why: catches normalizeBranchTags allowing duplicate tags, non-ASCII characters, or exceeding BRANCH_MAX_TAGS
 test('normalizeBranchTags deduplicates, strips non-ASCII, and enforces maxTags', () => {
   const tags = normalizeBranchTags([
     '  Git-Hooks  ',
@@ -83,6 +88,7 @@ test('normalizeBranchTags deduplicates, strips non-ASCII, and enforces maxTags',
   assert.equal(new Set(tags).size, tags.length);
 });
 
+// why: catches trunk/branch rule splitting regressions across in-place, new-part, sibling overflow, and count aggregation
 test('createTrunk, addRuleToBranch (in-place -> new-part -> new-sibling), and countTrunksAndBranches', () => {
   const trunk = createTrunk({
     id: 'trunk-ci',
@@ -132,8 +138,9 @@ test('createTrunk, addRuleToBranch (in-place -> new-part -> new-sibling), and co
   assert.throws(() => addRuleToBranch(trunk, 'br-missing', 'x'), /BRANCH_NOT_FOUND/);
 });
 
+// why: catches trunks store serialization, round-trip metadata loss, or corrupt JSON parse handling regressions
 test('saveTrunksStore and loadTrunksStore round-trip in isolated temp directory', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-v2-store-'));
+  const tmpDir = kitTemp.makeTemp('mem-v2-store-');
   try {
     const emptyLoad = loadTrunksStore(tmpDir);
     assert.equal(emptyLoad.ok, true);
@@ -180,6 +187,7 @@ test('saveTrunksStore and loadTrunksStore round-trip in isolated temp directory'
   }
 });
 
+// why: catches three-step triage failing to archive closed builds, protect security/provenance cards, bundle trunks, or emit ownerAlert without silent deletions
 test('runThreeStepTriage: below 80%, Step 1 archive/protect, Step 2 bundle, Step 3 ownerAlert', () => {
   // Below 80%
   const lowRes = runThreeStepTriage({
@@ -245,6 +253,7 @@ test('runThreeStepTriage: below 80%, Step 1 archive/protect, Step 2 bundle, Step
   assert.deepEqual(step3Res.ownerAlert.options.map((o) => o.key), ['A', 'B', 'C']);
 });
 
+// why: catches conflict ladder priority inversions across Tier-0, Live Chat, Project, and Global layers or dropped same-tier ties
 test('resolveConflictLadder enforces Tier-0 > Live Chat > Project > Global and keeps ties', () => {
   const entries = [
     { id: 'global-style', _layer: 'L5', conflictKey: 'deploy-policy', do: 'auto deploy' },
@@ -273,6 +282,7 @@ test('resolveConflictLadder enforces Tier-0 > Live Chat > Project > Global and k
   assert.ok(res.telemetryTags.every((t) => t.startsWith('[override: TIER-0 > ') && t.endsWith(' on deploy-policy]')));
 });
 
+// why: catches assessL1Overflow mutating L1 or falsely triggering owner review below the 80% threshold
 test('assessL1Overflow below 80% is read-only with ownerReviewRequired: false', () => {
   const l1Cards = [
     { id: 'l1-sec-1', security: true, cue: 'CANNOT DO force push', do: 'block force push' },
@@ -296,6 +306,7 @@ test('assessL1Overflow below 80% is read-only with ownerReviewRequired: false', 
   assert.deepEqual(l1Cards, snapshot);
 });
 
+// why: catches assessL1Overflow misclassifying overflow recommendations or mutating input L1/L3/L5 fixtures at or above 80%
 test('assessL1Overflow at/above 80% classifies all 4 categories without mutating L1', () => {
   const l1Cards = [
     // keep-in-L1 (security / trap / CANNOT DO)

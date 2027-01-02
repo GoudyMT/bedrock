@@ -2,7 +2,7 @@
 import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
 	EDGES_FILENAME,
@@ -28,8 +28,11 @@ import {
 } from '../user/kit-tools/memory-hybrid.mjs';
 import { char3Grams } from '../user/kit-tools/memory-core.mjs';
 
+const require = createRequire(import.meta.url);
+const kitTemp = require('../project/.claude/kit-temp.cjs');
+
 function withTempDir(fn) {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-hybrid-test-'));
+	const dir = kitTemp.makeTemp('mem-hybrid-test-');
 	try {
 		return fn(dir);
 	} finally {
@@ -37,6 +40,7 @@ function withTempDir(fn) {
 	}
 }
 
+// why: catches span/supersedes normalization bugs or broken provenance tag encoding and hydration
 test('memory-hybrid normalizes span IDs, supersedes IDs, and encodes/hydrates provenance tags within byte cap', () => {
 	assert.equal(EDGES_FILENAME, 'edges.jsonl');
 	assert.equal(normalizeSpanId('  src\\foo bar.mjs:10-20  '), 'src/foo_bar.mjs:10-20');
@@ -75,6 +79,7 @@ test('memory-hybrid normalizes span IDs, supersedes IDs, and encodes/hydrates pr
 	assert.ok(!hydrated.tags.some((t) => t.startsWith('sp:') || t.startsWith('sup:') || t.startsWith('vt:')));
 });
 
+// why: catches lost source_span_ids inheritance, false cross-facet superseding, or premature archival of provenance-anchored and L1 cards past 60d
 test('memory-hybrid inherits source_span_ids, detects superseded L3 cards, and protects provenance-anchored cards past 60d cliff', () => {
 	const prior = [
 		{
@@ -144,6 +149,7 @@ test('memory-hybrid inherits source_span_ids, detects superseded L3 cards, and p
 	assert.ok(!activeIds.includes('c-unanchored'));
 });
 
+// why: catches adaptive local recall regressions in sticky triggers, missing-file filtering, negation suppression, or muted safety prohibitions
 test('memory-hybrid buildAdaptiveRecallIndex and runAdaptiveLocalRecall enforce recall, sticky triggers, file checks, and negation suppression', () => {
 	withTempDir((dir) => {
 		const liveFile = path.join(dir, 'live.mjs');
@@ -233,6 +239,7 @@ test('memory-hybrid buildAdaptiveRecallIndex and runAdaptiveLocalRecall enforce 
 	});
 });
 
+// why: catches lexical RRF ranking regressions across char3Grams and BM25 or failure to abstain on noise queries
 test('memory-hybrid lexical RRF fuses char3Grams and saturating BM25 while abstaining on noise queries', () => {
 	const cards = [
 		{

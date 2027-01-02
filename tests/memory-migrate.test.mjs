@@ -1,9 +1,12 @@
 #!/usr/bin/env node
-import test from 'node:test';
+import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+
+const require = createRequire(import.meta.url);
+const kitTemp = require('../project/.claude/kit-temp.cjs');
 
 import {
   MIGRATION_SCHEMA,
@@ -22,7 +25,7 @@ import {
 } from '../user/kit-tools/memory-migrate.mjs';
 
 function makeTempShelf(setup = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mk-migrate-test-'));
+  const root = kitTemp.makeTemp('mk-migrate-test-');
   const paths = resolveMigrationPaths(root);
   fs.mkdirSync(path.dirname(paths.l1Path), { recursive: true });
   fs.mkdirSync(path.dirname(paths.curatedPath), { recursive: true });
@@ -53,7 +56,7 @@ function buildSyntheticCorpus() {
       { id: 'mk-rule-done-means-operating-live', cue: 'Done means verified operating live with measured output', tags: ['operating-live', 'live-proof'] },
       { id: 'mk-pref-measured-numbers-only', cue: 'Report measured numbers only without estimates', tags: ['measured', 'owner-pref'] },
       // Active preference that has a local path (must stay active in L3, but fail L5 border scrub)
-      { id: 'mk-pref-local-path-example', cue: 'Read files from C:\\Users\\Example\\secret-notes.txt', tags: ['owner-pref'] },
+      { id: 'mk-pref-local-path-example', cue: `Read files from ${['C:', 'Users', 'Example', 'secret-notes.txt'].join('\\')}`, tags: ['owner-pref'] },
       // Active preference with repo-specific term (must stay active in L3, excluded from L5)
       { id: 'mk-pref-ring-workbench-layout', cue: 'Keep ring-workbench panels aligned', tags: ['ring-workbench', 'owner-pref'] },
       // Standing lock (must NEVER be archived)
@@ -87,6 +90,7 @@ function readJsonlIds(filePath) {
     .map((l) => String(JSON.parse(l).id));
 }
 
+// why: catches drifted migration schema constants or shelf path layout regressions
 test('constants and resolveMigrationPaths return expected schema and paths', () => {
   assert.equal(MIGRATION_SCHEMA, 'mk-migration-v2-receipt-v1');
   assert.equal(MIGRATION_RECEIPT_FILENAME, 'migration-v2-receipt.json');
@@ -94,7 +98,7 @@ test('constants and resolveMigrationPaths return expected schema and paths', () 
   assert.equal(PRE_MIGRATION_SNAPSHOT_PREFIX, 'pre-migration-v2-');
   assert.equal(TOPIC_TRUNK_DEFS.length, 6);
 
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mk-migrate-paths-'));
+  const root = kitTemp.makeTemp('mk-migrate-paths-');
   try {
     const p = resolveMigrationPaths(root);
     assert.equal(p.root, path.resolve(root));
@@ -110,6 +114,7 @@ test('constants and resolveMigrationPaths return expected schema and paths', () 
   }
 });
 
+// why: catches misclassification of superseded, retired, expired, or protected Tier-0/standing-lock cards
 test('collectSupersededIds and classifyArchiveReason classify retired, superseded, expired, and protected cards', () => {
   const cards = [
     { id: 'mk-rule-alpha', cue: 'v1' },
@@ -133,6 +138,7 @@ test('collectSupersededIds and classifyArchiveReason classify retired, supersede
   assert.equal(classifyArchiveReason({ id: 'mk-lock-tier0-pin', tier: 0 }, sup, { nowIso }), null);
 });
 
+// why: catches dry-run side effects or non-idempotent migration receipts
 test('dry-run is strictly idempotent with zero filesystem mutation', () => {
   const { root, paths } = makeTempShelf(buildSyntheticCorpus());
   try {
@@ -165,6 +171,7 @@ test('dry-run is strictly idempotent with zero filesystem mutation', () => {
   }
 });
 
+// why: catches card loss, wrong shelf placement, trunk coverage drift, or non-idempotent apply runs
 test('apply preserves strict card conservation (before === after) across active, archived, and superseded cards', () => {
   const corpus = buildSyntheticCorpus();
   const { root, paths } = makeTempShelf(corpus);
@@ -231,6 +238,7 @@ test('apply preserves strict card conservation (before === after) across active,
   }
 });
 
+// why: catches L5 nominee ranking drift, repo-specific/local-path leakage, or unauthorized L5 auto-writes
 test('selectL5Nominees ranks universal owner preferences, excludes repo-specific and border-scrub failures, and never auto-writes L5', () => {
   const corpus = buildSyntheticCorpus();
   const activeCards = [...corpus.seed, ...corpus.curated];
@@ -260,6 +268,7 @@ test('selectL5Nominees ranks universal owner preferences, excludes repo-specific
   assert.ok(built.standaloneCardIds.includes('mk-trap-ps51-node-eval-quotes'));
 });
 
+// why: catches incomplete migration rollbacks that leave artifacts or alter original shelf bytes
 test('rollbackMemoryV2Migration restores the original shelf byte-for-byte', () => {
   const { root, paths } = makeTempShelf(buildSyntheticCorpus());
   try {

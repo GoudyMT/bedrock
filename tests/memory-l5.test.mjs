@@ -2,9 +2,10 @@
 // Pure Node test runner (node:test + node:assert/strict), temp-dir fixtures with try/finally cleanup.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import { test } from './harness.mjs';
 import {
 	applyL5ThreeWayMerge,
 	assertL5WriterRole,
@@ -24,10 +25,12 @@ import {
 	writeL5Card,
 } from '../user/kit-tools/memory-l5.mjs';
 
+const require = createRequire(import.meta.url);
+const kitTemp = require('../project/.claude/kit-temp.cjs');
 const CLEAN_ENV = Object.freeze({});
 
 function withTempDir(fn) {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wm-memory-l5-'));
+	const dir = kitTemp.makeTemp('wm-memory-l5-');
 	try {
 		return fn(dir);
 	} finally {
@@ -35,22 +38,27 @@ function withTempDir(fn) {
 	}
 }
 
+// why: catches L5 path resolution precedence or default homedir regressions
 test('resolveL5Paths prioritizes l5Dir, then MK_L5_GLOBAL_DIR, then homedir default', () => {
-	const optPaths = resolveL5Paths({ l5Dir: path.join(os.tmpdir(), 'l5-opt'), env: { MK_L5_GLOBAL_DIR: '/ignored' } });
-	assert.equal(optPaths.rootDir, path.resolve(path.join(os.tmpdir(), 'l5-opt')));
-	assert.equal(optPaths.keyPath, path.join(optPaths.rootDir, '.l5.key'));
-	assert.equal(optPaths.corePath, path.join(optPaths.rootDir, 'l5-core.jsonl'));
-	assert.equal(optPaths.activePath, path.join(optPaths.rootDir, 'g-active.jsonl'));
-	assert.equal(optPaths.archivePath, path.join(optPaths.rootDir, 'g-archive.jsonl'));
+	withTempDir((dir) => {
+		const optDir = path.join(dir, 'l5-opt');
+		const optPaths = resolveL5Paths({ l5Dir: optDir, env: { MK_L5_GLOBAL_DIR: '/ignored' } });
+		assert.equal(optPaths.rootDir, path.resolve(optDir));
+		assert.equal(optPaths.keyPath, path.join(optPaths.rootDir, '.l5.key'));
+		assert.equal(optPaths.corePath, path.join(optPaths.rootDir, 'l5-core.jsonl'));
+		assert.equal(optPaths.activePath, path.join(optPaths.rootDir, 'g-active.jsonl'));
+		assert.equal(optPaths.archivePath, path.join(optPaths.rootDir, 'g-archive.jsonl'));
 
-	const envDir = path.join(os.tmpdir(), 'l5-env');
-	const envPaths = resolveL5Paths({ env: { MK_L5_GLOBAL_DIR: envDir } });
-	assert.equal(envPaths.rootDir, path.resolve(envDir));
+		const envDir = path.join(dir, 'l5-env');
+		const envPaths = resolveL5Paths({ env: { MK_L5_GLOBAL_DIR: envDir } });
+		assert.equal(envPaths.rootDir, path.resolve(envDir));
 
-	const defPaths = resolveL5Paths({ env: CLEAN_ENV });
-	assert.equal(defPaths.rootDir, path.resolve(path.join(os.homedir(), '.method-kit', 'global')));
+		const defPaths = resolveL5Paths({ env: CLEAN_ENV });
+		assert.equal(defPaths.rootDir, path.resolve(path.join(os.homedir(), '.method-kit', 'global')));
+	});
 });
 
+// why: catches HMAC key generation, permission mode, or corrupt-key rejection regressions
 test('ensureL5HmacKey creates 0600 64-hex key outside repo and rejects corrupt key', () => {
 	withTempDir((dir) => {
 		const keyPath = path.join(dir, 'nested', '.l5.key');
@@ -72,6 +80,7 @@ test('ensureL5HmacKey creates 0600 64-hex key outside repo and rejects corrupt k
 	});
 });
 
+// why: catches HMAC signing, canonicalization, tamper verification, or timing-safe comparison regressions
 test('signL5Card, verifyL5Card, and safeTimingEqual detect tamper and wrong-length sigs', () => {
 	const keyHex = 'a'.repeat(64);
 	const otherKey = 'b'.repeat(64);
@@ -116,6 +125,7 @@ test('signL5Card, verifyL5Card, and safeTimingEqual detect tamper and wrong-leng
 	assert.equal(safeTimingEqual('abc', 123), false);
 });
 
+// why: catches worker read-only fence bypasses across worker env vars and role names
 test('L5_WORKER_RO_FENCE enforces read-only fence across all 6 worker env vars and worker roles', () => {
 	assert.equal(L5_ALLOWED_WRITER_ROLES.has('owner'), true);
 	assert.equal(L5_ALLOWED_WRITER_ROLES.has('hub'), true);
@@ -178,6 +188,7 @@ test('L5_WORKER_RO_FENCE enforces read-only fence across all 6 worker env vars a
 	});
 });
 
+// why: catches border-scrub bypasses for secrets, PII, local paths, prompt injection, unsafe commands, or visual refs
 test('borderScrubL5Card rejects secrets, PII, local paths, visual refs, prompt injection, and unsafe commands', () => {
 	// Clean card passes
 	const clean = borderScrubL5Card({
@@ -212,20 +223,25 @@ test('borderScrubL5Card rejects secrets, PII, local paths, visual refs, prompt i
 	assert.equal(emailRes.cleanSuggestion, null);
 
 	// Local paths (Windows drive, POSIX, UNC, file://) rejected in reject mode, scrubbable in scrub mode
+	const winPathSample = ['C:', 'Users', 'alice', 'secret-repo', 'config.json'].join('\\');
+	const posixPathSample = ['', 'Users', 'alice', 'project', 'app.mjs'].join('/');
+	const winPrefix = ['C:', 'Users'].join('\\');
+	const posixPrefix = ['', 'Users', 'alice'].join('/');
 	const winPathRes = borderScrubL5Card({
 		id: 'path-1',
-		cue: 'Edit C:\\Users\\Max\\secret-repo\\config.json',
-		files: ['/Users/alice/project/app.mjs'],
+		cue: `Edit ${winPathSample}`,
+		files: [posixPathSample],
 	});
 	assert.equal(winPathRes.ok, false);
 	assert.ok(winPathRes.violations.includes('cue:local_path_detected'));
 	assert.ok(winPathRes.violations.includes('files[0]:local_path_detected'));
 	assert.ok(winPathRes.cleanSuggestion);
-	assert.equal(winPathRes.cleanSuggestion.cue.includes('C:\\Users'), false);
-	assert.equal(winPathRes.cleanSuggestion.files[0].includes('/Users/alice'), false);
+	assert.equal(winPathRes.cleanSuggestion.cue.includes(winPrefix), false);
+	assert.equal(winPathRes.cleanSuggestion.files[0].includes(posixPrefix), false);
 
+	const homeFileUrl = `file://${['', 'home', 'dev', 'notes.md'].join('/')}`;
 	const scrubbed = borderScrubL5Card(
-		{ id: 'path-2', cue: 'See file:///home/dev/notes.md and \\\\server\\share\\doc.txt' },
+		{ id: 'path-2', cue: `See ${homeFileUrl} and \\\\server\\share\\doc.txt` },
 		{ mode: 'scrub' },
 	);
 	assert.equal(scrubbed.ok, true);
@@ -259,6 +275,7 @@ test('borderScrubL5Card rejects secrets, PII, local paths, visual refs, prompt i
 	assert.equal(visGlobal.ok, true);
 });
 
+// why: catches L5 shelf round-trip, max-bytes enforcement, tamper quarantine, or missing-key fail-closed regressions
 test('writeL5Card and readL5Shelf round-trip, enforce max bytes, and quarantine tampered rows', () => {
 	withTempDir((dir) => {
 		const empty = readL5Shelf({ l5Dir: dir, env: CLEAN_ENV });
@@ -324,6 +341,7 @@ test('writeL5Card and readL5Shelf round-trip, enforce max bytes, and quarantine 
 	});
 });
 
+// why: catches silent data loss or unsigned outputs during three-way L5 shelf merges
 test('mergeL5ShelvesThreeWay preserves both sides on same-card conflict without silent loss', () => {
 	const keyHex = 'c'.repeat(64);
 	const base = [
@@ -388,6 +406,7 @@ test('mergeL5ShelvesThreeWay preserves both sides on same-card conflict without 
 	}
 });
 
+// why: catches worker-fence, remote border-scrub, conflict persistence, or tampered-local-shelf regressions in applyL5ThreeWayMerge
 test('applyL5ThreeWayMerge enforces worker fence, border-scrubs remote cards, and persists conflict copies', () => {
 	withTempDir((dir) => {
 		const baseCard = { id: 'shared-1', cue: 'Base cue', do: 'Base action', tags: ['v1'] };

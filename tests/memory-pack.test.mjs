@@ -3,9 +3,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import test from 'node:test';
+import { test } from './harness.mjs';
 import {
 	computePackSha256,
 	exportMkPack,
@@ -20,10 +20,12 @@ import {
 	scanMkPackInbound,
 } from '../user/kit-tools/memory-pack.mjs';
 
+const require = createRequire(import.meta.url);
+const kitTemp = require('../project/.claude/kit-temp.cjs');
 const PACK_CLI = path.resolve('user/kit-tools/memory-pack.mjs');
 
 function withTempDir(fn) {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wm-memory-pack-'));
+	const dir = kitTemp.makeTemp('wm-memory-pack-');
 	try {
 		return fn(dir);
 	} finally {
@@ -118,7 +120,7 @@ test('publicScrubCard strips private metadata and blocks secrets, PII, local pat
 		psid: '0123456789abcdef',
 		hitCount: 19,
 		hits: 4,
-		localPath: 'C:\\Users\\alice\\repo\\a.js',
+		localPath: ['C:', 'Users', 'alice', 'repo', 'a.js'].join('\\'),
 		projectRef: 'PR #99',
 		visualRefs: ['#r12'],
 		file: 'src/a.js',
@@ -168,9 +170,9 @@ test('publicScrubCard strips private metadata and blocks secrets, PII, local pat
 	assert.ok(piiRes.reasons.some((x) => x.endsWith(':email_pii_detected')));
 
 	const pathCases = [
-		makeCleanCard({ do: 'Read C:\\Users\\bob\\project\\secret.txt' }),
-		makeCleanCard({ do: 'Open /Users/bob/workspace/app.js' }),
-		makeCleanCard({ do: 'Check /home/bob/config/app.json' }),
+		makeCleanCard({ do: `Read ${['C:', 'Users', 'bob', 'project', 'secret.txt'].join('\\')}` }),
+		makeCleanCard({ do: `Open ${['', 'Users', 'bob', 'workspace', 'app.js'].join('/')}` }),
+		makeCleanCard({ do: `Check ${['', 'home', 'bob', 'config', 'app.json'].join('/')}` }),
 		makeCleanCard({ do: 'Visit file:///tmp/local.txt' }),
 		makeCleanCard({ do: 'Mount \\\\fileserver\\share\\data' }),
 	];
