@@ -2,23 +2,33 @@
 // Zero SQLite, zero daemons, zero legacy flat index. Fail-closed exitCode=2 (hookFault=true) on FS/HMAC tamper.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { checkCommonDir, hasSymlinkAncestor, readRedRunKey, recordNameOf, signMemoryRow, validateMemoryOutcomeRow, validateTombstoneRow, verifyMemoryRow } from './contracts.mjs';
 import { lexSymbols } from './m4a-pyramid.mjs';
 import { clampEpoch } from './memory-episodes.mjs';
-import { createGoldenLineEngine, isDirectiveNegation } from './memory-golden-line.mjs';
-import {
-	buildAdaptiveRecallIndex,
-	detectSupersededCardIds,
-	hydrateHybridCard,
-	runAdaptiveLocalRecall,
-} from './memory-hybrid.mjs';
 import { isMemoryKilled } from './memory-kill.mjs';
 import { applyEbbinghausSearchFactor, applyPolarityContradictionDampening } from './memory-lifecycle.mjs';
-import { assessL1Overflow, resolveConflictLadder } from './memory-v2.mjs';
 import { SECRET_VALUE } from './secret-patterns.mjs';
 import safeSpawn from './safe-spawn.cjs';
+
+const _siblingLoader = createRequire(import.meta.url);
+const _siblingCache = new Map();
+function loadOptionalSibling(fileName) {
+	if (_siblingCache.has(fileName)) return _siblingCache.get(fileName);
+	try {
+		const mod = _siblingLoader(`./${fileName}`);
+		_siblingCache.set(fileName, mod);
+		return mod;
+	} catch (err) {
+		if (err && (err.code === 'MODULE_NOT_FOUND' || err.code === 'ERR_MODULE_NOT_FOUND' || err.code === 'ENOENT')) {
+			_siblingCache.set(fileName, null);
+			return null;
+		}
+		throw err;
+	}
+}
 
 export const CARD_MAX_BYTES = 768;
 export const L1_MAX_ROWS = 25;
@@ -932,9 +942,10 @@ export function loadShelf({
 	// A tombstone retires L3 cards only: an id that is an L1 or L2 card is never dropped by one.
 	const tombstoned = readTombstonedIds(pTomb, l3Key, common, keyDirs);
 	const retired = [];
+	const hybridMod = loadOptionalSibling('memory-hybrid.mjs');
 	for (const r of l3Res.cards) {
 		if (tombstoned.has(r.id)) retired.push(r.id);
-		else allCards.push((hydrateHybrid || hasHybridProvenanceTags(r)) ? hydrateHybridCard(r) : r);
+		else allCards.push((hybridMod && (hydrateHybrid || hasHybridProvenanceTags(r))) ? hybridMod.hydrateHybridCard(r) : r);
 	}
 
 	// Load-time injection & #181 canary guard: a hostile or canary-leaking/tampered card never reaches delivery,
@@ -982,8 +993,8 @@ export function loadShelf({
 			superseded.add(target);
 		}
 	}
-	if (useHybridSupersedes) {
-		const hybridSuperseded = detectSupersededCardIds(safeCards);
+	if (useHybridSupersedes && hybridMod) {
+		const hybridSuperseded = hybridMod.detectSupersededCardIds(safeCards);
 		for (const target of hybridSuperseded) {
 			if (l1Ids.has(target) || l2Ids.has(target)) {
 				blockedSupersedes.add(target);
@@ -996,7 +1007,8 @@ export function loadShelf({
 	const l1Cards = active.filter((c) => c._layer === 'L1');
 	const l3Cards = active.filter((c) => c._layer === 'L3');
 	const l1Bytes = l1Raw !== null ? Buffer.byteLength(l1Raw, 'utf8') : 0;
-	const l1Overflow = assessL1Overflow({ l1Cards, l3Cards, l1Bytes });
+	const v2Mod = loadOptionalSibling('memory-v2.mjs');
+	const l1Overflow = v2Mod ? v2Mod.assessL1Overflow({ l1Cards, l3Cards, l1Bytes }) : null;
 
 	return {
 		cards: active,
@@ -1147,7 +1159,8 @@ export function rankCards(cards, query = {}, opts = {}) {
 		picked = applyPolarityContradictionDampening(picked, pdRef, pdOpts).ranked;
 	}
 	if (opts.conflictLadder) {
-		picked = resolveConflictLadder(picked).winners;
+		const v2Mod = loadOptionalSibling('memory-v2.mjs');
+		if (v2Mod) picked = v2Mod.resolveConflictLadder(picked).winners;
 	}
 	return picked;
 }
@@ -1167,7 +1180,8 @@ export function rankCards(cards, query = {}, opts = {}) {
  */
 export function selectWithAbstain(cards, query = {}, opts = {}) {
 	const qText = typeof query?.text === 'string' ? query.text.trim() : '';
-	if (opts.useGoldenLine && qText && isDirectiveNegation(qText)) {
+	const glMod = opts.useGoldenLine ? loadOptionalSibling('memory-golden-line.mjs') : null;
+	if (glMod && qText && glMod.isDirectiveNegation(qText)) {
 		return { ranked: [], abstain: true, threshold: ABSTAIN_THRESHOLD, recallPath: 'local_negation' };
 	}
 	const ranked = rankCards(cards, query, opts);
@@ -1175,8 +1189,8 @@ export function selectWithAbstain(cards, query = {}, opts = {}) {
 		return { ranked, abstain: false, threshold: ABSTAIN_THRESHOLD };
 	}
 	if (qText && Array.isArray(cards) && cards.length > 0) {
-		if (opts.useGoldenLine) {
-			const eng = createGoldenLineEngine(cards, isObject(opts.goldenLineOpts) ? opts.goldenLineOpts : {});
+		if (glMod) {
+			const eng = glMod.createGoldenLineEngine(cards, isObject(opts.goldenLineOpts) ? opts.goldenLineOpts : {});
 			const glRes = eng.query(qText, {
 				allowColdEscalation: false,
 				...(isObject(opts.goldenLineQueryOpts) ? opts.goldenLineQueryOpts : {}),
@@ -1202,23 +1216,26 @@ export function selectWithAbstain(cards, query = {}, opts = {}) {
 			}
 		}
 		if (opts.useAdaptiveRecall) {
-			const idx = opts.adaptiveIndex || buildAdaptiveRecallIndex(
-				cards,
-				isObject(opts.adaptiveIndexOpts) ? opts.adaptiveIndexOpts : { checkFileExists: false },
-			);
-			const adRes = runAdaptiveLocalRecall(
-				idx,
-				qText,
-				isObject(opts.adaptiveRecallOpts) ? opts.adaptiveRecallOpts : {},
-			);
-			if (!adRes.abstain && Array.isArray(adRes.hits) && adRes.hits.length > 0) {
-				const adRanked = adRes.hits.map((h) => ({
-					card: h.card,
-					score: h.score,
-					viaAdaptiveRecall: true,
-					viaSticky: Boolean(h.viaSticky),
-				}));
-				return { ranked: adRanked, abstain: false, threshold: ABSTAIN_THRESHOLD, recallPath: 'adaptive_local_recall' };
+			const hybMod = loadOptionalSibling('memory-hybrid.mjs');
+			if (hybMod) {
+				const idx = opts.adaptiveIndex || hybMod.buildAdaptiveRecallIndex(
+					cards,
+					isObject(opts.adaptiveIndexOpts) ? opts.adaptiveIndexOpts : { checkFileExists: false },
+				);
+				const adRes = hybMod.runAdaptiveLocalRecall(
+					idx,
+					qText,
+					isObject(opts.adaptiveRecallOpts) ? opts.adaptiveRecallOpts : {},
+				);
+				if (!adRes.abstain && Array.isArray(adRes.hits) && adRes.hits.length > 0) {
+					const adRanked = adRes.hits.map((h) => ({
+						card: h.card,
+						score: h.score,
+						viaAdaptiveRecall: true,
+						viaSticky: Boolean(h.viaSticky),
+					}));
+					return { ranked: adRanked, abstain: false, threshold: ABSTAIN_THRESHOLD, recallPath: 'adaptive_local_recall' };
+				}
 			}
 		}
 	}
@@ -1484,9 +1501,10 @@ export function loadShardedShelf({
 	const l3Res = loadL3Curated(pL3, l3Key, common);
 	const tombstoned = readTombstonedIds(pTomb, l3Key, common, keyDirs);
 	const retired = [];
+	const hybridMod = loadOptionalSibling('memory-hybrid.mjs');
 	for (const r of l3Res.cards) {
 		if (tombstoned.has(r.id)) retired.push(r.id);
-		else allCards.push((hydrateHybrid || hasHybridProvenanceTags(r)) ? hydrateHybridCard(r) : r);
+		else allCards.push((hybridMod && (hydrateHybrid || hasHybridProvenanceTags(r))) ? hybridMod.hydrateHybridCard(r) : r);
 	}
 
 	const rejected = [];
@@ -1533,7 +1551,8 @@ export function loadShardedShelf({
 	const active = safeCards.filter((c) => !superseded.has(c.id));
 	const l1Cards = active.filter((c) => c._layer === 'L1');
 	const l3Cards = active.filter((c) => c._layer === 'L3');
-	const l1Overflow = assessL1Overflow({ l1Cards, l3Cards });
+	const v2Mod = loadOptionalSibling('memory-v2.mjs');
+	const l1Overflow = v2Mod ? v2Mod.assessL1Overflow({ l1Cards, l3Cards }) : null;
 
 	return {
 		cards: active,

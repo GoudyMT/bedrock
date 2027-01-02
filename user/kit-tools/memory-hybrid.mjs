@@ -41,7 +41,7 @@ export const SIGN_OVERHEAD_BYTES = 116;
 export const MAX_SOURCE_SPAN_IDS = 6;
 export const MAX_SUPERSEDES_IDS = 4;
 export const DEFAULT_ARCHIVAL_INACTIVE_DAYS = 60;
-export const DEFAULT_HORIZON_DAYS = 75;
+const DEFAULT_HORIZON_DAYS = 75;
 export const EDGES_FILENAME = 'edges.jsonl';
 
 export const STICKY_MAX_PER_DISTILL = 3;

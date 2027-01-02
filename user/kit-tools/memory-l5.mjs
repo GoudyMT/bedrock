@@ -63,7 +63,7 @@ function writeTextAtomic(filePath, text) {
 	}
 }
 
-function matchesSecretValue(text) {
+export function matchesSecretValue(text) {
 	if (typeof text !== 'string' || text === '') return false;
 	for (const [, re] of SECRET_VALUE) {
 		if (re.test(text)) return true;

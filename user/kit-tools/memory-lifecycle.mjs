@@ -1123,7 +1123,7 @@ const GENERIC_CONTRA_TAGS = new Set([
 	'memory', 'auto-intake', 'style-pin',
 ]);
 
-const NEGATIVE_DIRECTIVE_RE = /\b(?:never|avoid(?:\s+using)?|forbid(?:den|s)?|do\s+not|don['’]?t|must\s+not|should\s+not|shall\s+not|disable(?:d|s)?|ban(?:ned)?|prohibit(?:ed|s)?|stop\s+using|no\s+longer\s+use)(?:\s+(?:use|using|enable|require|enforce|run|call|allow|permit|add|commit|push|ship))?\b/gi;
+const NEGATIVE_DIRECTIVE_RE = /\b(?:never|avoid(?:\s+using)?|forbid(?:den|s)?|do\s+not|don['\u2019]?t|must\s+not|should\s+not|shall\s+not|disable(?:d|s)?|ban(?:ned)?|prohibit(?:ed|s)?|stop\s+using|no\s+longer\s+use)(?:\s+(?:use|using|enable|require|enforce|run|call|allow|permit|add|commit|push|ship))?\b/gi;
 const POSITIVE_DIRECTIVE_RE = /\b(?:always|require(?:d|s)?|must\s+use|enable(?:d|s)?|enforce(?:d|s)?|prefer|use)\b/gi;
 
 const SCOPED_TAG_PREFIXES = ['tool:', 'env:', 'scope:', 'os:', 'stage:', 'tier:', 'repo:', 'path:'];
@@ -1135,20 +1135,6 @@ export function isDecayExemptCard(card) {
 	if (/^mk-(l1|pref)-/i.test(id)) return true;
 	if (card.pinned === true || String(card.kind || '').trim().toLowerCase() === 'preference') return true;
 	return isProtectedCard(card);
-}
-
-export function sanitizeHitIds(hitIds, { maxIds = MAX_METRIC_HIT_IDS, maxIdLen = 48 } = {}) {
-	if (!Array.isArray(hitIds) || hitIds.length === 0) return [];
-	const seen = new Set();
-	const out = [];
-	for (const raw of hitIds) {
-		const clean = String(raw || '').replace(/[^\x20-\x7e]/g, '').trim().slice(0, maxIdLen);
-		if (!clean || seen.has(clean)) continue;
-		seen.add(clean);
-		out.push(clean);
-		if (out.length >= maxIds) break;
-	}
-	return out;
 }
 
 export function collectAccessStats(metricRows) {
@@ -1181,22 +1167,6 @@ export function collectAccessStats(metricRows) {
 		delete entry._lastHitMs;
 	}
 	return stats;
-}
-
-export function readAccessStatsFromMetricsFile(metricsPath) {
-	if (!metricsPath || !fs.existsSync(metricsPath)) return new Map();
-	const rows = [];
-	try {
-		const raw = fs.readFileSync(metricsPath, 'utf8');
-		for (const line of raw.split(/\r?\n/)) {
-			const t = line.trim();
-			if (!t) continue;
-			try { rows.push(JSON.parse(t)); } catch { /* skip malformed line */ }
-		}
-	} catch {
-		return new Map();
-	}
-	return collectAccessStats(rows);
 }
 
 export function getCardAnchorMs(card) {

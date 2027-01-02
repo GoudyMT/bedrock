@@ -14,7 +14,7 @@ import {
 	PROMPT_INJECTION_RE,
 	stripInvisible,
 } from './memory-curator.mjs';
-import { SECRET_VALUE } from './secret-patterns.mjs';
+import { matchesSecretValue } from './memory-l5.mjs';
 
 export const MKPACK_FORMAT = 'mkpack-v1';
 export const MAX_PACK_BYTES = 262_144;
@@ -64,7 +64,7 @@ const UNC_PATH_RE = /\\\\[A-Za-z0-9._-]+\\[^\s"'<>|]+/;
 const POSIX_LOCAL_PATH_RE = /(?:^|[\s"'=(])\/(?:[Uu]sers|home|root|var|etc|opt|mnt)\/[^\s"'<>|]+/;
 const FILE_URI_RE = /\bfile:\/\/[^\s"'<>|]+/i;
 const VISUAL_REF_RE = /(?:^|\s)#r\d{2,}\b/i;
-const PROJECT_REF_RE = /\b(?:PR\s*#\d+|Intake\s*#\d+|EVT-\d{3,}|C:\\Users\\|\/Users\/)\b/i;
+const PROJECT_REF_RE = /\b(?:PR\s*#\d+|Intake\s*#\d+|EVT-\d{3,})\b/i;
 const UNPROVEN_DRAFT_KINDS = new Set(['HINT', 'LIKE', 'DRAFT', 'PACK-HINT']);
 const FORBIDDEN_PRIV_LAYERS = new Set(['l0', 'l1', 'l5-core', 'l5-safety', 'tier-0', 'tier0']);
 const FORBIDDEN_PRIV_CLASSES = new Set(['hard-rule', 'l1-core', 'tier-0', 'owner-lock', 'mk-locked-intake']);
@@ -89,14 +89,6 @@ const PRIVATE_META_FIELDS = new Set([
 // ---------------------------------------------------------------------------
 // 1. Canonical Hashing & Text Normalization
 // ---------------------------------------------------------------------------
-
-function matchesSecretValue(text) {
-	if (typeof text !== 'string' || text === '') return false;
-	for (const [, re] of SECRET_VALUE) {
-		if (re.test(text)) return true;
-	}
-	return false;
-}
 
 function hasInvisibleUnicode(text) {
 	if (typeof text !== 'string' || text === '') return false;
