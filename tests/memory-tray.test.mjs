@@ -840,3 +840,254 @@ test('U4 handoffTrayViaIpc does not consume tray files when IPC delivery fails o
     removeDirSafe(dir);
   }
 });
+
+// ---------------------------------------------------------------------------
+// 10. U4 R1 Fix Red Tests (handoff race, quarantine, cap, lock, error/symlink)
+// ---------------------------------------------------------------------------
+
+// why: catches race where notes enqueued during async IPC handoff are wiped and internal drain fields leak over IPC
+test('U4 R1-1 handoffTrayViaIpc preserves notes enqueued during async IPC delivery and strips internal drain metadata', async () => {
+  const dir = makeTempDir();
+  try {
+    const trayPath = path.join(dir, TRAY_FILENAME);
+    const nowMs = 1_700_000_000_000;
+    enqueueTrayNote({ trayPath, note: { id: 'a', bucket: 'NOTE', text: 'initial' }, nowMs, fsync: false });
+
+    const sentPayloads = [];
+    const mockClient = {
+      async send(_action, payload) {
+        const item = payload && typeof payload === 'object' && payload.item ? payload.item : payload;
+        sentPayloads.push(item);
+        await Promise.resolve();
+        if (sentPayloads.length === 1) {
+          enqueueTrayNote({
+            trayPath,
+            note: { id: 'late', bucket: 'NOTE', text: 'enqueued during ipc' },
+            nowMs: nowMs + 10,
+            fsync: false,
+          });
+        }
+        return { ok: true };
+      },
+      async pushInbox(item) {
+        return this.send('inbox_push', item);
+      },
+      async request(action, payload) {
+        return this.send(action, payload);
+      },
+    };
+
+    const res = await handoffTrayViaIpc({
+      trayPath,
+      client: mockClient,
+      action: 'inbox_push',
+      consume: true,
+      nowMs,
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.sentCount, 1);
+    assert.equal(sentPayloads.length, 1);
+    const sent = sentPayloads[0];
+    assert.equal(sent.id, 'a');
+    assert.equal('_seq' in sent, false);
+    assert.equal('_ageMs' in sent, false);
+    assert.equal('_sourceFile' in sent, false);
+    assert.equal('_promotedByAging' in sent, false);
+
+    const remaining = drainAllTrayFiles({ trayPath, nowMs: nowMs + 20, consume: false });
+    assert.deepEqual(remaining.items.map((it) => it.id), ['late']);
+  } finally {
+    removeDirSafe(dir);
+  }
+});
+
+// why: catches missing maxLineBytes enforcement on enqueue and unquarantined malformed rows during tray drain
+test('U4 R1-2 enqueueTrayNote enforces maxLineBytes cap and drainAllTrayFiles quarantines malformed rows', () => {
+  const dir = makeTempDir();
+  try {
+    const trayPath = path.join(dir, TRAY_FILENAME);
+    const quarantinePath = path.join(dir, 'tray-quarantine.jsonl');
+    const nowMs = 1_700_000_000_000;
+
+    const capRes = enqueueTrayNote({
+      trayPath,
+      note: { id: 'huge', cue: 'x'.repeat(2000) },
+      maxLineBytes: 512,
+      nowMs,
+      fsync: false,
+    });
+    assert.equal(capRes.ok, false);
+    assert.equal(capRes.reason, 'note_too_large');
+
+    const malformedLine = '{"id":"bad-row", broken_json';
+    fs.writeFileSync(
+      trayPath,
+      `${JSON.stringify({ id: 'valid-1', lane: 'normal', enqueuedAtMs: nowMs })}\n${malformedLine}\n`,
+      'utf8',
+    );
+
+    const drainRes = drainAllTrayFiles({
+      trayPath,
+      consume: true,
+      quarantinePath,
+      nowMs,
+    });
+    assert.equal(drainRes.ok, true);
+    assert.equal(drainRes.tornLines, 1);
+    assert.equal(drainRes.quarantinedCount, 1);
+    assert.equal(fs.existsSync(quarantinePath), true);
+    assert.ok(fs.readFileSync(quarantinePath, 'utf8').includes(malformedLine));
+  } finally {
+    removeDirSafe(dir);
+  }
+});
+
+// why: catches inaccurate sentCount and infinite poison retry loops when IPC permanently rejects a row
+test('U4 R1-2 handoffTrayViaIpc reports truthful sentCount and quarantines permanently rejected poison rows', async () => {
+  const dir = makeTempDir();
+  try {
+    const trayPath = path.join(dir, TRAY_FILENAME);
+    const quarantinePath = path.join(dir, 'ipc-quarantine.jsonl');
+    const nowMs = 1_700_000_000_000;
+
+    enqueueTrayNote({ trayPath, note: { id: 'good1', bucket: 'NOTE', text: 'ok 1' }, nowMs, fsync: false });
+    enqueueTrayNote({ trayPath, note: { id: 'poison', bucket: 'NOTE', text: 'bad row' }, nowMs: nowMs + 1, fsync: false });
+    enqueueTrayNote({ trayPath, note: { id: 'good2', bucket: 'NOTE', text: 'ok 2' }, nowMs: nowMs + 2, fsync: false });
+
+    const handleItem = async (item) => {
+      if (item && item.id === 'poison') {
+        return { ok: false, error: 'poison_rejected', permanent: true };
+      }
+      return { ok: true };
+    };
+    const mockClient = {
+      async send(_action, payload) {
+        const item = payload && typeof payload === 'object' && payload.item ? payload.item : payload;
+        return handleItem(item);
+      },
+      async pushInbox(item) {
+        return handleItem(item);
+      },
+      async request(_action, payload) {
+        const item = payload && typeof payload === 'object' && payload.item ? payload.item : payload;
+        return handleItem(item);
+      },
+    };
+
+    const res = await handoffTrayViaIpc({
+      trayPath,
+      client: mockClient,
+      consume: true,
+      quarantinePath,
+      nowMs: nowMs + 10,
+    });
+
+    assert.equal(res.sentCount, 2);
+    assert.equal(res.quarantinedCount, 1);
+    assert.equal(fs.existsSync(quarantinePath), true);
+    assert.ok(fs.readFileSync(quarantinePath, 'utf8').includes('poison'));
+
+    const after = drainAllTrayFiles({ trayPath, consume: false, nowMs: nowMs + 20 });
+    assert.equal(after.items.length, 0);
+  } finally {
+    removeDirSafe(dir);
+  }
+});
+
+// why: catches dual-hold lock bug after stale takeover and rotating writer failing to refresh lock mtime on append
+test('U4 R1-3 acquireTrayLock isHeld verifies disk ownership and rotating writer touch prevents stale takeover', () => {
+  const dir = makeTempDir();
+  try {
+    const lockPath = path.join(dir, '.tray.lock');
+    const h1 = acquireTrayLock(lockPath, { staleMs: 50 });
+    const past10s = new Date(Date.now() - 10_000);
+    fs.utimesSync(lockPath, past10s, past10s);
+
+    const h2 = acquireTrayLock(lockPath, { staleMs: 50 });
+    try {
+      assert.equal(h2.isHeld(), true);
+      assert.equal(h1.isHeld(), false);
+    } finally {
+      h2.release();
+      h1.release();
+    }
+
+    const writer = createRotatingTrayWriter(dir, {
+      fileName: TRAY_FILENAME,
+      holdLock: true,
+      fsync: false,
+    });
+    try {
+      const past60s = new Date(Date.now() - 60_000);
+      fs.utimesSync(writer.lockPath, past60s, past60s);
+      writer.append({ id: 'keep-alive' });
+      assert.ok(
+        fs.statSync(writer.lockPath).mtimeMs > Date.now() - 5000,
+        'expected writer.append to touch lockPath mtime',
+      );
+    } finally {
+      writer.close();
+    }
+  } finally {
+    removeDirSafe(dir);
+  }
+});
+
+// why: catches unhandled lock-timeout rejections in handoffTrayViaIpc and missing symlink guard on bookmarkPath
+test('U4 R1-4 R1-6 handoffTrayViaIpc catches lock/path errors cleanly and drainAllTrayFiles rejects symlink bookmark', async () => {
+  const dir = makeTempDir();
+  try {
+    const trayPath = path.join(dir, TRAY_FILENAME);
+    const lockPath = path.join(dir, '.tray.lock');
+    const lock = acquireTrayLock(lockPath);
+    let lockErr = null;
+    let lockRes = null;
+    try {
+      lockRes = await handoffTrayViaIpc({
+        trayPath,
+        client: {
+          async send() { return { ok: true }; },
+          async pushInbox() { return { ok: true }; },
+          async request() { return { ok: true }; },
+        },
+        lockMaxWaitMs: 30,
+      });
+    } catch (err) {
+      lockErr = err;
+    } finally {
+      lock.release();
+    }
+
+    assert.equal(lockErr, null, `expected handoffTrayViaIpc to resolve cleanly, got rejection: ${lockErr && lockErr.message}`);
+    assert.equal(lockRes.ok, false);
+    assert.equal(lockRes.sentCount, 0);
+    assert.match(String(lockRes.error || ''), /TRAY_LOCK_TIMEOUT/);
+
+    assert.throws(() => drainAllTrayFiles({}), /TRAY_PATH_REQUIRED/);
+
+    const targetDir = path.join(dir, 'bm-target');
+    const linkDir = path.join(dir, 'bm-link');
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.writeFileSync(
+      trayPath,
+      `${JSON.stringify({ id: 'sym-1', lane: 'normal', enqueuedAtMs: Date.now() })}\n`,
+      'utf8',
+    );
+    let linkCreated = false;
+    try {
+      fs.symlinkSync(targetDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      linkCreated = true;
+    } catch {
+      linkCreated = false;
+    }
+    if (linkCreated) {
+      assert.throws(
+        () => drainAllTrayFiles({ trayPath, bookmarkPath: path.join(linkDir, 'bm.json'), consume: false }),
+        /SYMLINK_GUARD/,
+      );
+    }
+  } finally {
+    removeDirSafe(dir);
+  }
+});
