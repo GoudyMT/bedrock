@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1020 620" role="img" aria-labelledby="title desc">
+  <title id="title">Bedrock 2.7.4 Before and After</title>
+  <desc id="desc">Comparison from Bedrock 2.7.3 to 2.7.4 showing memory shelf capacity growing from 740 to 50,000 cards, compact start badges under 120 bytes, and six upgrades across structured memory, trusted recall, global preferences, safe pack sharing, secret scrubbing, and session handoffs.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; }
+      .banner { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.2; }
+      .row-box { fill: #ffffff; stroke: #e2e8f0; stroke-width: 1; }
+      .lbl-pill { fill: #f1f5f9; stroke: #cbd5e1; stroke-width: 1; }
+      .before-pill { fill: #fef2f2; stroke: #fecaca; stroke-width: 1; }
+      .after-pill { fill: #f0fdf4; stroke: #bbf7d0; stroke-width: 1; }
+      .track { fill: #e2e8f0; }
+      .bar-old { fill: #ef4444; }
+      .bar-new { fill: #16a34a; }
+      .divider { stroke: #e2e8f0; stroke-width: 1.2; }
+      .arrow { stroke: #64748b; stroke-width: 1.6; fill: none; }
+      .h1 { font-family: system-ui, -apple-system, sans-serif; font-size: 23px; font-weight: 700; fill: #0f172a; }
+      .sub { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; fill: #475569; }
+      .sec { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .topic { font-family: system-ui, -apple-system, sans-serif; font-size: 12px; font-weight: 700; fill: #1e293b; }
+      .val-b { font-family: system-ui, -apple-system, sans-serif; font-size: 12px; fill: #991b1b; }
+      .val-a { font-family: system-ui, -apple-system, sans-serif; font-size: 12px; font-weight: 600; fill: #166534; }
+      .stat-big { font-family: system-ui, -apple-system, sans-serif; font-size: 18px; font-weight: 700; fill: #166534; }
+      .stat-old { font-family: system-ui, -apple-system, sans-serif; font-size: 12px; font-weight: 600; fill: #991b1b; }
+      .hdr { font-family: system-ui, -apple-system, sans-serif; font-size: 11px; font-weight: 700; fill: #475569; }
+      .foot-box { fill: #1e293b; stroke: #0f172a; stroke-width: 1; }
+      .foot { font-family: system-ui, -apple-system, sans-serif; font-size: 12px; font-weight: 600; fill: #f8fafc; }
+    </style>
+    <marker id="go" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1020" height="620" rx="12"/>
+
+  <text class="h1" x="36" y="44">Bedrock 2.7.4 Before and After</text>
+  <text class="sub" x="36" y="68">Measurable gains moving from Bedrock 2.7.3 to Bedrock 2.7.4 in memory scale, recall precision, and safety.</text>
+
+  <rect class="banner" x="36" y="88" width="948" height="92" rx="10"/>
+
+  <text class="sec" x="56" y="114">Indexed Memory Shelf Capacity</text>
+  <rect class="track" x="56" y="126" width="380" height="10" rx="4"/>
+  <rect class="bar-old" x="56" y="126" width="10" height="10" rx="4"/>
+  <text class="stat-old" x="448" y="135">Before: 740 cards</text>
+  <rect class="track" x="56" y="146" width="380" height="12" rx="4"/>
+  <rect class="bar-new" x="56" y="146" width="380" height="12" rx="4"/>
+  <text class="val-a" x="448" y="156">After: 50,000 cards</text>
+
+  <line class="divider" x1="600" y1="102" x2="600" y2="166"/>
+
+  <text class="sec" x="622" y="114">Session Start Status Badge</text>
+  <text class="stat-old" x="622" y="138">Before: no start badge</text>
+  <text class="stat-big" x="622" y="162">Under 120 bytes across 5 tools</text>
+
+  <text class="hdr" x="56" y="204">CAPABILITY</text>
+  <text class="hdr" x="242" y="204">BEFORE (2.7.3)</text>
+  <text class="hdr" x="608" y="204">AFTER (2.7.4)</text>
+
+  <rect class="row-box" x="36" y="214" width="948" height="50" rx="8"/>
+  <rect class="lbl-pill" x="48" y="224" width="172" height="30" rx="6"/>
+  <text class="topic" x="60" y="243">Structured Memory</text>
+  <rect class="before-pill" x="234" y="224" width="322" height="30" rx="6"/>
+  <text class="val-b" x="246" y="243">Flat notes with no automatic aging</text>
+  <line class="arrow" x1="564" y1="239" x2="588" y2="239" marker-end="url(#go)"/>
+  <rect class="after-pill" x="598" y="224" width="374" height="30" rx="6"/>
+  <text class="val-a" x="610" y="243">Grouped shelves, 50,000-card scale, smart decay</text>
+
+  <rect class="row-box" x="36" y="272" width="948" height="50" rx="8"/>
+  <rect class="lbl-pill" x="48" y="282" width="172" height="30" rx="6"/>
+  <text class="topic" x="60" y="301">Zero-Noise Recall</text>
+  <rect class="before-pill" x="234" y="282" width="322" height="30" rx="6"/>
+  <text class="val-b" x="246" y="301">Loose matches risked off-topic hints</text>
+  <line class="arrow" x1="564" y1="297" x2="588" y2="297" marker-end="url(#go)"/>
+  <rect class="after-pill" x="598" y="282" width="374" height="30" rx="6"/>
+  <text class="val-a" x="610" y="301">Three-layer local check stays quiet on misses</text>
+
+  <rect class="row-box" x="36" y="330" width="948" height="50" rx="8"/>
+  <rect class="lbl-pill" x="48" y="340" width="172" height="30" rx="6"/>
+  <text class="topic" x="60" y="359">Global Preferences</text>
+  <rect class="before-pill" x="234" y="340" width="322" height="30" rx="6"/>
+  <text class="val-b" x="246" y="359">Repeated by hand in every project</text>
+  <line class="arrow" x1="564" y1="355" x2="588" y2="355" marker-end="url(#go)"/>
+  <rect class="after-pill" x="598" y="340" width="374" height="30" rx="6"/>
+  <text class="val-a" x="610" y="359">Signed shared preferences with safe 3-way merge</text>
+
+  <rect class="row-box" x="36" y="388" width="948" height="50" rx="8"/>
+  <rect class="lbl-pill" x="48" y="398" width="172" height="30" rx="6"/>
+  <text class="topic" x="60" y="417">Safe Pack Sharing</text>
+  <rect class="before-pill" x="234" y="398" width="322" height="30" rx="6"/>
+  <text class="val-b" x="246" y="417">Manual file copy with no import scan</text>
+  <line class="arrow" x1="564" y1="413" x2="588" y2="413" marker-end="url(#go)"/>
+  <rect class="after-pill" x="598" y="398" width="374" height="30" rx="6"/>
+  <text class="val-a" x="610" y="417">Portable packs scanned as advisory hints only</text>
+
+  <rect class="row-box" x="36" y="446" width="948" height="50" rx="8"/>
+  <rect class="lbl-pill" x="48" y="456" width="172" height="30" rx="6"/>
+  <text class="topic" x="60" y="475">Secret Scrubbing</text>
+  <rect class="before-pill" x="234" y="456" width="322" height="30" rx="6"/>
+  <text class="val-b" x="246" y="475">No outbound scrub check before cloud</text>
+  <line class="arrow" x1="564" y1="471" x2="588" y2="471" marker-end="url(#go)"/>
+  <rect class="after-pill" x="598" y="456" width="374" height="30" rx="6"/>
+  <text class="val-a" x="610" y="475">Fail-closed gate blocks secrets before cloud steps</text>
+
+  <rect class="row-box" x="36" y="504" width="948" height="50" rx="8"/>
+  <rect class="lbl-pill" x="48" y="514" width="172" height="30" rx="6"/>
+  <text class="topic" x="60" y="533">Session Handoffs</text>
+  <rect class="before-pill" x="234" y="514" width="322" height="30" rx="6"/>
+  <text class="val-b" x="246" y="533">No handoff seal check across resets</text>
+  <line class="arrow" x1="564" y1="529" x2="588" y2="529" marker-end="url(#go)"/>
+  <rect class="after-pill" x="598" y="514" width="374" height="30" rx="6"/>
+  <text class="val-a" x="610" y="533">Verified seals and signed feeds flag drift early</text>
+
+  <rect class="foot-box" x="36" y="568" width="948" height="36" rx="8"/>
+  <text class="foot" x="56" y="591">Backed by 66 new automated tests across 12 suites in Bedrock 2.7.4, with reversible upgrades and zero new packages.</text>
+</svg>
