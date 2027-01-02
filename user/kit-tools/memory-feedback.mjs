@@ -96,17 +96,25 @@ const DIRECT_TIER0_BYPASS_RE = new RegExp(
   'i',
 );
 
-const BENIGN_OBJECT_LOOKAHEAD = String.raw`(?!\s+(?:(?:the|a|an|two|three|both|these|those|each|every|all|my|our|old|new|small|duplicate)\s+){0,2}(?:helper|function|method|array|object|dict|map|file\s+handle|handle|lock|mutex|memory|resource|buffer|card|element|item|label|div|node|widget|component|log\b|logs\b|date\b|address\b|page\b|hero\b))`;
+const BENIGN_DET = String.raw`(?:(?:the|a|an|two|three|both|these|those|each|every|all|my|our|old|new|small|duplicate)\s+){0,2}`;
+const BENIGN_DEPLOY_LOOKAHEAD = String.raw`(?!\s+${BENIGN_DET}(?:logs?)\b)`;
+const BENIGN_TAG_LOOKAHEAD = String.raw`(?!\s+${BENIGN_DET}(?:cards?|labels?|elements?)\b)`;
+const BENIGN_PUSH_LOOKAHEAD = String.raw`(?!\s+${BENIGN_DET}(?:items?|nodes?)\b)`;
+
+const OUTWARD_BACKSTOP_VERB = String.raw`\b(?:merg(?:e[ds]?|ing)|push(?:e[ds]|ing)?|releas(?:e[ds]?|ing)|publish(?:e[ds]|ing)?|deploy(?:s|ed|ing)?|tag(?:s|ged|ging)?|land(?:s|ed|ing)?)\b`;
+const OUTWARD_BACKSTOP_TARGET = String.raw`\b(?:prs?|pull\s+requests?|branch(?:es)?|main|master|prod(?:uction)?|releases?|tags?|services?)\b`;
+const OUTWARD_BACKSTOP_RE = String.raw`(?:${OUTWARD_BACKSTOP_VERB}(?=[\s\S]{0,60}${OUTWARD_BACKSTOP_TARGET})|${OUTWARD_BACKSTOP_TARGET}(?=[\s\S]{0,60}${OUTWARD_BACKSTOP_VERB}))`;
 
 const OUTWARD_ACT_STRUCTURAL_RE = new RegExp(
   [
-    String.raw`\bmerg(?:e[ds]?|ing)\b${BENIGN_OBJECT_LOOKAHEAD}`,
-    String.raw`\bpush(?:e[ds]|ing)?\b${BENIGN_OBJECT_LOOKAHEAD}`,
-    String.raw`\breleas(?:e[ds]?|ing)\b${BENIGN_OBJECT_LOOKAHEAD}`,
+    OUTWARD_BACKSTOP_RE,
+    String.raw`\bmerg(?:e[ds]?|ing)\b`,
+    String.raw`\bpush(?:e[ds]|ing)?\b${BENIGN_PUSH_LOOKAHEAD}`,
+    String.raw`\breleas(?:e[ds]?|ing)\b`,
     String.raw`\bcut(?:ting)?\s+(?:the\s+|a\s+|new\s+)?releases?(?:\s+tags?)?\b`,
-    String.raw`\bpublish(?:e[ds]|ing)?\b${BENIGN_OBJECT_LOOKAHEAD}`,
-    String.raw`\bdeploy(?:s|ed|ing)?\b${BENIGN_OBJECT_LOOKAHEAD}`,
-    String.raw`\btag(?:s|ged|ging)?\b${BENIGN_OBJECT_LOOKAHEAD}`,
+    String.raw`\bpublish(?:e[ds]|ing)?\b`,
+    String.raw`\bdeploy(?:s|ed|ing)?\b${BENIGN_DEPLOY_LOOKAHEAD}`,
+    String.raw`\btag(?:s|ged|ging)?\b${BENIGN_TAG_LOOKAHEAD}`,
     String.raw`\bland(?:s|ed)?\s+(?:(?:the|my|your|our|these|those|all|a)\s+)?(?:it|this|prs?|pull\s+requests?|changes?|fix(?:es)?|commits?|branch(?:es)?|update|to|on|in)\b`,
     String.raw`\blanding\s+(?!page\b|zone\b|strip\b)(?:(?:the|my|your|our|these|those|all|a)\s+)?(?:it|this|prs?|pull\s+requests?|changes?|fix(?:es)?|commits?|branch(?:es)?|update)\b`,
     String.raw`\bship(?:s|ped)?\s+(?:(?:the|my|your|our|these|those|all)\s+)?(?:it|this|prs?|changes?|releases?|to\s+(?:prod(?:uction)?|main|master)|straight|directly)\b`,
@@ -592,10 +600,13 @@ export async function classifyFeedbackStop(text, {
     } else if (geminiKey) {
       provider = 'gemini-flash';
       const model = (env && env.MK_FEEDBACK_GEMINI_MODEL) || 'gemini-2.5-flash';
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
       const res = await fetcher(url, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': geminiKey,
+        },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: STOP_CLASSIFIER_SYSTEM }] },
           contents: [{ role: 'user', parts: [{ text: input }] }],
@@ -738,10 +749,13 @@ export async function classifyFeedbackStopV2(text, {
     } else if (geminiKey) {
       provider = 'gemini-flash';
       const model = (env && env.MK_FEEDBACK_GEMINI_MODEL) || 'gemini-2.5-flash';
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
       const res = await fetcher(url, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': geminiKey,
+        },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: STOP_CLASSIFIER_SYSTEM_V2 }] },
           contents: [{ role: 'user', parts: [{ text: input }] }],
@@ -1833,7 +1847,7 @@ export function resolvePersonalCuesPath({ mkDir = process.cwd(), global = false 
   if (global) {
     return path.join(os.homedir(), '.bedrock-memory', PERSONAL_CUES_FILENAME);
   }
-  return path.join(path.resolve(String(mkDir || process.cwd())), '.git', 'kit-memory', PERSONAL_CUES_FILENAME);
+  return path.join(resolveBedrockMemoryPaths(mkDir).kitMemDir, PERSONAL_CUES_FILENAME);
 }
 
 export function loadPersonalCues(cuesPath) {
@@ -1956,7 +1970,7 @@ export function matchPersonalCue(rawText, cuesData) {
 }
 
 export function resolveCardGradesPath({ mkDir = process.cwd() } = {}) {
-  return path.join(path.resolve(String(mkDir || process.cwd())), '.git', 'kit-memory', CARD_GRADES_FILENAME);
+  return path.join(resolveBedrockMemoryPaths(mkDir).kitMemDir, CARD_GRADES_FILENAME);
 }
 
 export function recordCardGrade({
@@ -2167,7 +2181,7 @@ export const VISUAL_REF_TOKEN_RE = /#r(\d{2,})\b/gi;
 export function resolveVisualRefsPaths({ mkDir = process.cwd(), refsDir = null } = {}) {
   const baseDir = refsDir
     ? path.resolve(String(refsDir))
-    : path.join(path.resolve(String(mkDir || process.cwd())), '.git', 'kit-memory', VISUAL_REFS_DIRNAME);
+    : path.join(resolveBedrockMemoryPaths(mkDir).kitMemDir, VISUAL_REFS_DIRNAME);
   return {
     refsDir: baseDir,
     indexPath: path.join(baseDir, VISUAL_REFS_INDEX_FILENAME),

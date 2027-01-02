@@ -4,6 +4,7 @@
 // Re-exports lifecycle helpers directly from ./memory-lifecycle.mjs (zero duplication).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   MS_PER_DAY,
@@ -66,12 +67,28 @@ function sleepMsSync(ms) {
 // Portable Bedrock File, Path, Key, and L0 Header Helpers
 // ---------------------------------------------------------------------------
 
-export function hasSymlinkAncestor(targetPath) {
+export function hasSymlinkAncestor(targetPath, stopDir = null) {
   let cur = path.resolve(String(targetPath || '.'));
+  const stopNorm = stopDir ? path.resolve(String(stopDir)) : null;
+  const defaultStops = stopNorm
+    ? null
+    : [path.resolve(os.tmpdir()), path.resolve(os.homedir()), path.resolve(process.cwd())];
   while (true) {
-    if (fs.existsSync(cur)) {
-      const st = fs.lstatSync(cur);
-      if (st.isSymbolicLink()) return true;
+    if (stopNorm && pathsEqual(cur, stopNorm)) break;
+    if (defaultStops && defaultStops.some((b) => pathsEqual(cur, b))) break;
+    let st = null;
+    try {
+      st = fs.lstatSync(cur);
+    } catch (err) {
+      if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) throw err;
+    }
+    if (st && st.isSymbolicLink()) return true;
+    if (!stopNorm && st && st.isDirectory()) {
+      try {
+        if (fs.existsSync(path.join(cur, '.git'))) break;
+      } catch {
+        // ignore probe error
+      }
     }
     const parent = path.dirname(cur);
     if (parent === cur) break;
@@ -106,11 +123,43 @@ export function writeTextAtomic(filePath, text) {
   }
 }
 
+function resolveGitCommonDir(absRoot) {
+  const dotGit = path.join(absRoot, '.git');
+  let st = null;
+  try {
+    st = fs.statSync(dotGit);
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return null;
+    throw err;
+  }
+  if (st.isDirectory()) return dotGit;
+  if (st.isFile()) {
+    const raw = fs.readFileSync(dotGit, 'utf8');
+    const m = raw.match(/^\s*gitdir:\s*(.+?)\s*$/im);
+    if (!m || !m[1]) return null;
+    const gitDir = path.resolve(absRoot, m[1].trim());
+    const commondirFile = path.join(gitDir, 'commondir');
+    try {
+      if (fs.existsSync(commondirFile) && fs.statSync(commondirFile).isFile()) {
+        const relCommon = fs.readFileSync(commondirFile, 'utf8').trim();
+        if (relCommon) return path.resolve(gitDir, relCommon);
+      }
+    } catch {
+      // Fall back to resolved gitDir if commondir is unreadable
+    }
+    return gitDir;
+  }
+  return null;
+}
+
 export function resolveBedrockMemoryPaths(repoDir = process.cwd()) {
   const absRoot = path.resolve(String(repoDir || process.cwd()));
   const memDir = path.join(absRoot, 'memory');
-  const commonDir = path.join(absRoot, '.git');
-  const kitMemDir = path.join(commonDir, 'kit-memory');
+  const gitCommonDir = resolveGitCommonDir(absRoot);
+  const commonDir = gitCommonDir || absRoot;
+  const kitMemDir = gitCommonDir
+    ? path.join(gitCommonDir, 'kit-memory')
+    : path.join(absRoot, '.kit-memory');
   return {
     repoDir: absRoot,
     mkDir: absRoot,
@@ -158,10 +207,20 @@ export function ensureL3HmacKey(hmacKeyPath, { createIfMissing = false } = {}) {
   }
 }
 
-export function buildL0BaseHeader({ repoDir = process.cwd(), mkDir = null, role = 'hub' } = {}) {
+const DEFAULT_BEDROCK_RULE_LINES = Object.freeze([
+  '> Safety: confirm with owner before destructive, outward, or irreversible actions (merge/push/release/tag/force).',
+]);
+
+export function buildL0BaseHeader({
+  repoDir = process.cwd(),
+  mkDir = null,
+  role = 'session',
+  handoffFile = null,
+  ruleLines = DEFAULT_BEDROCK_RULE_LINES,
+} = {}) {
   const baseDir = path.resolve(String(mkDir || repoDir || process.cwd()));
-  const handoffPath = path.join(baseDir, 'HUB-HANDOFF.md');
-  const handoffText = fs.existsSync(handoffPath) ? fs.readFileSync(handoffPath, 'utf8') : '';
+  const handoffPath = handoffFile ? path.resolve(baseDir, String(handoffFile)) : null;
+  const handoffText = handoffPath && fs.existsSync(handoffPath) ? fs.readFileSync(handoffPath, 'utf8') : '';
   const closedMatch = handoffText.match(/Closed items\s*\(`?(\d+)`?\s*:/i);
   const activeMatch = handoffText.match(/-\s+\*\*Active Next:\*\*\s+([^\r\n]+)/);
   const baseMatch = handoffText.match(/-\s+\*\*Base:\*\*\s+([^\r\n]+?)(?:\.\s+\*\*|\r?\n|$)/);
@@ -174,16 +233,22 @@ export function buildL0BaseHeader({ repoDir = process.cwd(), mkDir = null, role 
     return s;
   };
   const closedCount = closedMatch ? closedMatch[1] : '0';
-  const activeLine = activeMatch ? trimClean(activeMatch[1], 72) : 'see HUB-HANDOFF.md';
-  const baseLine = baseMatch ? trimClean(baseMatch[1], 28) : 'v2.7.5';
-  const safeRole = trimClean(role || 'hub', 24) || 'hub';
+  const defaultActive = handoffFile ? `see ${path.basename(String(handoffFile))}` : 'none';
+  const activeLine = activeMatch ? trimClean(activeMatch[1], 72) : defaultActive;
+  const baseLine = baseMatch ? trimClean(baseMatch[1], 28) : 'bedrock-2.0';
+  const safeRole = trimClean(role || 'session', 24) || 'session';
+  const rules = (Array.isArray(ruleLines) ? ruleLines : [])
+    .map((line) => trimClean(line, 180))
+    .filter(Boolean);
+  const paths = resolveBedrockMemoryPaths(baseDir);
+  const relL3 = path.relative(baseDir, paths.l3Path).replace(/\\/g, '/');
+  const l3Label = relL3 && !relL3.startsWith('..') ? relL3 : paths.l3Path.replace(/\\/g, '/');
 
   return [
-    '> CANNOT DO without Owner OK: (1) NO R4+ audit (cap 3; R3 FAIL->STOP). (2) NO outward acts (merge/ready/release/force/no-verify/tag).',
-    '> (3) NO C5.6 or Opus/Carbon recall*; Claude=Verify ONLY (Gemini=Brain/Build). (4) NO RO/frozen edits; NO new-thread rotate.',
+    ...rules,
     `# Bedrock Memory 2.0 L0 Boot (${safeRole})`,
     `- Base: ${baseLine} | Closed: ${closedCount} | Active: ${activeLine}`,
-    '- L3 Store: .git/kit-memory/curated-cards.jsonl',
+    `- L3 Store: ${l3Label}`,
   ].join('\n') + '\n';
 }
 
