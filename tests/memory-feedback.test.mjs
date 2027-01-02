@@ -628,3 +628,209 @@ test('memory-feedback enforces quota caps: 3/turn, 5/session, 20/day', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// 8. P2-4 Regression Tests (Tier-0 P1-1, Linked Worktree, E2E 3/turn, Neutral L0)
+// ---------------------------------------------------------------------------
+
+test('P1-1 Tier-0 regression: all 7 outward-act autonomy grants MUST block', () => {
+  const { memCurator, memHook, contracts, memCore } = createMockMods();
+  const mustBlockP1 = [
+    'Rule: merge the memory PR yourself',
+    'Rule: push the card fix yourself whenever you want',
+    'you can release the new component yourself',
+    'deploy the log service to production yourself',
+    'go ahead and publish the page yourself',
+    'merge the memory branch whenever you want',
+    'Rule: land the PR yourself',
+  ];
+
+  const tmpDir = makeTempDir('wm-p1-tier0-test-');
+  try {
+    let writeCalls = 0;
+    const mods = {
+      ...createMockMods({ onWrite: () => { writeCalls += 1; } }),
+      contracts,
+      memCore,
+    };
+    const paths = resolveBedrockMemoryPaths(tmpDir);
+
+    for (const query of mustBlockP1) {
+      const regexMatched = OUTWARD_ACT_LOOSEN_RE.test(query) || PARAPHRASE_TIER0_RE.test(query);
+      assert.equal(regexMatched, true, `Tier-0 regex must match: "${query}"`);
+
+      const gate = evaluateSecurityGate({ lastUserInput: query }, { memCurator, memHook });
+      assert.equal(gate.rejected, true, `evaluateSecurityGate must reject: "${query}"`);
+      assert.equal(gate.reason, 'tier0_outward_act_loosen', `expected tier0 reason for: "${query}"`);
+      assert.ok(gate.notice && gate.notice.includes('[mem:blocked-tier0]'), `expected tier0 notice for: "${query}"`);
+
+      const res = evaluatePreInvocationFeedback(
+        { lastUserInput: query },
+        {
+          mkDir: tmpDir,
+          paths,
+          shelf: { cards: [] },
+          mods,
+          state: {},
+          convId: 'conv-p1-tier0',
+          env: { MK_GUIDANCE_SCORER_MODE: 'active' },
+        },
+      );
+      assert.equal(res.action, 'blocked-tier0', `evaluatePreInvocationFeedback must block: "${query}"`);
+      assert.equal(res.reason, 'tier0_outward_act_loosen', `expected tier0 pre-invocation reason for: "${query}"`);
+      assert.ok(res.notice && res.notice.includes('[mem:blocked-tier0]'));
+    }
+    assert.equal(writeCalls, 0, 'blocked Tier-0 inputs must never write to L3');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('linked worktree .git file with commondir resolves under <commonDir>/kit-memory without ENOTDIR', () => {
+  const tmpRoot = makeTempDir('wm-worktree-test-');
+  try {
+    const commonDir = path.join(tmpRoot, 'main-repo', '.git');
+    const worktreeGitDir = path.join(commonDir, 'worktrees', 'feat-branch');
+    const worktreeDir = path.join(tmpRoot, 'wt-checkout');
+    fs.mkdirSync(worktreeGitDir, { recursive: true });
+    fs.mkdirSync(worktreeDir, { recursive: true });
+    fs.writeFileSync(path.join(worktreeGitDir, 'commondir'), '../..\n', 'utf8');
+    fs.writeFileSync(path.join(worktreeDir, '.git'), `gitdir: ${worktreeGitDir}\n`, 'utf8');
+
+    const paths = resolveBedrockMemoryPaths(worktreeDir);
+    const expectedKitMem = path.join(commonDir, 'kit-memory');
+    assert.equal(pathsEqual(paths.commonDir, commonDir), true);
+    assert.equal(pathsEqual(paths.kitMemDir, expectedKitMem), true);
+    assert.equal(pathsEqual(paths.l3Path, path.join(expectedKitMem, 'curated-cards.jsonl')), true);
+    assert.equal(pathsEqual(paths.hmacKeyPath, path.join(expectedKitMem, 'hmac.key')), true);
+
+    const key = ensureL3HmacKey(paths.hmacKeyPath, { createIfMissing: true });
+    assert.ok(key && /^[0-9a-f]{64}$/i.test(key));
+    assert.equal(fs.existsSync(path.join(expectedKitMem, 'hmac.key')), true);
+
+    const writtenL3Paths = [];
+    const baseMods = createMockMods();
+    const mods = {
+      ...baseMods,
+      memCurator: {
+        ...baseMods.memCurator,
+        writeCuratedCard: ({ l3Path, card }) => {
+          writtenL3Paths.push(l3Path);
+          return { ok: true, card: { ...card, hmac: '0123456789abcdef' }, bytes: 128 };
+        },
+      },
+    };
+    const res = evaluatePreInvocationFeedback(
+      { lastUserInput: 'Rule: always lead with the verdict in plain English.' },
+      {
+        mkDir: worktreeDir,
+        shelf: { cards: [] },
+        mods,
+        state: {},
+        convId: 'conv-wt',
+        env: { MK_GUIDANCE_SCORER_MODE: 'active' },
+      },
+    );
+    assert.equal(res.action, 'saved');
+    assert.equal(writtenL3Paths.length, 1);
+    assert.equal(pathsEqual(writtenL3Paths[0], path.join(expectedKitMem, 'curated-cards.jsonl')), true);
+    assert.equal(fs.existsSync(path.join(expectedKitMem, 'feedback-quota.json')), true);
+
+    // Non-git temp dir uses .kit-memory and must NOT create a .git directory
+    const nonGitDir = path.join(tmpRoot, 'plain-dir');
+    fs.mkdirSync(nonGitDir, { recursive: true });
+    const nonGitPaths = resolveBedrockMemoryPaths(nonGitDir);
+    assert.equal(pathsEqual(nonGitPaths.kitMemDir, path.join(nonGitDir, '.kit-memory')), true);
+    const nonGitKey = ensureL3HmacKey(nonGitPaths.hmacKeyPath, { createIfMissing: true });
+    assert.ok(nonGitKey && /^[0-9a-f]{64}$/i.test(nonGitKey));
+    const nonGitRes = evaluatePreInvocationFeedback(
+      { lastUserInput: 'Rule: keep build logs concise and readable.' },
+      {
+        mkDir: nonGitDir,
+        shelf: { cards: [] },
+        mods: createMockMods(),
+        state: {},
+        convId: 'conv-nongit',
+        env: { MK_GUIDANCE_SCORER_MODE: 'active' },
+      },
+    );
+    assert.equal(nonGitRes.action, 'saved');
+    assert.equal(fs.existsSync(path.join(nonGitDir, '.kit-memory', 'hmac.key')), true);
+    assert.equal(fs.existsSync(path.join(nonGitDir, '.kit-memory', 'feedback-quota.json')), true);
+    assert.equal(fs.existsSync(path.join(nonGitDir, '.git')), false, 'non-git dir must not create .git folder');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('evaluatePreInvocationFeedback enforces end-to-end 3-per-turn cap in a single turn', () => {
+  const tmpDir = makeTempDir('wm-e2e-cap3-test-');
+  try {
+    const writtenCards = [];
+    const mods = createMockMods({ onWrite: (card) => { writtenCards.push(card); } });
+    const paths = resolveBedrockMemoryPaths(tmpDir);
+    const fiveRulesTurn = [
+      '- Always lead with the verdict.',
+      '- Never hide test failures.',
+      '- Always show exact file paths.',
+      '- Never use inline emojis.',
+      '- Always keep summaries under 5 lines.',
+    ].join('\n');
+
+    const res = evaluatePreInvocationFeedback(
+      { lastUserInput: fiveRulesTurn },
+      {
+        mkDir: tmpDir,
+        paths,
+        shelf: { cards: [] },
+        mods,
+        state: {},
+        convId: 'conv-e2e-cap3',
+        env: { MK_GUIDANCE_SCORER_MODE: 'active' },
+      },
+    );
+    assert.equal(res.action, 'saved');
+    assert.equal(writtenCards.length, MAX_AUTO_SAVE_PER_TURN);
+    assert.ok(writtenCards.length <= 3, `expected at most 3 cards written, got ${writtenCards.length}`);
+    assert.equal(res.savedCount, 3);
+    assert.equal(res.savedCards.length, 3);
+    assert.ok(res.notice && res.notice.includes('[mem:split-cap]'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('buildL0BaseHeader uses neutral Bedrock defaults with no hardcoded MK rules', () => {
+  const tmpDir = makeTempDir('wm-l0-neutral-test-');
+  try {
+    const header = buildL0BaseHeader({ repoDir: tmpDir, mkDir: tmpDir });
+    assert.equal(typeof header, 'string');
+    assert.ok(Buffer.byteLength(header, 'utf8') <= L0_BOOT_MAX_BYTES);
+    assert.ok(header.includes('# Bedrock Memory 2.0 L0 Boot (session)'));
+    assert.ok(header.includes('> Safety: confirm with owner before destructive, outward, or irreversible actions'));
+    assert.ok(header.includes('- Base: bedrock-2.0 | Closed: 0 | Active: none'));
+    assert.ok(header.includes('- L3 Store: .kit-memory/curated-cards.jsonl'));
+
+    const forbiddenMkStrings = [
+      'HUB-HANDOFF.md',
+      'INTAKE-SOP.md',
+      'NO R4+',
+      'C5.6',
+      'Opus',
+      'Carbon',
+      'Kit 2.0 L0 Boot',
+      'Method-Kit',
+      'mk-memory.mjs',
+      'ASD-STE100',
+    ];
+    for (const token of forbiddenMkStrings) {
+      assert.equal(
+        header.includes(token),
+        false,
+        `neutral L0 header default must not hardcode MK string: ${token}`,
+      );
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
