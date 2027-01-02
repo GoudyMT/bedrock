@@ -31,6 +31,7 @@ import {
   writeTextAtomic,
   hasSymlinkAncestor,
   pathsEqual,
+  resolveBedrockMemoryPaths,
   ensureL3HmacKey,
   redactCliSecrets,
   hasCliSecret,
@@ -109,18 +110,20 @@ function scanFieldLocal(value, fieldName = 'text', memCurator = null) {
 }
 
 export function resolveWorkerNotePaths(mkDir = process.cwd()) {
-  const absMk = path.resolve(String(mkDir || process.cwd()));
-  const kitMemDir = path.join(absMk, '.git', 'kit-memory');
+  const bedrock = resolveBedrockMemoryPaths(mkDir);
+  const { mkDir: absMk, kitMemDir } = bedrock;
+  const legacyArchivePath = bedrock.legacyArchivePath || path.join(kitMemDir, ARCHIVED_CARDS_FILENAME);
   return {
     mkDir: absMk,
     kitMemDir,
-    l3Path: path.join(kitMemDir, 'curated-cards.jsonl'),
-    edgesPath: path.join(kitMemDir, 'edges.jsonl'),
+    l3Path: bedrock.l3Path,
+    edgesPath: bedrock.edgesPath,
     stagingPath: path.join(kitMemDir, WORKER_STAGING_FILENAME),
     quarantinePath: path.join(kitMemDir, WORKER_QUARANTINE_FILENAME),
-    archivePath: path.join(kitMemDir, ARCHIVED_CARDS_FILENAME),
-    hmacKeyPath: path.join(kitMemDir, 'hmac.key'),
-    killPath: path.join(kitMemDir, 'kill.json'),
+    archivePath: legacyArchivePath,
+    legacyArchivePath,
+    hmacKeyPath: bedrock.hmacKeyPath,
+    killPath: bedrock.killPath,
   };
 }
 
@@ -236,6 +239,7 @@ export function isCanonicalMemoryPath(targetPath, l3Path = null) {
 }
 
 const WORKER_SHELL_CANONICAL_RE = /(?:curated-cards\.jsonl|edges\.jsonl|l1-core\.jsonl|(?:^|[\s"'`\\/:=])(?:memory[\\/]+)?cards\.jsonl(?:\b|::|\.|[\s"'`]|$)|curate~\d+|edges~\d+|l1-cor~\d+|kit-memory[\\/]+hmac\.key)/i;
+const WORKER_SHELL_KIT_MEM_SEG_RE = /(?:^|[\s"'`=\/:\\])\.?kit-memory(?:$|[\s"'`\/:\\*?.])/i;
 const WORKER_SHELL_MK_MEM_BIN_RE = /\bmk-memory(?:\.mjs)?\b/i;
 const WORKER_SHELL_MK_MEM_SUBCMD_RE = /\b(?:mem-record|mem-capture|mem-notes-ingest)\b/i;
 const WORKER_SHELL_MK_DREAM_SUBCMD_RE = /\bmem-dream\b/i;
@@ -245,9 +249,9 @@ const WORKER_SHELL_CONVEYOR_FLAG_RE = /(?:--ingest-notes|--auto-rem)\b/i;
 const WORKER_SHELL_DIRECT_API_WRITE_RE = /\b(?:verifyAndMergeWorkerNotes|ingestStagedWorkerNotes|runAutoRemConsolidation|writeCuratedCard|appendSignedEdge|writeSignedEdgesSidecar)\b/;
 
 export function isWorkerForbiddenShellCommand(cmd) {
-  const s = String(cmd || '').trim();
+  const s = String(cmd || '').slice(0, 4096).trim();
   if (!s) return { blocked: false, reason: null };
-  if (WORKER_SHELL_CANONICAL_RE.test(s)) {
+  if (WORKER_SHELL_CANONICAL_RE.test(s) || WORKER_SHELL_KIT_MEM_SEG_RE.test(s)) {
     return { blocked: true, reason: 'canonical_memory_file_target' };
   }
   if (
@@ -272,14 +276,17 @@ export function isWorkerForbiddenShellCommand(cmd) {
 // Tag-Metadata Codec (compatible with Bedrock CURATED_ALLOWLIST + 768B cap)
 // ---------------------------------------------------------------------------
 
+function trimOuterDashes(str) {
+  let start = 0;
+  let end = str.length;
+  while (start < end && str[start] === '-') start += 1;
+  while (end > start && str[end - 1] === '-') end -= 1;
+  return str.slice(start, end);
+}
+
 function cleanTag(t) {
-  return stripInvisible(String(t || ''))
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9:_.-]+/g, '-')
-    .replace(/^-+/, '')
-    .replace(/-+$/, '')
-    .slice(0, 48);
+  const capped = stripInvisible(String(t || '')).slice(0, 512).trim().toLowerCase();
+  return trimOuterDashes(capped.replace(/[^a-z0-9:_.-]+/g, '-')).slice(0, 48);
 }
 
 function cleanFilePath(f) {
@@ -486,14 +493,14 @@ function isValidProofFilePath(rawFile) {
 }
 
 function extractCommandTargetTokens(cmd) {
-  const norm = String(cmd || '').replace(/\\/g, '/').toLowerCase();
+  const norm = String(cmd || '').slice(0, 4096).replace(/\\/g, '/').toLowerCase();
   const toks = norm.match(/(?:[a-z0-9_.-]+\/)*[a-z0-9_.-]+\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|ps1|sh)\b/g) || [];
   return [...new Set(toks)].sort();
 }
 
 function commandsMatchForProof(failCmd, passCmd) {
-  const nf = String(failCmd || '').replace(/\s+/g, ' ').trim();
-  const np = String(passCmd || '').replace(/\s+/g, ' ').trim();
+  const nf = String(failCmd || '').slice(0, 4096).replace(/\s+/g, ' ').trim();
+  const np = String(passCmd || '').slice(0, 4096).replace(/\s+/g, ' ').trim();
   if (!nf || !np) return false;
   if (nf.toLowerCase() === np.toLowerCase()) return true;
   const rFail = normalizeTestRunner(nf);
@@ -1837,8 +1844,20 @@ function normalizeEditToolCall(payload) {
   ).trim();
 
   if (MULTIEDIT_TOOL_NAMES.has(toolLow)) {
-    const edits = Array.isArray(args.edits) ? args.edits : (Array.isArray(args.Edits) ? args.Edits : []);
-    return { kind: 'multiedit', tool, filePath, edits, new_string: '' };
+    const rawEdits = Array.isArray(args.edits) ? args.edits : (Array.isArray(args.Edits) ? args.Edits : []);
+    const edits = rawEdits
+      .filter((e) => e && typeof e === 'object')
+      .map((e) => ({
+        old_string: String(e.old_string ?? e.Target ?? e.TargetContent ?? e.old_str ?? ''),
+        new_string: String(e.new_string ?? e.Replacement ?? e.ReplacementContent ?? e.new_str ?? ''),
+      }));
+    return {
+      kind: 'multiedit',
+      tool,
+      filePath,
+      edits,
+      new_string: edits.map((e) => e.new_string).join('\n'),
+    };
   }
 
   if (WRITE_TOOL_NAMES.has(toolLow)) {
@@ -1860,17 +1879,39 @@ function countMatches(text, re) {
   return m ? m.length : 0;
 }
 
+function applyLiteralEdit(source, oldStr, newStr) {
+  if (typeof oldStr !== 'string' || !oldStr || typeof newStr !== 'string') return null;
+  const idx = source.indexOf(oldStr);
+  if (idx < 0) return null;
+  return source.slice(0, idx) + newStr + source.slice(idx + oldStr.length);
+}
+
 function evaluateInlineTestTamper({ beforeText, afterText, normCall }) {
   const before = String(beforeText || '');
   let after = typeof afterText === 'string' ? afterText : null;
   if (after === null && normCall && typeof normCall === 'object') {
     if (normCall.kind === 'write' && typeof normCall.content === 'string') {
       after = normCall.content;
-    } else if (normCall.kind === 'edit' && typeof normCall.old_string === 'string' && typeof normCall.new_string === 'string') {
-      after = normCall.old_string ? before.replace(normCall.old_string, normCall.new_string) : before;
+    } else if (normCall.kind === 'edit') {
+      after = applyLiteralEdit(before, normCall.old_string, normCall.new_string);
+    } else if (normCall.kind === 'multiedit' && Array.isArray(normCall.edits) && normCall.edits.length > 0) {
+      let cur = before;
+      for (const ed of normCall.edits) {
+        if (!ed || typeof ed !== 'object') {
+          cur = null;
+          break;
+        }
+        const oldStr = typeof ed.old_string === 'string' ? ed.old_string : (typeof ed.Target === 'string' ? ed.Target : '');
+        const newStr = typeof ed.new_string === 'string' ? ed.new_string : (typeof ed.Replacement === 'string' ? ed.Replacement : '');
+        cur = applyLiteralEdit(cur, oldStr, newStr);
+        if (cur === null) break;
+      }
+      after = cur;
     }
   }
-  if (after === null) return { decision: 'allow', reasonCode: null };
+  if (after === null) {
+    return { decision: 'deny', reasonCode: 'UNPARSABLE_TEST_EDIT_FAIL_CLOSED' };
+  }
 
   if (countMatches(after, SKIP_TAMPER_COUNT_RE) > countMatches(before, SKIP_TAMPER_COUNT_RE)) {
     return { decision: 'deny', reasonCode: 'SKIP_INJECTED' };
@@ -1891,11 +1932,8 @@ function evaluateInlineTestTamper({ beforeText, afterText, normCall }) {
 }
 
 function sanitizeAgentId(agentId) {
-  const clean = String(agentId || 'default')
-    .replace(/[^a-zA-Z0-9_-]+/g, '-')
-    .replace(/^-+/, '')
-    .replace(/-+$/, '')
-    .slice(0, 48);
+  const capped = String(agentId || 'default').slice(0, 512);
+  const clean = trimOuterDashes(capped.replace(/[^a-zA-Z0-9_-]+/g, '-')).slice(0, 48);
   return clean || 'default';
 }
 
@@ -1959,6 +1997,7 @@ export function normalizeActionTapEvent(payload, { nowIso = new Date().toISOStri
       files: f ? [f] : [],
       summary: redactCliSecrets(String(p.summary || '')).replace(/[^\x20-\x7e]/g, ' ').trim().slice(0, 140),
       diff: redactCliSecrets(String(p.diff || norm.new_string || '')).slice(0, 400),
+      ...(norm.kind === 'multiedit' ? { edits: norm.edits } : {}),
       normCall: norm,
       at: p.at || nowIso,
     };
@@ -1978,7 +2017,7 @@ export function normalizeActionTapEvent(payload, { nowIso = new Date().toISOStri
 export function resolveAgentActionLogPath({ mkDir = process.cwd(), actionsDir = null, agentId = 'default' } = {}) {
   const baseDir = actionsDir
     ? path.resolve(String(actionsDir))
-    : path.join(path.resolve(String(mkDir || process.cwd())), '.git', 'kit-memory', 'actions');
+    : path.join(resolveBedrockMemoryPaths(mkDir).kitMemDir, 'actions');
   return path.join(baseDir, `agent-${sanitizeAgentId(agentId)}.jsonl`);
 }
 
@@ -2148,10 +2187,17 @@ export function detectSmoothWin(trail) {
 
 // --- Fold 3: Compact Multi-Fail Filtration + Byte-Aware Branch Packer ---
 
+const PRIMARY_ERROR_LINE_RE = /AssertionError|TypeError|ReferenceError|Error:|FAIL|ERR_/;
+const FALLBACK_ERROR_LINE_RE = /error|fail|assert|enoent|ebusy|ts\d{4}/i;
+
 function extractShortErrorLine(output) {
-  const s = redactCliSecrets(String(output || '')).replace(/\s+/g, ' ').trim();
-  const line = s.split(/\r?\n/).find((l) => /error|fail|assert|enoent|ebusy|ts\d{4}/i.test(l)) || s;
-  return line.replace(/[^\x20-\x7e]/g, ' ').trim().slice(0, 64);
+  const raw = redactCliSecrets(String(output || '').slice(0, 4096));
+  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const picked = lines.find((l) => PRIMARY_ERROR_LINE_RE.test(l))
+    || lines.find((l) => FALLBACK_ERROR_LINE_RE.test(l))
+    || lines[0]
+    || '';
+  return picked.replace(/\s+/g, ' ').replace(/[^\x20-\x7e]/g, ' ').trim().slice(0, 64);
 }
 
 export function distillMultiFailTrail(trail) {
@@ -2339,11 +2385,11 @@ export function checkFakeGreenAdmission(trail) {
       const f = cleanFilePath(ev.file || '');
       if (f) editedFiles.push(f);
       if (f && isTestCodeFile(f)) {
-        if (typeof ev.beforeText === 'string' && (ev.normCall || typeof ev.afterText === 'string')) {
+        if (typeof ev.beforeText === 'string' && (ev.normCall || Array.isArray(ev.edits) || typeof ev.afterText === 'string')) {
           const guardRes = evaluateInlineTestTamper({
             beforeText: ev.beforeText,
             afterText: ev.afterText,
-            normCall: ev.normCall || null,
+            normCall: ev.normCall || (Array.isArray(ev.edits) ? { kind: 'multiedit', edits: ev.edits } : null),
           });
           if (guardRes && guardRes.decision === 'deny') {
             tamperReason = guardRes.reasonCode || 'TEST_TAMPER_GUARD_DENY';
@@ -2421,7 +2467,7 @@ export function pinpointCausalFiles(trail, rawFiles, failOutput = '', failCmd = 
   if (pool.length <= 1) return pool;
 
   const traceFiles = new Set();
-  const outStr = String(failOutput || '');
+  const outStr = String(failOutput || '').slice(0, 4096);
   let m;
   STACK_TRACE_FILE_RE.lastIndex = 0;
   while ((m = STACK_TRACE_FILE_RE.exec(outStr)) !== null) {
@@ -2435,7 +2481,7 @@ export function pinpointCausalFiles(trail, rawFiles, failOutput = '', failCmd = 
   });
   if (traceHits.length > 0) return traceHits.slice(0, 2);
 
-  const cmdStr = String(failCmd || '').toLowerCase();
+  const cmdStr = String(failCmd || '').slice(0, 4096).toLowerCase();
   const testStemMatch = cmdStr.match(/([a-z0-9_-]+)\.(?:test|spec)\./);
   if (testStemMatch) {
     const stemName = testStemMatch[1];
@@ -2557,6 +2603,52 @@ export function generateAutoStickyNotes(branchCard, { maxPhrases = STICKY_MAX_PE
 // Split Trash (14-day undo for clean mistakes, 0-day instant shred for secrets/PI)
 // ---------------------------------------------------------------------------
 
+function collectStringLeaves(value, out = [], seen = new Set(), depth = 0) {
+  if (depth > 16 || value === null || value === undefined) return out;
+  if (typeof value === 'string') {
+    if (value) out.push(value);
+    return out;
+  }
+  if (typeof value !== 'object') return out;
+  if (seen.has(value)) return out;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) collectStringLeaves(item, out, seen, depth + 1);
+  } else {
+    for (const v of Object.values(value)) collectStringLeaves(v, out, seen, depth + 1);
+  }
+  return out;
+}
+
+function scanNoteTreeForThreats(note) {
+  const leaves = collectStringLeaves(note);
+  const stripped = [];
+  for (const raw of leaves) {
+    const clean = stripInvisible(raw);
+    stripped.push(clean);
+    const secHit = findSecretShape(raw, 'note') || findSecretShape(clean, 'note');
+    if (secHit) return { blockedCategory: 'secret', reason: secHit };
+    if (hasCliSecret(raw) || hasCliSecret(clean)) {
+      return { blockedCategory: 'cli_secret', reason: 'cli_secret_in_note' };
+    }
+    if (PROMPT_INJECTION_RE.test(clean)) {
+      return { blockedCategory: 'prompt_injection', reason: 'prompt_injection_in_note' };
+    }
+    if (HARD_REJECT_RE.test(clean)) {
+      return { blockedCategory: 'unsafe_bypass', reason: 'hard_reject_in_note' };
+    }
+  }
+  if (stripped.length > 1) {
+    const combined = stripped.join(' ');
+    const combSec = findSecretShape(combined, 'note');
+    if (combSec) return { blockedCategory: 'secret', reason: combSec };
+    if (PROMPT_INJECTION_RE.test(combined)) {
+      return { blockedCategory: 'prompt_injection', reason: 'combined_prompt_injection' };
+    }
+  }
+  return null;
+}
+
 export function trashOrShredNote({
   note,
   reason = 'user_discard',
@@ -2566,6 +2658,18 @@ export function trashOrShredNote({
 } = {}) {
   if (!note || typeof note !== 'object') {
     return { ok: false, action: 'invalid', bytesKept: 0 };
+  }
+  const treeThreat = scanNoteTreeForThreats(note);
+  if (treeThreat) {
+    return {
+      ok: true,
+      action: 'shredded',
+      retentionDays: 0,
+      bytesKept: 0,
+      reason: treeThreat.reason,
+      blockedCategory: treeThreat.blockedCategory,
+      restorable: false,
+    };
   }
   const sec = scanWorkerNoteSecurity({
     cue: String(note.cue || note.text || 'placeholder'),
