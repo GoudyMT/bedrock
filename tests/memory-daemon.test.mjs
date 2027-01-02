@@ -1101,3 +1101,122 @@ test('U6 fail-closed halt-switch guard rejects dream with zero disk mutation', a
     cleanupDir(dir);
   }
 });
+
+// ---------------------------------------------------------------------------
+// 9. Unified Single mem:l1_flag Emission
+// ---------------------------------------------------------------------------
+
+// why: verifies daemon dream emits a single read-only mem:l1_flag event when L1 >= 80% without double-emitting or duplicating on repeat
+test('U6 daemon emits unified single mem:l1_flag event when L1 is at or above 80% without duplicating on repeat', async () => {
+  const dir = makeTempDir();
+  let daemon = null;
+  try {
+    const repoDir = path.join(dir, 'repo');
+    const stateFile = path.join(dir, 'run', STATE_FILENAME);
+    const trayPath = path.join(repoDir, '.git', 'kit-memory', TRAY_FILENAME);
+    const inboxPath = resolveGraduationInboxPath({ mkRoot: repoDir });
+    const memDir = path.join(repoDir, 'memory');
+    fs.mkdirSync(memDir, { recursive: true });
+
+    // Seed L1 shelf >= 80% of L1_CAP_BYTES (>= 4916 bytes for 6144 cap)
+    const l1Path = path.join(memDir, 'l1-core.jsonl');
+    const l1Pad = 'x'.repeat(420);
+    const l1Cards = [];
+    for (let i = 0; i < 12; i += 1) {
+      l1Cards.push({
+        id: `l1-flag-card-${i}`,
+        kind: 'decision',
+        cue: `L1 shelf occupancy test card ${i} ${l1Pad}`,
+        tags: ['l1-flag-test'],
+      });
+    }
+    fs.writeFileSync(l1Path, `${l1Cards.map((c) => JSON.stringify(c)).join('\n')}\n`, 'utf8');
+    const l1BytesBefore = fs.readFileSync(l1Path);
+    assert.ok(l1BytesBefore.length >= 4916, `expected L1 fixture >= 4916 bytes, got ${l1BytesBefore.length}`);
+
+    const { kitMemDir } = seedSignedL3Repo(repoDir, [
+      { id: 'l3-small-anchor', kind: 'decision', cue: 'Small active L3 anchor card', tags: ['anchor'] },
+    ]);
+
+    const occ = computeLiveShelfOccupancy({ mkRoot: repoDir });
+    assert.ok(occ.l1Pct >= 80, `expected initial l1Pct >= 80, got ${occ.l1Pct}`);
+    assert.ok(occ.shelfPct < 80, `expected L3 shelfPct < 80, got ${occ.shelfPct}`);
+
+    const safeHome = resolveSafeIpcHomeDir();
+    const cleanEnv = makeCleanIpcEnv();
+
+    daemon = await createMemoryDaemon({
+      mkRoot: repoDir,
+      namespace: uniqueNs('l1-flag-unified'),
+      stateFile,
+      trayPath,
+      inboxPath,
+      dreamCheckIntervalMs: 0,
+      idleMs: 60_000,
+      homeDir: safeHome,
+      env: cleanEnv,
+    });
+
+    const feedPath = path.join(kitMemDir, DREAM_EVENTS_FILENAME);
+    const readL1FlagEvents = () => {
+      if (!fs.existsSync(feedPath)) return [];
+      return fs
+        .readFileSync(feedPath, 'utf8')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .filter((ev) => ev && ev.event === 'mem:l1_flag');
+    };
+
+    // Pass 1: single dream pass must emit exactly 1 unified mem:l1_flag (never double-emitted)
+    const first = await daemon.runDreamAndDrainCycle({ manualForce: true });
+    assert.equal(first.ok, true);
+    assert.equal(first.ran, true);
+    assert.ok(first.events && first.events.l1Flag, 'dream result must expose unified l1Flag event');
+    assert.equal(first.events.l1Flag.event, 'mem:l1_flag');
+    assert.equal(first.events.l1Flag.readOnly, true);
+    assert.equal(first.events.l1Flag.l1Mutated, false);
+
+    const flagsAfterFirst = readL1FlagEvents();
+    assert.equal(
+      flagsAfterFirst.length,
+      1,
+      `single dream pass must emit exactly 1 unified mem:l1_flag event, got ${flagsAfterFirst.length}`,
+    );
+    assert.equal(flagsAfterFirst[0].event, 'mem:l1_flag');
+    assert.equal(flagsAfterFirst[0].readOnly, true);
+    assert.equal(flagsAfterFirst[0].l1Mutated, false);
+    assert.ok(flagsAfterFirst[0].l1Pct >= 80, `expected l1Pct >= 80, got ${flagsAfterFirst[0].l1Pct}`);
+    assert.ok(flagsAfterFirst[0].l1Bytes >= 4916, `expected l1Bytes >= 4916, got ${flagsAfterFirst[0].l1Bytes}`);
+    assert.deepEqual(fs.readFileSync(l1Path), l1BytesBefore, 'L1 shelf must remain strictly read-only');
+
+    // Non-forced repeat check with L3 < 80% and 0 new cards must not run or duplicate mem:l1_flag
+    const repeatIdle = await daemon.runDreamAndDrainCycle({ manualForce: false });
+    assert.equal(repeatIdle.ok, true);
+    assert.equal(repeatIdle.ran, false);
+    assert.equal(
+      readL1FlagEvents().length,
+      1,
+      'non-forced repeat check must not duplicate mem:l1_flag in dream feed',
+    );
+
+    // Second forced dream pass must emit at most 1 additional unified mem:l1_flag (never double-emitted)
+    const second = await daemon.runDreamAndDrainCycle({ manualForce: true });
+    assert.equal(second.ok, true);
+    assert.equal(second.ran, true);
+    const flagsAfterSecond = readL1FlagEvents();
+    assert.equal(
+      flagsAfterSecond.length,
+      2,
+      `second dream pass must emit at most 1 additional mem:l1_flag event, got ${flagsAfterSecond.length}`,
+    );
+    assert.equal(flagsAfterSecond[1].readOnly, true);
+    assert.equal(flagsAfterSecond[1].l1Mutated, false);
+    assert.deepEqual(fs.readFileSync(l1Path), l1BytesBefore, 'L1 shelf must remain unmutated after repeat pass');
+  } finally {
+    await closeDaemonSafe(daemon);
+    resetWarmDaemonClients();
+    cleanupDir(dir);
+  }
+});
