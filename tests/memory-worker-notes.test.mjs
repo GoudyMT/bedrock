@@ -784,30 +784,33 @@ test('U3 integrates cleanly with memory-etch proof distiller and memory-ipc acti
   // Buffer normalized Door 2 action events through memory-ipc batcher
   const flushed = [];
   const batcher = ipc.createActionBatcher({
-    threshold: 2,
-    flushMs: 50,
-    onFlush: async (items) => {
+    activeAgentCount: ipc.IPC_ACTION_BUFFER_THRESHOLD,
+    maxBatchSize: 2,
+    localFallbackWriter: async (items) => {
       flushed.push(...items);
     },
   });
-  try {
-    assert.equal(ipc.shouldBufferActionsViaIpc(ipc.IPC_ACTION_BUFFER_THRESHOLD), true);
-    const ev1 = wn.normalizeActionTapEvent({
-      tool_name: 'run_command',
-      tool_input: { CommandLine: 'node --test tests/sync.test.mjs' },
-      exitCode: 1,
-    });
-    const ev2 = wn.normalizeActionTapEvent({
-      tool_name: 'edit_file',
-      tool_input: { file_path: 'src/sync.mjs', new_string: 'if (sock) sock.end();' },
-    });
-    batcher.push(ev1);
-    batcher.push(ev2);
-    await batcher.flush();
-    assert.equal(flushed.length, 2);
-    assert.equal(flushed[0].type, 'failed_cmd');
-    assert.equal(flushed[1].type, 'file_change');
-  } finally {
-    await batcher.close();
-  }
+  assert.equal(ipc.shouldBufferActionsViaIpc(ipc.IPC_ACTION_BUFFER_THRESHOLD), true);
+  const ev1 = wn.normalizeActionTapEvent({
+    tool_name: 'run_command',
+    tool_input: { CommandLine: 'node --test tests/sync.test.mjs' },
+    exitCode: 1,
+  });
+  const ev2 = wn.normalizeActionTapEvent({
+    tool_name: 'edit_file',
+    tool_input: { file_path: 'src/sync.mjs', new_string: 'if (sock) sock.end();' },
+  });
+  const r1 = await batcher.push(ev1);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.via, 'buffered');
+  const r2 = await batcher.push(ev2);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.via, 'local');
+  const r3 = await batcher.flush();
+  assert.equal(r3.ok, true);
+  assert.equal(r3.via, 'noop');
+  assert.equal(flushed.length, 2);
+  assert.equal(flushed[0].type, 'failed_cmd');
+  assert.equal(flushed[1].type, 'file_change');
+  assert.equal(batcher.getStats().totalFlushedLocal, 2);
 });
