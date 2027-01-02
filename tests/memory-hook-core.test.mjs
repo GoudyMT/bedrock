@@ -772,6 +772,7 @@ test('U5 v2.7.3 PreCompact Rotation Seal seam persists <=512B scrubbed seal, det
 
 	assert.ok(core.STAGE_MAP && typeof core.STAGE_MAP === 'object', 'STAGE_MAP must be exported');
 	assert.equal(typeof core.verifyRotationSeal, 'function', 'verifyRotationSeal must be exported');
+	assert.equal(typeof core.rotationSealFileName, 'function', 'rotationSealFileName must be exported');
 	assert.equal(core.STAGE_MAP.PreCompact, 'pre_compact');
 	assert.equal(core.STAGE_MAP.pre_compact, 'pre_compact');
 	assert.equal(core.STAGE_MAP.PostToolUse, 'post_edit');
@@ -1430,6 +1431,12 @@ test('per-session rotation seals isolate sibling sessions on the same commonDir 
 // why: catches cross-purpose HMAC replay where a rotation seal or unlabelled signed row is accepted into badge or daemon feeds
 test('feed readers enforce purpose fields before HMAC verification and reject cross-purpose replay fail-closed', async () => {
 	const core = await import(pathToFileURL(CORE_PATH).href);
+	assert.equal(typeof core.readMemoryFeedBadges, 'function', 'memory-hook-core.mjs must export readMemoryFeedBadges');
+	assert.equal(typeof core.readDaemonStatusFeed, 'function', 'memory-hook-core.mjs must export readDaemonStatusFeed');
+	assert.equal(typeof core.MEM_BADGE_PURPOSE, 'string', 'memory-hook-core.mjs must export MEM_BADGE_PURPOSE');
+	assert.equal(typeof core.MEM_BADGES_FEED_FILE, 'string', 'memory-hook-core.mjs must export MEM_BADGES_FEED_FILE');
+	assert.equal(typeof core.MEM_DAEMON_STATUS_FILE, 'string', 'memory-hook-core.mjs must export MEM_DAEMON_STATUS_FILE');
+	assert.equal(typeof core.flushRotationSeal, 'function', 'memory-hook-core.mjs must export flushRotationSeal');
 	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
 	const { root, home, commonDir } = makeRepoWithOriginMain({ memoryPromptRoute: 'enforce' });
 	const key = writeRedRunKey(contracts, root, home);

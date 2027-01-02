@@ -1086,6 +1086,7 @@ test('scrubPayloadForCloud scrubs outbound payloads and fails closed on private 
 // why: catches wrapped, array-nested, shadowed, or toJSON-smuggled L1 records escaping local-only cloud blocking
 test('scrubPayloadForCloud recursively blocks wrapped, array, lowercase, and shadowed L1 payloads fail-closed', async () => {
 	const mod = await import('../user/kit-tools/memory-curator.mjs');
+	assert.equal(typeof mod.scrubPayloadForCloud, 'function', 'memory-curator.mjs must export scrubPayloadForCloud');
 
 	const l1Cases = [
 		['shadowed _layer L1 with layer L3', { id: 'sh-1', _layer: 'L1', layer: 'L3', text: 'Owner trap' }],

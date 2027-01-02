@@ -852,6 +852,9 @@ test('U4 memory-lifecycle.mjs polarity contradiction dampening suppresses older 
 // why: catches security or tier-0 cards losing immutability, decaying under Ebbinghaus retention, or getting dampened by polarity contradiction
 test('isImmutableCoreCard protects security and tier-0 cards from Ebbinghaus decay and polarity dampening', async () => {
 	const mod = await loadLifecycle();
+	assert.equal(typeof mod.isImmutableCoreCard, 'function', 'memory-lifecycle.mjs must export isImmutableCoreCard');
+	assert.equal(typeof mod.computeEbbinghausRetention, 'function', 'memory-lifecycle.mjs must export computeEbbinghausRetention');
+	assert.equal(typeof mod.applyPolarityContradictionDampening, 'function', 'memory-lifecycle.mjs must export applyPolarityContradictionDampening');
 	const oldIso = '2026-01-01T00:00:00.000Z';
 	const nowIso = '2026-04-01T00:00:00.000Z';
 

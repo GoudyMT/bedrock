@@ -1140,6 +1140,7 @@ test('memory-core integrates Golden Line, Ebbinghaus/polarity ranking, hybrid pr
 // why: catches directive negation phrases like skip or ignore muting L1, security, or Tier-0 rankCards hits
 test('selectWithAbstain never mutes L1 or Tier-0 rankCards hits on skip or ignore negation prompts', async () => {
 	const core = await loadCore();
+	assert.equal(typeof core.selectWithGoldenLine, 'function', 'memory-core.mjs must export selectWithGoldenLine');
 	const cards = [
 		makeCard({
 			id: 'l1-no-verify-trap',
