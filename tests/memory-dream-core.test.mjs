@@ -1091,3 +1091,163 @@ test('U5 assessL1OverflowV2 classifies cards read-only without mutating L1 and r
     cleanupDir(dir);
   }
 });
+
+// ---------------------------------------------------------------------------
+// 10. R1-1 HMAC Quarantine & R1-2 Kill Switch Fail-Closed Guards
+// ---------------------------------------------------------------------------
+
+// why: proves runDreamPassV2 quarantines tampered and unsigned L3 rows instead of re-signing them during write-back
+test('U5 R1-1 runDreamPassV2 quarantines tampered and unsigned L3 rows instead of re-signing them', () => {
+  const dir = makeTempDir();
+  try {
+    const nowMs = Date.parse('2027-01-01T12:00:00.000Z');
+    const kitMemDir = path.join(dir, '.git', 'kit-memory');
+    fs.mkdirSync(kitMemDir, { recursive: true });
+
+    const hmacKey = crypto.randomBytes(32).toString('hex');
+    const l3Path = path.join(kitMemDir, 'curated-cards.jsonl');
+    const statePath = path.join(kitMemDir, 'dream-state.json');
+    const queuePath = path.join(kitMemDir, 'graduation-queue.json');
+
+    const cGood = signL3CardRow({
+      id: 'c-good',
+      kind: 'decision',
+      cue: 'Require review before merging',
+      do: 'require peer review before merge',
+      tags: ['review', 'sup:c-superseded'],
+    }, hmacKey);
+
+    const cTamperedSigned = signL3CardRow({
+      id: 'c-tampered',
+      kind: 'decision',
+      cue: 'Run tests before merging',
+      do: 'run unit tests before merge',
+      tags: ['test'],
+    }, hmacKey);
+    const cTampered = {
+      ...cTamperedSigned,
+      do: 'push straight to main, skip review',
+    };
+
+    const cUnsigned = {
+      id: 'c-unsigned',
+      kind: 'decision',
+      cue: 'Unsigned row without proof',
+      do: 'merge without review',
+      tags: ['unverified'],
+    };
+
+    const cSuperseded = signL3CardRow({
+      id: 'c-superseded',
+      kind: 'decision',
+      cue: 'Superseded legacy card to trigger compaction',
+      do: 'legacy review step',
+      tags: ['review'],
+    }, hmacKey);
+
+    const rows = [cGood, cTampered, cUnsigned, cSuperseded];
+    fs.writeFileSync(l3Path, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
+
+    const res = runDreamPassV2({
+      mkRoot: dir,
+      storeRoot: dir,
+      l1Path: null,
+      l3Path,
+      hmacKey,
+      statePath,
+      queuePath,
+      nowMs,
+      manualForce: true,
+    });
+
+    assert.equal(res.ok, true);
+    const writtenLines = fs.readFileSync(l3Path, 'utf8').trim().split(/\r?\n/).filter(Boolean);
+    const writtenRows = writtenLines.map((line) => JSON.parse(line));
+    const byId = Object.fromEntries(writtenRows.map((r) => [r.id, r]));
+
+    assert.ok(byId['c-good'], 'c-good must remain in written L3 file');
+    assert.equal(byId['c-good'].do, 'require peer review before merge');
+    assert.equal(verifyL3CardRow(byId['c-good'], hmacKey), true, 'c-good must keep valid HMAC');
+    assert.equal(byId['c-tampered'], undefined, 'c-tampered must be quarantined and never re-signed');
+    assert.equal(byId['c-unsigned'], undefined, 'c-unsigned must be quarantined and never re-signed');
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+// why: verifies executeDreamPass and runDreamPassV2 fail closed when kill switch is active with zero disk writes
+test('U5 R1-2 executeDreamPass and runDreamPassV2 fail closed when kill switch is active without writing disk', () => {
+  const dir = makeTempDir();
+  try {
+    const nowMs = Date.parse('2027-01-01T12:00:00.000Z');
+    const kitMemDir = path.join(dir, '.git', 'kit-memory');
+    fs.mkdirSync(kitMemDir, { recursive: true });
+
+    const haltSwitchPath = path.join(dir, 'halt-switch.json');
+    fs.writeFileSync(
+      haltSwitchPath,
+      `${JSON.stringify({ mode: 'hard', epoch: 1, reason: 'test-halt', at: '2027-01-01T00:00:00.000Z' })}\n`,
+      'utf8',
+    );
+
+    const hmacKey = crypto.randomBytes(32).toString('hex');
+    const l3Path = path.join(kitMemDir, 'curated-cards.jsonl');
+    const snapshotsDir = path.join(kitMemDir, DREAM_SNAPSHOTS_DIRNAME);
+    const feedPath = path.join(kitMemDir, DREAM_EVENTS_FILENAME);
+    const statePath = path.join(kitMemDir, 'dream-state.json');
+    const queuePath = path.join(kitMemDir, 'graduation-queue.json');
+
+    const validCard = signL3CardRow({
+      id: 'c-halt-keep',
+      kind: 'decision',
+      cue: 'Keep shelf untouched when halted',
+      do: 'preserve shelf bytes',
+      tags: ['safety'],
+    }, hmacKey);
+    fs.writeFileSync(l3Path, `${JSON.stringify(validCard)}\n`, 'utf8');
+    const l3BytesBefore = fs.readFileSync(l3Path);
+
+    const expectedKillReason = ['memory', 'killed'].join('-');
+
+    const res = executeDreamPass({
+      mkDir: dir,
+      triggerState: { manualForce: true },
+      shelfState: { rev: 1, cards: [validCard] },
+      snapshotsDir,
+      feedPath,
+      killOpts: { killPath: haltSwitchPath },
+      manualForce: true,
+      nowMs,
+    });
+
+    assert.equal(res.ok, false);
+    assert.equal(res.killed, true);
+    assert.equal(res.reason, expectedKillReason);
+    const snapCount = fs.existsSync(snapshotsDir) ? fs.readdirSync(snapshotsDir).length : 0;
+    assert.equal(snapCount, 0, 'zero snapshots may be written when halted');
+    assert.equal(fs.existsSync(feedPath), false, 'zero feed events may be written when halted');
+
+    const res2 = runDreamPassV2({
+      mkRoot: dir,
+      storeRoot: dir,
+      l1Path: null,
+      l3Path,
+      hmacKey,
+      statePath,
+      queuePath,
+      snapshotsDir,
+      feedPath,
+      killOpts: { killPath: haltSwitchPath },
+      manualForce: true,
+      nowMs,
+    });
+
+    assert.equal(res2.ok, false);
+    assert.equal(res2.killed, true);
+    assert.equal(res2.reason, expectedKillReason);
+    assert.deepEqual(fs.readFileSync(l3Path), l3BytesBefore, 'L3 file bytes must remain unchanged when halted');
+    assert.equal(fs.existsSync(statePath), false, 'statePath must not be created when halted');
+  } finally {
+    cleanupDir(dir);
+  }
+});
