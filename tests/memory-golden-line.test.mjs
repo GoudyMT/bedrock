@@ -290,7 +290,7 @@ function buildSyntheticRegressionBundle() {
 }
 
 // U2 memory-golden-line module invariants
-// why: guards rule:memory-golden-line-contracts - catches non-ASCII bytes, external imports, process.env/scratch defaults, or drifted locked constants
+// why: catches broken golden-line constants, non-ASCII source, or negation guard regression
 test('pure ASCII, zero external deps, zero env/Method-Kit scratch defaults, frozen constants', () => {
   const src = fs.readFileSync(MODULE_PATH, 'utf8');
   for (let i = 0; i < src.length; i += 1) {
@@ -317,6 +317,8 @@ test('pure ASCII, zero external deps, zero env/Method-Kit scratch defaults, froz
   assert.equal(GOLDEN_STICKIES_MAX_BYTES, 65536);
   assert.equal(createGoldenLineEngine, createLayer3Engine);
   assert.ok(STEMMED_VAGUE instanceof Set && STEMMED_VAGUE.has('update'));
+  assert.equal(isDirectiveNegation('do not use redis cache'), true);
+  assert.equal(isDirectiveNegation('use redis cache'), false);
 });
 
 // why: catches tokenizer punctuation, stop-word filtering, or stemming regressions

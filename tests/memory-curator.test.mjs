@@ -798,7 +798,7 @@ test('#238 writeCuratedCard surfaces classScoped and classCollision flags while 
 	assert.deepEqual(ranked.map((r) => r.card.id).sort(), ['op-1', 'op-2']);
 });
 
-// why: guards rule:memory-curator-contracts - catches missing bedrock exports or regressions in pre-cloud scrub gate and curator mode APIs
+// why: catches dropped bedrock exports or broken curator mode/scrub behavior
 test('memory-curator preserves all bedrock exports and exposes pre-cloud scrub gate and curator mode symbols', async () => {
 	const mod = await import('../user/kit-tools/memory-curator.mjs');
 
@@ -836,6 +836,9 @@ test('memory-curator preserves all bedrock exports and exposes pre-cloud scrub g
 	assert.equal(mod.SCRUB_TIME_BUDGET_MS, 25);
 	assert.deepEqual(mod.CURATOR_MODES, { LOCAL_ONLY: 'local-only', HYBRID: 'hybrid' });
 	assert.equal(Object.isFrozen(mod.CURATOR_MODES), true);
+	const safeGate = mod.runPreCloudScrubGate('plain safe text');
+	assert.equal(safeGate.allowedOutbound, true);
+	assert.equal(mod.runPreCloudScrubGate('', { layer: 'L1' }).allowedOutbound, false);
 });
 
 // why: catches unredacted secrets, PII, paths, or canaries slipping past scrubTextForCloud, detectUnredactedSecrets, and shannonEntropy

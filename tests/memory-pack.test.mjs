@@ -62,7 +62,7 @@ function makeCleanCard(overrides = {}) {
 	};
 }
 
-// why: guards rule:memory-pack-contracts - catches missing exports, changed format constants, non-ASCII source bytes, or banned sqlite/network imports
+// why: catches missing memory-pack exports, non-ASCII source, or homoglyph folding regression
 test('memory-pack exports expected constants and functions with pure ASCII source', () => {
 	assert.equal(MKPACK_FORMAT, 'mkpack-v1');
 	assert.equal(MAX_PACK_BYTES, 262_144);
@@ -83,6 +83,8 @@ test('memory-pack exports expected constants and functions with pure ASCII sourc
 	assert.ok(/^[\t\r\n\x20-\x7e]*$/.test(src), 'memory-pack.mjs must be pure ASCII');
 	assert.doesNotMatch(src, /node:sqlite/, 'memory-pack.mjs must not import node:sqlite');
 	assert.doesNotMatch(src, /\bfetch\s*\(/, 'memory-pack.mjs must not issue network calls');
+	assert.equal(foldHomoglyphs('t\u0435st'), 'test');
+	assert.equal(scanMkPackInbound('{'.repeat(MAX_PACK_BYTES + 1)).reason, 'PACK_DOS_MAX_BYTES');
 });
 
 // why: catches non-deterministic pack SHA-256 digests when object keys are reordered or tampered

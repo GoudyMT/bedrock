@@ -34,7 +34,7 @@ import {
   assessL1Overflow,
 } from '../user/kit-tools/memory-v2.mjs';
 
-// why: guards rule:memory-v2-contracts - catches drift in owner-locked Memory 2.0 trunk, branch, triage, or L1 overflow constants
+// why: catches altered Memory 2.0 limits or broken L1 overflow threshold check
 test('constants match Memory 2.0 owner-locked limits', () => {
   assert.equal(TRUNK_MIN_BRANCHES, 6);
   assert.equal(TRUNK_MAX_BRANCHES, 10);
@@ -56,6 +56,9 @@ test('constants match Memory 2.0 owner-locked limits', () => {
     'fold-to-trunk-branch',
   ]);
   assert.equal(Object.isFrozen(L1_RECOMMENDATIONS), true);
+  const overflow = assessL1Overflow({ l1Cards: [], l3Cards: [], l1Bytes: L1_CAP_BYTES });
+  assert.equal(overflow.ownerReviewRequired, true);
+  assert.equal(assessL1Overflow({ l1Cards: [], l3Cards: [], l1Bytes: 100 }).ownerReviewRequired, false);
 });
 
 // why: catches tokenizeRecall regressions in synonym expansion, stemming, or stop-word filtering
