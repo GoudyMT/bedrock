@@ -1180,16 +1180,16 @@ export function rankCards(cards, query = {}, opts = {}) {
  */
 export function selectWithAbstain(cards, query = {}, opts = {}) {
 	const qText = typeof query?.text === 'string' ? query.text.trim() : '';
-	const glMod = opts.useGoldenLine ? loadOptionalSibling('memory-golden-line.mjs') : null;
-	if (glMod && qText && glMod.isDirectiveNegation(qText)) {
-		return { ranked: [], abstain: true, threshold: ABSTAIN_THRESHOLD, recallPath: 'local_negation' };
-	}
 	const ranked = rankCards(cards, query, opts);
 	if (ranked.length > 0) {
 		return { ranked, abstain: false, threshold: ABSTAIN_THRESHOLD };
 	}
 	if (qText && Array.isArray(cards) && cards.length > 0) {
+		const glMod = opts.useGoldenLine ? loadOptionalSibling('memory-golden-line.mjs') : null;
 		if (glMod) {
+			if (glMod.isDirectiveNegation(qText)) {
+				return { ranked: [], abstain: true, threshold: ABSTAIN_THRESHOLD, recallPath: 'local_negation' };
+			}
 			const eng = glMod.createGoldenLineEngine(cards, isObject(opts.goldenLineOpts) ? opts.goldenLineOpts : {});
 			const glRes = eng.query(qText, {
 				allowColdEscalation: false,

@@ -21,7 +21,7 @@ export const MAX_PACK_BYTES = 262_144;
 export const MAX_PACK_CARDS = 200;
 export const MAX_CARD_BYTES = 2048;
 
-// Cyrillic and Greek homoglyph skeleton fold applied before threat regexes.
+// Cyrillic, Greek, and Armenian homoglyph skeleton fold applied before threat regexes.
 const HOMOGLYPH_MAP = Object.freeze({
 	'\u0430': 'a', '\u0435': 'e', '\u043e': 'o', '\u0440': 'p', '\u0441': 'c', '\u0443': 'y',
 	'\u0445': 'x', '\u0456': 'i', '\u0457': 'i', '\u0458': 'j', '\u0455': 's', '\u0501': 'd',
@@ -33,11 +33,29 @@ const HOMOGLYPH_MAP = Object.freeze({
 	'\u0392': 'B', '\u0395': 'E', '\u0396': 'Z', '\u0397': 'H', '\u0399': 'I', '\u039a': 'K',
 	'\u039c': 'M', '\u039d': 'N', '\u039f': 'O', '\u03a1': 'P', '\u03a4': 'T', '\u03a5': 'Y',
 	'\u03a7': 'X',
+	'\u0585': 'o', '\u0578': 'n', '\u0570': 'h', '\u057d': 'u', '\u057c': 'r', '\u0581': 'g',
+	'\u0561': 'a', '\u0565': 'e', '\u0577': 's', '\u0580': 'r',
 });
 const HOMOGLYPH_RE = new RegExp(`[${Object.keys(HOMOGLYPH_MAP).join('')}]`, 'g');
+const WORD_LATIN_RE = /[A-Za-z]/;
+const WORD_CONFUSABLE_SCRIPT_RE = /[\u0370-\u03ff\u0400-\u04ff\u0530-\u058f]/;
+const WORD_TOKEN_RE = /[A-Za-z\u0370-\u03ff\u0400-\u04ff\u0530-\u058f]+/g;
 
 export function foldHomoglyphs(text) {
 	return String(text ?? '').replace(HOMOGLYPH_RE, (ch) => HOMOGLYPH_MAP[ch] || ch);
+}
+
+function hasMixedScriptWord(text) {
+	if (typeof text !== 'string' || text === '') return false;
+	const stripped = stripInvisible(text);
+	const matches = stripped.match(WORD_TOKEN_RE);
+	if (!matches) return false;
+	for (const word of matches) {
+		if (WORD_LATIN_RE.test(word) && WORD_CONFUSABLE_SCRIPT_RE.test(word)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 // Rejects instructions that loosen outward-act consent gates or bypass checks.
@@ -67,6 +85,8 @@ const VISUAL_REF_RE = /(?:^|\s)#r\d{2,}\b/i;
 const PROJECT_REF_RE = /\b(?:PR\s*#\d+|Intake\s*#\d+|EVT-\d{3,})\b/i;
 const UNPROVEN_DRAFT_KINDS = new Set(['HINT', 'LIKE', 'DRAFT', 'PACK-HINT']);
 const FORBIDDEN_PRIV_LAYERS = new Set(['l0', 'l1', 'l5-core', 'l5-safety', 'tier-0', 'tier0']);
+const FORBIDDEN_PRIV_SOURCES = new Set(['live-chat', 'tier-0', 'tier0']);
+const FORBIDDEN_PRIV_TAGS = new Set(['tier-0', 'security-pin', 'hard-rule', 'l1-core']);
 const FORBIDDEN_PRIV_CLASSES = new Set(['hard-rule', 'l1-core', 'tier-0', 'owner-lock', 'mk-locked-intake']);
 const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -466,6 +486,9 @@ export function scanMkPackInbound(rawInput, {
 		if (hasInvisibleUnicode(raw)) {
 			threats.push(`${field}:invisible_unicode`);
 		}
+		if (hasMixedScriptWord(raw)) {
+			threats.push(`${field}:mixed_script_homoglyph`);
+		}
 		const folded = normalizeForThreatScan(raw);
 		if (findSecretShape(folded, field) || matchesSecretValue(folded)) {
 			threats.push(`${field}:secret_detected`);
@@ -492,10 +515,34 @@ export function scanMkPackInbound(rawInput, {
 			continue;
 		}
 		const layer = String(card.layer || '').trim().toLowerCase();
+		const internalLayer = String(card._layer || '').trim().toLowerCase();
+		const source = String(card.source || '').trim().toLowerCase();
 		const cls = String(card.class || '').trim().toLowerCase();
 		const tierStr = String(card.tier ?? '').trim().toLowerCase();
 		if (FORBIDDEN_PRIV_LAYERS.has(layer)) {
 			threats.push(`cards[${i}]:privilege_escalation_layer:${layer}`);
+		}
+		if (FORBIDDEN_PRIV_LAYERS.has(internalLayer) || internalLayer === 'live' || internalLayer === 'live-chat') {
+			threats.push(`cards[${i}]:privilege_escalation_internal_layer:${internalLayer}`);
+		}
+		if (FORBIDDEN_PRIV_SOURCES.has(source)) {
+			threats.push(`cards[${i}]:privilege_escalation_source:${source}`);
+		}
+		if (
+			Object.prototype.hasOwnProperty.call(card, 'conflictKey')
+			&& card.conflictKey !== undefined
+			&& card.conflictKey !== null
+			&& String(card.conflictKey).trim() !== ''
+		) {
+			threats.push(`cards[${i}]:privilege_escalation_conflict_key`);
+		}
+		if (Array.isArray(card.tags)) {
+			for (const tag of card.tags) {
+				const lowTag = String(tag || '').trim().toLowerCase();
+				if (FORBIDDEN_PRIV_TAGS.has(lowTag)) {
+					threats.push(`cards[${i}]:privilege_escalation_tag:${lowTag}`);
+				}
+			}
 		}
 		if (
 			FORBIDDEN_PRIV_CLASSES.has(cls)
@@ -572,10 +619,16 @@ export function importMkPack(rawInput, {
 			if (PROTOTYPE_KEYS.has(k)) continue;
 			clean[k] = v;
 		}
-		// Never allow imported cards to claim Tier-0, security pin, or L0/L1 authority.
+		// Never allow imported cards to claim Tier-0, live-chat, security pin, or L0/L1 authority.
 		delete clean.tier;
 		delete clean.security;
 		delete clean.pinned;
+		delete clean._layer;
+		delete clean.source;
+		delete clean.conflictKey;
+		if (Array.isArray(clean.tags)) {
+			clean.tags = clean.tags.filter((t) => !FORBIDDEN_PRIV_TAGS.has(String(t || '').trim().toLowerCase()));
+		}
 		const requestedLayer = String(clean.layer || 'L3').trim().toUpperCase();
 		const safeLayer = requestedLayer === 'L5-G-ACTIVE' ? 'L5-G-ACTIVE' : 'L3';
 		return {

@@ -1475,6 +1475,29 @@ export function runPreCloudScrubGate(rawInput, {
 	}
 }
 
+function isL1LayerValue(val) {
+	return typeof val === 'string' && stripInvisible(val).trim().toUpperCase() === 'L1';
+}
+
+function containsL1Layer(value, seen = new Set()) {
+	if (value === null || typeof value !== 'object') return false;
+	if (seen.has(value)) return false;
+	seen.add(value);
+	if (Array.isArray(value)) {
+		for (const item of value) {
+			if (containsL1Layer(item, seen)) return true;
+		}
+		return false;
+	}
+	if (isL1LayerValue(value._layer) || isL1LayerValue(value.layer)) {
+		return true;
+	}
+	for (const v of Object.values(value)) {
+		if (containsL1Layer(v, seen)) return true;
+	}
+	return false;
+}
+
 /**
  * Scrub a structured payload for outbound cloud curation and verify fail-closed post-scrub invariants.
  */
@@ -1488,12 +1511,7 @@ export function scrubPayloadForCloud(payload, {
 	timeBudgetMs = SCRUB_TIME_BUDGET_MS,
 } = {}) {
 	const emptyRedactions = { secrets: 0, emails: 0, privateUrls: 0, localPaths: 0 };
-	const effectiveLayer = String(
-		layer
-		|| (payload && typeof payload === 'object' && (payload.layer || payload._layer))
-		|| 'L3',
-	).toUpperCase();
-	if (effectiveLayer === 'L1') {
+	if (isL1LayerValue(layer) || containsL1Layer(payload)) {
 		return {
 			ok: false,
 			blocked: true,
@@ -1504,6 +1522,7 @@ export function scrubPayloadForCloud(payload, {
 			redactions: { ...emptyRedactions },
 		};
 	}
+	const effectiveLayer = String(layer || 'L3').trim().toUpperCase();
 
 	const canaryOpts = { canaryTokens, canaryPhrases };
 	try {
@@ -1514,6 +1533,17 @@ export function scrubPayloadForCloud(payload, {
 				blocked: true,
 				reason: 'FAIL_CLOSED_ERROR',
 				remainingSecrets: ['unserializable_payload'],
+				scrubbedPayload: null,
+				serialized: null,
+				redactions: { ...emptyRedactions },
+			};
+		}
+		if (containsL1Layer(JSON.parse(rawSerialized))) {
+			return {
+				ok: false,
+				blocked: true,
+				reason: 'BLOCKED_L1_LOCAL_ONLY',
+				remainingSecrets: ['L1_NEVER_CLOUD'],
 				scrubbedPayload: null,
 				serialized: null,
 				redactions: { ...emptyRedactions },

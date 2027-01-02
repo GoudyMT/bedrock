@@ -46,6 +46,7 @@ const CONFLICT_TIERS = Object.freeze({
   LIVE_CHAT: { tier: 'live-chat', rank: 3, label: 'LIVE' },
   PROJECT: { tier: 'project', rank: 2, label: 'PROJECT' },
   GLOBAL: { tier: 'global', rank: 1, label: 'L5' },
+  PACK_HINT: { tier: 'pack-hint', rank: 0, label: 'PACK-HINT' },
 });
 
 const IMMUTABLE_CORE_CLASSES = new Set(['hard-rule', 'l1-core']);
@@ -475,6 +476,9 @@ function classifyConflictTier(entry) {
   const card = entry && entry.card ? entry.card : entry;
   if (!card || typeof card !== 'object') {
     return { ...CONFLICT_TIERS.PROJECT, layer: 'L3' };
+  }
+  if (card.advisory === true || String(card.status || '').trim().toUpperCase() === 'PACK-HINT') {
+    return { ...CONFLICT_TIERS.PACK_HINT, layer: 'PACK-HINT' };
   }
   const layer = String(card._layer || '').toUpperCase();
   const tierField = String(card.tier || '').toLowerCase();

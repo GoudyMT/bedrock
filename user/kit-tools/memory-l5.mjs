@@ -22,6 +22,18 @@ import { SECRET_VALUE } from './secret-patterns.mjs';
 export const L5_ALLOWED_WRITER_ROLES = Object.freeze(new Set(['owner', 'hub', 'cli', 'dream']));
 export const L5_DEFAULT_KID = 'l5k1';
 export const L5_CARD_MAX_BYTES = 768;
+export const L5_SHELF_MAX_BYTES = 1024 * 1024;
+
+const FORBIDDEN_PROTO_KEYS = Object.freeze(new Set(['__proto__', 'constructor', 'prototype']));
+const L5_PRIVILEGED_CLASSES = Object.freeze(new Set([
+	'hard-rule', 'l1-core', 'tier-0', 'owner-lock', 'mk-locked-intake',
+]));
+const L5_PRIVILEGED_LAYERS = Object.freeze(new Set([
+	'L0', 'L1', 'L5-SAFETY', 'L5-CORE',
+]));
+const L5_PRIVILEGED_TAGS = Object.freeze(new Set([
+	'tier-0', 'security-pin', 'hard-rule', 'l1-core', 'owner-lock', 'mk-locked-intake',
+]));
 
 const WORKER_ROLES = Object.freeze(new Set([
 	'worker', 'subagent', 'builder', 'researcher', 'verifier', 'auditor', 'reviewer', 'spawned',
@@ -123,6 +135,18 @@ export function resolveL5Paths({ l5Dir = null, env = process.env } = {}) {
 	};
 }
 
+function validateExistingKeyStat(st, absKey) {
+	if (st.isSymbolicLink()) {
+		throw new Error(`L5_SYMLINK_REJECTED: ${absKey}`);
+	}
+	if (!st.isFile() || st.nlink > 1) {
+		throw new Error(`L5_KEY_INVALID_FILE: ${absKey}`);
+	}
+	if (process.platform !== 'win32' && (st.mode & 0o777) !== 0o600) {
+		throw new Error(`L5_KEY_PERMISSIONS_UNSAFE: ${absKey}`);
+	}
+}
+
 export function ensureL5HmacKey(keyPath, { createIfMissing = false } = {}) {
 	const rawPath = String(keyPath || '').trim();
 	if (!rawPath) {
@@ -132,11 +156,14 @@ export function ensureL5HmacKey(keyPath, { createIfMissing = false } = {}) {
 	if (hasSymlinkAncestor(absKey)) {
 		throw new Error(`L5_SYMLINK_REJECTED: ${absKey}`);
 	}
-	if (fs.existsSync(absKey)) {
-		const st = fs.lstatSync(absKey);
-		if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
-			throw new Error(`L5_KEY_INVALID_FILE: ${absKey}`);
-		}
+	let existingStat = null;
+	try {
+		existingStat = fs.lstatSync(absKey);
+	} catch (err) {
+		if (!err || err.code !== 'ENOENT') throw err;
+	}
+	if (existingStat) {
+		validateExistingKeyStat(existingStat, absKey);
 		const raw = fs.readFileSync(absKey, 'utf8').trim();
 		if (!HEX_64_RE.test(raw)) {
 			throw new Error(`L5_KEY_CORRUPT: ${absKey}`);
@@ -156,9 +183,7 @@ export function ensureL5HmacKey(keyPath, { createIfMissing = false } = {}) {
 	} catch (err) {
 		if (err && err.code === 'EEXIST') {
 			const st = fs.lstatSync(absKey);
-			if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
-				throw new Error(`L5_KEY_INVALID_FILE: ${absKey}`);
-			}
+			validateExistingKeyStat(st, absKey);
 			const existing = fs.readFileSync(absKey, 'utf8').trim();
 			if (!HEX_64_RE.test(existing)) {
 				throw new Error(`L5_KEY_CORRUPT: ${absKey}`);
@@ -177,11 +202,29 @@ export function ensureL5HmacKey(keyPath, { createIfMissing = false } = {}) {
 // 3. Canonical HMAC-SHA256 Signing & Fail-Closed Verification
 // ---------------------------------------------------------------------------
 
+export function hasForbiddenPrototypeKey(val, seen = new Set()) {
+	if (val === null || typeof val !== 'object') return false;
+	if (seen.has(val)) return false;
+	seen.add(val);
+	if (Array.isArray(val)) {
+		for (const item of val) {
+			if (hasForbiddenPrototypeKey(item, seen)) return true;
+		}
+		return false;
+	}
+	for (const key of Object.getOwnPropertyNames(val)) {
+		if (FORBIDDEN_PROTO_KEYS.has(key)) return true;
+		if (hasForbiddenPrototypeKey(val[key], seen)) return true;
+	}
+	return false;
+}
+
 function canonicalizeValue(val) {
 	if (val === null || typeof val !== 'object') return val;
 	if (Array.isArray(val)) return val.map(canonicalizeValue);
-	const sorted = {};
+	const sorted = Object.create(null);
 	for (const k of Object.keys(val).sort()) {
+		if (FORBIDDEN_PROTO_KEYS.has(k)) continue;
 		if (val[k] !== undefined) sorted[k] = canonicalizeValue(val[k]);
 	}
 	return sorted;
@@ -198,6 +241,9 @@ function canonicalPayloadForHmac(row) {
 export function signL5Card(card, keyHex, kid = L5_DEFAULT_KID) {
 	if (!card || typeof card !== 'object' || Array.isArray(card)) {
 		throw new Error('L5_INVALID_CARD');
+	}
+	if (hasForbiddenPrototypeKey(card)) {
+		throw new Error('L5_FORBIDDEN_PROTOTYPE_KEY');
 	}
 	if (!HEX_64_RE.test(String(keyHex || ''))) {
 		throw new Error('L5_INVALID_HMAC_KEY');
@@ -222,6 +268,7 @@ export function safeTimingEqual(a, b) {
 
 export function verifyL5Card(row, keyHex) {
 	if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
+	if (hasForbiddenPrototypeKey(row)) return false;
 	if (!HEX_64_RE.test(String(keyHex || ''))) return false;
 	if (typeof row.sig !== 'string' || row.sig.length === 0) return false;
 	const payload = canonicalPayloadForHmac(row);
@@ -264,12 +311,52 @@ function scrubLocalPathText(text) {
 		.replace(FILE_URI_RE, '<file-uri>');
 }
 
-export function borderScrubL5Card(card, { mode = 'reject' } = {}) {
+export function borderScrubL5Card(card, { mode = 'reject', allowPrivileged = false } = {}) {
 	if (!card || typeof card !== 'object' || Array.isArray(card)) {
 		return { ok: false, reason: 'L5_INVALID_CARD', violations: ['invalid_card_object'], cleanSuggestion: null };
 	}
 
 	const violations = [];
+	if (hasForbiddenPrototypeKey(card)) {
+		violations.push('card:forbidden_prototype_key');
+	}
+
+	if (!allowPrivileged) {
+		if (Object.hasOwn(card, 'security') && card.security !== undefined && card.security !== false) {
+			violations.push('security:privilege_escalation_detected');
+		}
+		if (Object.hasOwn(card, 'tier') && card.tier !== undefined && card.tier !== null) {
+			violations.push('tier:privilege_escalation_detected');
+		}
+		if (Object.hasOwn(card, 'pinned') && card.pinned !== undefined && card.pinned !== false) {
+			violations.push('pinned:privilege_escalation_detected');
+		}
+		const cls = String(card.class || '').trim().toLowerCase();
+		if (cls) {
+			for (const p of L5_PRIVILEGED_CLASSES) {
+				if (cls === p || cls.startsWith(`${p}:`)) {
+					violations.push('class:privilege_escalation_detected');
+					break;
+				}
+			}
+		}
+		const layer = String(card._layer || '').trim().toUpperCase();
+		if (layer && L5_PRIVILEGED_LAYERS.has(layer)) {
+			violations.push('_layer:privilege_escalation_detected');
+		}
+		if (Array.isArray(card.tags)) {
+			card.tags.forEach((t, idx) => {
+				const nt = String(t || '').trim().toLowerCase();
+				for (const p of L5_PRIVILEGED_TAGS) {
+					if (nt === p || nt.startsWith(`${p}:`)) {
+						violations.push(`tags[${idx}]:privilege_escalation_detected`);
+						break;
+					}
+				}
+			});
+		}
+	}
+
 	const fieldsToCheck = [
 		['id', card.id],
 		['class', card.class],
@@ -318,7 +405,9 @@ export function borderScrubL5Card(card, { mode = 'reject' } = {}) {
 		v.includes('secret_detected')
 		|| v.includes('email_pii_detected')
 		|| v.includes('prompt_injection_detected')
-		|| v.includes('unsafe_command_detected'));
+		|| v.includes('unsafe_command_detected')
+		|| v.includes('privilege_escalation_detected')
+		|| v.includes('forbidden_prototype_key'));
 
 	const cleanSuggestion = hasHardSecretOrAttack
 		? null
@@ -354,12 +443,33 @@ function resolveShelfFile(paths, shelf) {
 	return { filePath: paths.activePath, layer: 'L5' };
 }
 
-function readVerifiedL5File(filePath, keyHex, defaultLayer) {
-	if (!fs.existsSync(filePath)) {
-		return { cards: [], quarantined: [], tamperedCount: 0 };
+function pathExistsOrSymlink(filePath) {
+	try {
+		fs.lstatSync(filePath);
+		return true;
+	} catch {
+		return false;
 	}
-	if (hasSymlinkAncestor(filePath)) {
+}
+
+function readVerifiedL5File(filePath, keyHex, defaultLayer) {
+	let st;
+	try {
+		st = fs.lstatSync(filePath);
+	} catch (err) {
+		if (err && err.code === 'ENOENT') {
+			return { cards: [], quarantined: [], tamperedCount: 0 };
+		}
+		throw err;
+	}
+	if (hasSymlinkAncestor(filePath) || st.isSymbolicLink()) {
 		throw new Error(`L5_SYMLINK_REJECTED: ${filePath}`);
+	}
+	if (!st.isFile() || st.nlink > 1) {
+		throw new Error(`L5_SHELF_INVALID_FILE: ${filePath}`);
+	}
+	if (st.size > L5_SHELF_MAX_BYTES) {
+		throw new Error(`L5_SHELF_EXCEEDS_MAX_BYTES: ${filePath} (${st.size} > ${L5_SHELF_MAX_BYTES})`);
 	}
 	const raw = fs.readFileSync(filePath, 'utf8');
 	const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
@@ -372,6 +482,10 @@ function readVerifiedL5File(filePath, keyHex, defaultLayer) {
 			parsed = JSON.parse(lines[i]);
 		} catch {
 			quarantined.push({ line: i + 1, reason: 'corrupt_json' });
+			continue;
+		}
+		if (hasForbiddenPrototypeKey(parsed)) {
+			quarantined.push({ line: i + 1, id: parsed && parsed.id ? parsed.id : null, reason: 'forbidden_prototype_key' });
 			continue;
 		}
 		if (!keyHex || !verifyL5Card(parsed, keyHex)) {
@@ -394,7 +508,7 @@ export function readL5Shelf({ l5Dir = null, env = process.env, shelf = 'active',
 		? [{ filePath: paths.corePath, layer: 'L5-CORE' }, target]
 		: [target];
 
-	const anyFileExists = targets.some((t) => fs.existsSync(t.filePath));
+	const anyFileExists = targets.some((t) => pathExistsOrSymlink(t.filePath));
 	if (!anyFileExists) {
 		return {
 			ok: true,
@@ -439,8 +553,8 @@ export function writeL5Card(card, {
 		return { ok: false, reason: 'L5_WORKER_RO_FENCE', role: roleCheck.role };
 	}
 
-	// 2. Border Scrub Gate (Fail-Closed)
-	const scrub = borderScrubL5Card(card, { mode: scrubMode });
+	// 2. Border Scrub Gate (Fail-Closed); only owner role may set privileged fields
+	const scrub = borderScrubL5Card(card, { mode: scrubMode, allowPrivileged: roleCheck.role === 'owner' });
 	if (!scrub.ok) {
 		return {
 			ok: false,
@@ -627,11 +741,11 @@ export function applyL5ThreeWayMerge({
 		return { ok: false, reason: 'L5_LOCAL_SHELF_TAMPERED', tamperedCount: localRes.tamperedCount };
 	}
 
-	// Border-scrub every incoming remote card before merging (0 B secret leak)
+	// Border-scrub every incoming remote card before merging (0 B secret leak, no privilege escalation)
 	const cleanRemote = [];
 	const rejectedRemote = [];
 	for (const rc of (Array.isArray(remoteCards) ? remoteCards : [])) {
-		const scrub = borderScrubL5Card(rc, { mode: 'reject' });
+		const scrub = borderScrubL5Card(rc, { mode: 'reject', allowPrivileged: false });
 		if (!scrub.ok) {
 			rejectedRemote.push({ id: rc && rc.id ? rc.id : null, reason: scrub.reason, violations: scrub.violations });
 			continue;

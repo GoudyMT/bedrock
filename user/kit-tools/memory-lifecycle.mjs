@@ -897,6 +897,7 @@ const NAMED_SCOPE_DIMENSIONS = [
 export function isImmutableCoreCard(card) {
 	if (!card || typeof card !== 'object') return true;
 	if (card._layer === 'L1' || card._layer === 'L2') return true;
+	if (card.security === true || card.tier === 0) return true;
 	const id = String(card.id || '').trim().toLowerCase();
 	if (id.startsWith('mk-l1-') || id.startsWith('mk-pref-')) return true;
 	if (card.pinned === true || String(card.kind || '').trim().toLowerCase() === 'preference') return true;

@@ -651,6 +651,12 @@ export function runMemoryV2Migration({
   addIdsChecked(curatedRead.entries, 'curated-cards.jsonl');
   addIdsChecked(existingL4Read.entries, 'l4-archive.jsonl');
 
+  const beforeRowCount =
+    l1Read.entries.length
+    + seedRead.entries.length
+    + curatedRead.entries.length
+    + existingL4Read.entries.length;
+
   const beforeChecksums = {
     l1: sha256Text(l1Read.raw),
     seed: sha256Text(seedRead.raw),
@@ -658,36 +664,50 @@ export function runMemoryV2Migration({
     existingL4: existingL4Read.exists ? sha256Text(existingL4Read.raw) : null,
   };
 
-  // Partition curated + existing L4 into Active Curated vs L4 Archive
-  // Preserve original fields and HMAC lines verbatim
-  const allCuratedAndL4Entries = [...curatedRead.entries, ...existingL4Read.entries];
-  const dedupById = new Map();
+  // Detect duplicate card IDs across curated and l4Archive before any write
+  const allCuratedAndL4Entries = [
+    ...curatedRead.entries.map((e) => ({ ...e, fromExistingL4: false })),
+    ...existingL4Read.entries.map((e) => ({ ...e, fromExistingL4: true })),
+  ];
+  const seenCuratedAndL4Ids = new Set();
+  const duplicateIdSet = new Set();
   for (const entry of allCuratedAndL4Entries) {
     const id = String(entry.card.id);
-    if (!dedupById.has(id)) dedupById.set(id, entry);
+    if (seenCuratedAndL4Ids.has(id)) {
+      duplicateIdSet.add(id);
+    } else {
+      seenCuratedAndL4Ids.add(id);
+    }
   }
-  const unifiedEntries = [...dedupById.values()];
+  if (duplicateIdSet.size > 0) {
+    return {
+      ok: false,
+      applied: false,
+      reason: 'MIGRATION_DUPLICATE_ID_ABORT',
+      duplicateIds: [...duplicateIdSet].sort(),
+      paths,
+    };
+  }
+
+  // Partition curated + existing L4 into Active Curated vs L4 Archive
+  // Preserve original fields and HMAC lines verbatim
+  const unifiedEntries = allCuratedAndL4Entries;
   const supersededIds = collectSupersededIds(unifiedEntries.map((e) => e.card));
 
   const activeCuratedEntries = [];
-  const l4ArchivedCards = [];
+  const l4ArchivedEntries = [];
+  const archiveReasons = {};
   let l4CapturesCount = 0;
   let l4HistoricalLocksCount = 0;
 
   for (const entry of unifiedEntries) {
-    const reason = classifyArchiveReason(entry.card, supersededIds, { nowIso });
+    const reason = classifyArchiveReason(entry.card, supersededIds, { nowIso })
+      || (entry.fromExistingL4 ? 'previously-archived' : null);
     if (reason) {
-      const archivedCard = (entry.card.status === 'archived' && entry.card.archivedTo === 'L4')
-        ? { ...entry.card }
-        : {
-            ...entry.card,
-            status: 'archived',
-            archivedTo: 'L4',
-            archivedReason: reason,
-            archivedAt: nowIso,
-          };
-      l4ArchivedCards.push(archivedCard);
-      if (String(entry.card.id).startsWith('mk-cap-EVT-')) {
+      const cardId = String(entry.card.id);
+      archiveReasons[cardId] = reason;
+      l4ArchivedEntries.push(entry);
+      if (cardId.startsWith('mk-cap-EVT-')) {
         l4CapturesCount += 1;
       } else {
         l4HistoricalLocksCount += 1;
@@ -711,18 +731,29 @@ export function runMemoryV2Migration({
     ...selectL5Nominees(activeL3Cards),
   };
 
-  // Strict card conservation check before any write: 0 lost cards, 0 missing IDs
+  // Strict card conservation check (both row count and ID set) before any write
   const afterIds = new Set();
   for (const e of l1Read.entries) afterIds.add(String(e.card.id));
   for (const e of seedRead.entries) afterIds.add(String(e.card.id));
   for (const e of activeCuratedEntries) afterIds.add(String(e.card.id));
-  for (const c of l4ArchivedCards) afterIds.add(String(c.id));
+  for (const e of l4ArchivedEntries) afterIds.add(String(e.card.id));
+
+  const afterRowCount =
+    l1Read.entries.length
+    + seedRead.entries.length
+    + activeCuratedEntries.length
+    + l4ArchivedEntries.length;
 
   const missingIds = [...beforeIds].filter((id) => !afterIds.has(id));
   const extraIds = [...afterIds].filter((id) => !beforeIds.has(id));
-  if (afterIds.size !== beforeIds.size || missingIds.length > 0 || extraIds.length > 0) {
+  if (
+    beforeRowCount !== afterRowCount
+    || afterIds.size !== beforeIds.size
+    || missingIds.length > 0
+    || extraIds.length > 0
+  ) {
     throw new Error(
-      `MIGRATION_INVARIANT_ABORT: before=${beforeIds.size} after=${afterIds.size} missing=${missingIds.length} extra=${extraIds.length}`,
+      `MIGRATION_INVARIANT_ABORT: beforeRows=${beforeRowCount} afterRows=${afterRowCount} before=${beforeIds.size} after=${afterIds.size} missing=${missingIds.length} extra=${extraIds.length}`,
     );
   }
 
@@ -746,8 +777,8 @@ export function runMemoryV2Migration({
   const activeCuratedText = activeCuratedEntries.length > 0
     ? `${activeCuratedEntries.map((e) => e.rawLine).join('\n')}\n`
     : '';
-  const l4ArchiveText = l4ArchivedCards.length > 0
-    ? `${l4ArchivedCards.map((c) => JSON.stringify(c)).join('\n')}\n`
+  const l4ArchiveText = l4ArchivedEntries.length > 0
+    ? `${l4ArchivedEntries.map((e) => (typeof e.rawLine === 'string' && e.rawLine.length > 0 ? e.rawLine : JSON.stringify(e.card))).join('\n')}\n`
     : '';
   const l5NomineesText = `${JSON.stringify(l5NomineesPayload, null, 2)}\n`;
 
@@ -839,14 +870,16 @@ export function runMemoryV2Migration({
     migratedAt: nowIso,
     beforeCount: beforeIds.size,
     afterCount: afterIds.size,
+    beforeRowCount,
+    afterRowCount,
     missingIds: [],
-    zeroLossVerified: beforeIds.size === afterIds.size && missingIds.length === 0,
+    zeroLossVerified: beforeRowCount === afterRowCount && beforeIds.size === afterIds.size && missingIds.length === 0,
     shelves: {
       l1: l1Read.entries.length,
       l3Active: activeL3Cards.length,
       l3Curated: activeCuratedEntries.length,
       l3Seed: seedRead.entries.length,
-      l4Archive: l4ArchivedCards.length,
+      l4Archive: l4ArchivedEntries.length,
       l4Captures: l4CapturesCount,
       l4HistoricalLocks: l4HistoricalLocksCount,
       trunks: trunkCounts.trunkCount,
@@ -856,6 +889,7 @@ export function runMemoryV2Migration({
       l5Nominees: l5NomineesPayload.totalCandidates,
       l5AutoWritten: 0,
     },
+    archiveReasons,
     checksums: {
       before: beforeChecksums,
       after: afterChecksums,
@@ -953,6 +987,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
       process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     } else {
       const res = runMemoryV2Migration({ mkRoot: opts.mkRoot, apply: opts.apply });
+      if (!res.ok) {
+        process.stderr.write(`${JSON.stringify(res, null, 2)}\n`);
+        process.exit(1);
+      }
       process.stdout.write(`${JSON.stringify(res.receipt, null, 2)}\n`);
     }
     process.exit(0);

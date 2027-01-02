@@ -37,8 +37,10 @@ export const WORKSPACE_PEEK_MAX_FILES = 16;
 export const TURN0_BADGE_MAX_BYTES = 120;
 export const MEM_BADGES_FEED_FILE = 'mem-badges.jsonl';
 export const MEM_BADGES_FEED_MAX_BYTES = 65536;
+export const MEM_BADGE_PURPOSE = 'mem-badge';
 export const MEM_DAEMON_STATUS_FILE = 'mem-daemon-status.json';
 export const MEM_DAEMON_STATUS_MAX_BYTES = 8192;
+export const MEM_DAEMON_STATUS_PURPOSE = 'mem-daemon-status';
 export const FEED_SCHEMA_VERSION = 1;
 
 const MEM_LOCK_STALE_MS = 5000;
@@ -582,11 +584,35 @@ export function verifyRotationSeal(packet, { key = null, expectedSessionKey = nu
 	return { ok: true, drift: false, reason: null, badge: `[mem:seal OK rev=${rev}]` };
 }
 
+/**
+ * Compute per-session rotation seal filename under kit-memory, falling back to ROTATION_SEAL_FILE when no sessionKey is provided.
+ */
+export function rotationSealFileName(sessionKey = null) {
+	if (typeof sessionKey === 'string' && sessionKey.trim() !== '') {
+		const hash = crypto.createHash('sha256').update(sessionKey.trim(), 'utf8').digest('hex').slice(0, 16);
+		return `rotation-seal-${hash}.json`;
+	}
+	return ROTATION_SEAL_FILE;
+}
+
+function consumeSealFileSafe(sealPath, stopAt) {
+	try {
+		if (hasSymlinkAncestor(sealPath, stopAt)) return false;
+		const st = fs.lstatSync(sealPath, { throwIfNoEntry: false });
+		if (!st || st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) return false;
+		fs.unlinkSync(sealPath);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 function writeSealFileAtomic(commonDir, sealPacket) {
 	if (!commonDir) return { ok: false, reason: 'missing_target', path: null };
 	const absCommon = path.resolve(commonDir);
 	const memDir = path.join(absCommon, 'kit-memory');
-	const sealPath = path.join(memDir, ROTATION_SEAL_FILE);
+	const sealKey = isObject(sealPacket) && typeof sealPacket.sk === 'string' && sealPacket.sk.trim() !== '' ? sealPacket.sk : null;
+	const sealPath = path.join(memDir, rotationSealFileName(sealKey));
 	if (hasSymlinkAncestor(sealPath, absCommon)) return { ok: false, reason: 'symlink_rejected', path: null };
 	const line = JSON.stringify(sealPacket);
 	if (!PRINTABLE_ASCII.test(line) || Buffer.byteLength(line, 'utf8') > ROTATION_SEAL_MAX_BYTES) {
@@ -782,50 +808,56 @@ export function flushRotationSeal({ commonDir, provider = 'generic', sessionKey,
 }
 
 /**
- * Read and verify the persisted Rotation Seal file on Turn-1 prompt via verifyRotationSeal.
+ * Read and verify the per-session persisted Rotation Seal file on Turn-1 prompt via verifyRotationSeal.
  * Clean no-op when absent; reports DRIFT on tamper, symlink, oversize, bad checksum/HMAC, or session mismatch.
+ * When consume is true, unlinks the safe regular seal file after verification so Turn-1 fires once.
  */
-export function verifyPersistedRotationSeal({ commonDir, repoRoot = null, claudeHome = null, key = undefined, expectedSessionKey = null } = {}) {
+export function verifyPersistedRotationSeal({ commonDir, repoRoot = null, claudeHome = null, key = undefined, expectedSessionKey = null, consume = false } = {}) {
 	if (!commonDir) {
-		return { present: false, ok: true, drift: false, status: null, reason: 'absent', badge: '', rev: null, seal: null, path: null };
+		return { present: false, ok: true, drift: false, status: null, reason: 'absent', badge: '', rev: null, seal: null, path: null, consumed: false };
 	}
 	const absCommon = path.resolve(commonDir);
-	const sealPath = path.join(absCommon, 'kit-memory', ROTATION_SEAL_FILE);
+	const sealPath = path.join(absCommon, 'kit-memory', rotationSealFileName(expectedSessionKey));
 	const raw = readLockedFeedText(sealPath, { maxBytes: ROTATION_SEAL_MAX_BYTES + 2, stopAt: absCommon });
 	if (!raw.present) {
-		return { present: false, ok: true, drift: false, status: null, reason: 'absent', badge: '', rev: null, seal: null, path: sealPath };
+		return { present: false, ok: true, drift: false, status: null, reason: 'absent', badge: '', rev: null, seal: null, path: sealPath, consumed: false };
 	}
-	const failDrift = (reason, rev = 0) => ({
-		present: true,
-		ok: false,
-		drift: true,
-		status: 'DRIFT',
-		reason,
-		badge: `[mem:seal DRIFT rev=${rev}]`,
-		rev,
-		seal: null,
-		path: sealPath,
-	});
-	if (raw.fault) return failDrift(raw.reason, 0);
+	const failDrift = (reason, rev = 0, allowConsume = false) => {
+		const consumed = consume && allowConsume ? consumeSealFileSafe(sealPath, absCommon) : false;
+		return {
+			present: true,
+			ok: false,
+			drift: true,
+			status: 'DRIFT',
+			reason,
+			badge: `[mem:seal DRIFT rev=${rev}]`,
+			rev,
+			seal: null,
+			path: sealPath,
+			consumed,
+		};
+	};
+	if (raw.fault) return failDrift(raw.reason, 0, false);
 	const trimmed = raw.text.trim();
 	if (!trimmed || !PRINTABLE_ASCII.test(trimmed) || Buffer.byteLength(trimmed, 'utf8') > ROTATION_SEAL_MAX_BYTES) {
-		return failDrift('invalid_seal', 0);
+		return failDrift('invalid_seal', 0, true);
 	}
 	let packet;
 	try {
 		packet = JSON.parse(trimmed);
 	} catch {
-		return failDrift('invalid_json', 0);
+		return failDrift('invalid_json', 0, true);
 	}
 	if (!isObject(packet) || hasProhibitedOwnKeys(packet)) {
-		return failDrift('invalid_seal', 0);
+		return failDrift('invalid_seal', 0, true);
 	}
 	const rev = Number.isSafeInteger(packet.rev) && packet.rev >= 0 ? packet.rev : 0;
 	const signingKey = key !== undefined ? key : loadSigningKey(repoRoot, absCommon, claudeHome);
 	if (signingKey && packet.hmac === undefined) {
-		return failDrift('missing_hmac', rev);
+		return failDrift('missing_hmac', rev, true);
 	}
 	const verdict = verifyRotationSeal(packet, { key: signingKey, expectedSessionKey });
+	const consumed = consume ? consumeSealFileSafe(sealPath, absCommon) : false;
 	return {
 		present: true,
 		ok: verdict.ok,
@@ -836,6 +868,7 @@ export function verifyPersistedRotationSeal({ commonDir, repoRoot = null, claude
 		rev,
 		seal: verdict.ok ? packet : null,
 		path: sealPath,
+		consumed,
 	};
 }
 
@@ -886,6 +919,7 @@ export function readMemoryFeedBadges({ commonDir, repoRoot = null, claudeHome = 
 		}
 		if (!isObject(row) || hasProhibitedOwnKeys(row)) return failClosed('INVALID_SCHEMA');
 		if (row.v !== FEED_SCHEMA_VERSION) return failClosed('INVALID_SCHEMA');
+		if (row.p !== MEM_BADGE_PURPOSE) return failClosed('BAD_PURPOSE');
 		if (row.at !== undefined && (typeof row.at !== 'string' || Number.isNaN(Date.parse(row.at)))) {
 			return failClosed('INVALID_SCHEMA');
 		}
@@ -953,6 +987,7 @@ export function readDaemonStatusFeed({ commonDir, repoRoot = null, claudeHome = 
 	}
 	if (!isObject(row) || hasProhibitedOwnKeys(row)) return failClosed('INVALID_SCHEMA');
 	if (row.v !== FEED_SCHEMA_VERSION) return failClosed('INVALID_SCHEMA');
+	if (row.p !== MEM_DAEMON_STATUS_PURPOSE) return failClosed('BAD_PURPOSE');
 	const stateVal = row.state !== undefined ? row.state : row.status;
 	if (typeof stateVal !== 'string' || !DAEMON_STATE_RE.test(stateVal)) return failClosed('INVALID_SCHEMA');
 	if (row.at !== undefined && (typeof row.at !== 'string' || Number.isNaN(Date.parse(row.at)))) {
@@ -1283,6 +1318,7 @@ export function handleMemoryHook(event = {}, opts = {}) {
 			claudeHome,
 			key,
 			expectedSessionKey: typeof input.sealSessionKey === 'string' ? input.sealSessionKey : sKey,
+			consume: true,
 		});
 		const rawTurn0 = [];
 		if (sealCheck.present && sealCheck.badge) rawTurn0.push(sealCheck.badge);
